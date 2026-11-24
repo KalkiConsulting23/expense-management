@@ -30,6 +30,15 @@ const clerkAppearance = {
   },
   elements: {
     rootBox: { width: '100%' },
+    // Clerk v5 wraps card + footer in a cardBox with a fixed 25rem width — this is what overflowed
+    cardBox: {
+      width: '100%',
+      maxWidth: '100%',
+      boxShadow: 'none',
+      border: 'none',
+      borderRadius: 0,
+      overflow: 'visible',
+    },
     card: {
       boxShadow: 'none',
       border: 'none',
@@ -39,11 +48,13 @@ const clerkAppearance = {
       width: '100%',
     },
     header: { display: 'none' },
+    formFieldLabelRow: { padding: 0, margin: '0 0 6px 0' },
     formFieldLabel: {
       fontSize: '13px',
       fontWeight: 600,
       color: MUTED,
-      marginBottom: '6px',
+      margin: 0,
+      paddingLeft: '2px',
     },
     formFieldInput: {
       background: '#ffffff',
@@ -83,7 +94,7 @@ const clerkAppearance = {
     badge: { display: 'none' },
     dividerLine: { background: BORDER },
     dividerText: { color: '#9ca3af', fontSize: '12px', fontWeight: 500 },
-    footer: { background: '#ffffff', borderTop: 'none' },
+    footer: { background: 'transparent', borderTop: 'none', marginTop: '8px' },
     footerActionText: { color: MUTED, fontSize: '13px' },
     footerActionLink: { color: ACCENT_DARK, fontWeight: 700, fontSize: '13px' },
     formFieldAction: { color: MUTED, fontWeight: 600, fontSize: '13px' },
@@ -189,8 +200,9 @@ const Login = () => {
           font-size: 13px; color: #9ca3af; line-height: 1.5; margin: 0;
         }
 
-        /* ===== HARD RESET on every Clerk element so nothing overflows ===== */
+        /* ===== Keep every Clerk block inside the card width ===== */
         .kalki-card .cl-rootBox,
+        .kalki-card .cl-cardBox,
         .kalki-card .cl-card,
         .kalki-card .cl-main,
         .kalki-card .cl-form,
@@ -205,20 +217,38 @@ const Login = () => {
           box-sizing: border-box !important;
           margin-left: 0 !important;
           margin-right: 0 !important;
-          padding-left: 0 !important;
-          padding-right: 0 !important;
-          overflow: visible !important;
-          background-color: #ffffff !important;
         }
+        .kalki-card .cl-cardBox {
+          box-shadow: none !important;
+          border: none !important;
+          border-radius: 0 !important;
+          overflow: visible !important;
+        }
+        .kalki-card .cl-card { padding: 0 !important; gap: 20px; }
+
+        /* Label sits flush above its input, never clipped */
+        .kalki-card .cl-formFieldLabelRow { padding: 0 !important; margin: 0 0 6px !important; }
+        .kalki-card .cl-formFieldLabel { display: block; white-space: nowrap; overflow: visible; }
+
+        /* Inputs and buttons share the exact same width */
         .kalki-card .cl-formFieldInput,
         .kalki-card .cl-formButtonPrimary,
         .kalki-card .cl-socialButtonsBlockButton {
           width: 100% !important;
           box-sizing: border-box !important;
+          margin: 0 !important;
         }
-        .kalki-card .cl-footer,
-        .kalki-card .cl-footer * { background-color: #ffffff !important; }
-        .kalki-card .cl-footer { border-top: none !important; }
+
+        /* "Last used" badge: keep it inside the button instead of hanging off the edge */
+        .kalki-card .cl-socialButtonsBlockButton { position: relative; }
+        .kalki-card [class*="lastAuthenticationStrategyBadge"] {
+          position: absolute !important;
+          top: -9px !important;
+          right: 10px !important;
+          background: #ffffff !important;
+        }
+
+        .kalki-card .cl-footer { border-top: none !important; padding: 0 !important; }
 
         .kalki-copyright {
           position: absolute;
