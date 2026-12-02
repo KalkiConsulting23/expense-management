@@ -286,7 +286,8 @@ const Borrow = () => {
   }
 
   // ── Transposed table renderer: months = rows, borrowers = columns. ──
-  const renderYearGroups = (yearGroups, showInterest) => (
+  // Each borrowing has two columns: Amount (principal + interest due, incl. carry) and Paid.
+  const renderYearGroups = (yearGroups) => (
     yearGroups.map(({ year, columns }) => (
       <div className="bw-card" key={year}>
         <div className="bw-year-head">
@@ -299,14 +300,10 @@ const Borrow = () => {
               <tr>
                 <th className="month-head head" rowSpan={2} style={{ position: 'sticky', left: 0 }}>Month</th>
                 {columns.map(({ record: r }) => (
-                  <th
-                    key={r._id}
-                    colSpan={showInterest ? 4 : 2}
-                    className="th-borrower borrower-group"
-                  >
+                  <th key={r._id} colSpan={2} className="th-borrower borrower-group">
                     <div className="th-borrower-name">{r.name}</div>
                     <div className="th-borrower-meta">
-                      {fmt(r.amount)} · {r.rateOfInterest}%/mo · {r.tenure} mo
+                      {fmt(r.amount)} · {Number(r.rateOfInterest) > 0 ? `${r.rateOfInterest}%/mo` : 'interest-free'} · {r.tenure} mo
                     </div>
                     <div className="th-borrower-actions">
                       <button className="edit-btn" onClick={() => openEditModal(r)}>Edit</button>
@@ -318,10 +315,8 @@ const Borrow = () => {
               <tr>
                 {columns.map(({ record: r }) => (
                   <React.Fragment key={r._id}>
-                    <th className="th-sub p-due borrower-group">P·Due</th>
-                    <th className="th-sub p-paid" style={!showInterest ? { borderRight: '1px solid #ececec' } : undefined}>P·Paid</th>
-                    {showInterest && <th className="th-sub i-due">I·Due</th>}
-                    {showInterest && <th className="th-sub i-paid">I·Paid</th>}
+                    <th className="th-sub amt borrower-group">Amount</th>
+                    <th className="th-sub paid">Paid</th>
                   </React.Fragment>
                 ))}
               </tr>
@@ -329,45 +324,32 @@ const Borrow = () => {
             <tbody>
               {MONTHS.map((m) => {
                 const anyActive = columns.some(col => col.cells?.[m])
+                // Only show months where at least one borrowing is running
+                if (!anyActive) return null
                 return (
-                  <tr key={m} className={anyActive ? '' : 'row-inactive'}>
+                  <tr key={m}>
                     <td className="month-cell">{m}</td>
                     {columns.map(({ record: r, cells }) => {
                       const cell = cells?.[m]
                       if (!cell) {
-                        return <td key={r._id} className="td-inactive" colSpan={showInterest ? 4 : 2}>—</td>
+                        return <td key={r._id} className="td-inactive" colSpan={2}>—</td>
                       }
-                      const pCarry = cell.principalCarry > 0.005
-                      const iCarry = cell.interestCarry > 0.005
+                      const amount = cell.principalTotalDue + cell.interestTotalDue
+                      const paid = cell.principalPaid + cell.interestPaid
+                      const carry = Math.max(0, cell.principalCarry) + Math.max(0, cell.interestCarry)
                       return (
                         <React.Fragment key={r._id}>
-                          <td className="cell p-due borrower-group">
-                            <div>{fmt(cell.principalTotalDue)}</div>
-                            {pCarry && <div className="carry">carry {fmt(cell.principalCarry)} →</div>}
+                          <td className="cell amt borrower-group">
+                            <div>{fmt(amount)}</div>
+                            {carry > 0.005 && <div className="carry">carry {fmt(carry)} →</div>}
                           </td>
                           <td
-                            className="cell p-paid"
-                            style={!showInterest ? { borderRight: '1px solid #ececec' } : undefined}
+                            className="cell paid"
                             onClick={() => openCellEdit(r, year, m, cell)}
-                            title="Click to edit paid amounts"
+                            title="Click to record a payment"
                           >
-                            {fmt(cell.principalPaid)}
+                            {fmt(paid)}
                           </td>
-                          {showInterest && (
-                            <td className="cell i-due">
-                              <div>{fmt(cell.interestTotalDue)}</div>
-                              {iCarry && <div className="carry">carry {fmt(cell.interestCarry)} →</div>}
-                            </td>
-                          )}
-                          {showInterest && (
-                            <td
-                              className="cell i-paid"
-                              onClick={() => openCellEdit(r, year, m, cell)}
-                              title="Click to edit paid amounts"
-                            >
-                              {fmt(cell.interestPaid)}
-                            </td>
-                          )}
                         </React.Fragment>
                       )
                     })}
@@ -381,15 +363,13 @@ const Borrow = () => {
                   const t = colYearTotals(cells)
                   return (
                     <React.Fragment key={r._id}>
-                      <td className="cell p-due total-cell borrower-group">
-                        <div>{fmt(t.pDue)}</div>
+                      <td className="cell amt total-cell borrower-group">
+                        <div>{fmt(t.pDue + t.iDue)}</div>
                         <div className={`out-badge ${outstanding <= 0.005 ? 'clear' : 'owed'}`}>
                           {outstanding <= 0.005 ? '✓ Cleared' : `Out ${fmt(outstanding)}`}
                         </div>
                       </td>
-                      <td className="cell p-paid total-cell" style={!showInterest ? { borderRight: '1px solid #ececec' } : undefined}>{fmt(t.pPaid)}</td>
-                      {showInterest && <td className="cell i-due total-cell">{fmt(t.iDue)}</td>}
-                      {showInterest && <td className="cell i-paid total-cell">{fmt(t.iPaid)}</td>}
+                      <td className="cell paid total-cell">{fmt(t.pPaid + t.iPaid)}</td>
                     </React.Fragment>
                   )
                 })}
@@ -401,384 +381,344 @@ const Borrow = () => {
     ))
   )
 
+  // ── KPI banner figures (from the same schedules as the tables) ──
+  const kpi = records.reduce((acc, r) => {
+    const s = buildSchedule(r)
+    const last = s[s.length - 1]
+    const out = last ? Math.max(0, last.principalCarry) + Math.max(0, last.interestCarry) : 0
+    ;(r.payments || []).forEach(p => {
+      acc.pPaid += Number(p.principalPaid) || 0
+      acc.iPaid += Number(p.interestPaid) || 0
+    })
+    acc.outstanding += out
+    if (out <= 0.005) acc.cleared++
+    return acc
+  }, { pPaid: 0, iPaid: 0, outstanding: 0, cleared: 0 })
+
   return (
     <div className="bw-page">
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-        * { box-sizing: border-box; }
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+        .bw-page, .bw-page *, .bw-ov * { box-sizing: border-box; }
         .bw-page {
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-          padding: 28px 22px 60px; background: #f7f7f8; min-height: 100vh;
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; color: #0f172a;
+          width: 100%; min-height: 100vh; background: #f8fafc;
+          padding: clamp(16px,2.2vw,32px) clamp(14px,2.4vw,36px) 60px;
         }
-        .bw-head {
-          display: flex; align-items: flex-end; justify-content: space-between;
-          gap: 16px; margin-bottom: 24px; flex-wrap: wrap;
-        }
-        .bw-eyebrow { font-size: 11px; font-weight: 500; letter-spacing: 0.4px; text-transform: uppercase; color: #9ca3af; margin-bottom: 5px; }
-        .bw-title { font-size: 26px; font-weight: 600; color: #18181b; margin: 0 0 4px; letter-spacing: -0.4px; }
-        .bw-sub { font-size: 13px; color: #6b7280; margin: 0; }
-        .bw-sub b { color: #18181b; }
+
+        /* Header */
+        .bw-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
+        .bw-eyebrow { font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: #4f46e5; margin-bottom: 6px; }
+        .bw-eyebrow span { color: #94a3b8; margin: 0 6px; }
+        .bw-title { font-size: clamp(24px,2.4vw,32px); font-weight: 800; letter-spacing: -.6px; margin: 0 0 6px; }
+        .bw-sub { font-size: 13.5px; color: #64748b; margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .bw-personal { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: #eef2ff; border: 1px solid #e0e7ff; color: #4338ca; font-size: 11.5px; font-weight: 600; }
         .add-btn {
-          display: inline-flex; align-items: center; gap: 7px;
-          padding: 9px 20px; border-radius: 10px; border: none;
-          background: #18181b; color: #fff; font-family: inherit;
-          font-size: 13px; font-weight: 500; cursor: pointer; transition: all 0.15s; white-space: nowrap;
+          display: inline-flex; align-items: center; gap: 8px; height: 44px; padding: 0 20px; border-radius: 12px; border: none;
+          background: #0f172a; color: #fff; font-family: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer;
+          box-shadow: 0 6px 16px rgba(15,23,42,.18); transition: all .15s; white-space: nowrap;
         }
-        .add-btn:hover { background: #000; transform: translateY(-1px); }
+        .add-btn:hover { background: #1e293b; transform: translateY(-1px); }
 
-        .bw-section-title {
-          display: flex; align-items: center; gap: 8px;
-          font-size: 14px; font-weight: 700; color: #4338ca;
-          letter-spacing: 0.2px; margin: 26px 0 14px;
+        /* KPI banner */
+        .bw-kpi {
+          display: flex; align-items: stretch; gap: 0; flex-wrap: wrap; border-radius: 20px; padding: 22px 8px; margin-bottom: 26px;
+          background: linear-gradient(90deg,#1e1b4b 0%,#312e81 55%,#3730a3 100%); color: #fff; box-shadow: 0 12px 30px rgba(49,46,129,.25);
         }
-        .bw-section-title .dot { width: 7px; height: 7px; border-radius: 50%; background: #4f46e5; display: inline-block; }
-        .bw-section-title.free { color: #16a34a; }
-        .bw-section-title.free .dot { background: #16a34a; }
+        .bw-kpi-item { flex: 1 1 170px; padding: 4px 22px; border-right: 1px solid rgba(255,255,255,.12); }
+        .bw-kpi-item:last-of-type { border-right: none; }
+        .bw-kpi-lbl { font-size: 10.5px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: #c7d2fe; }
+        .bw-kpi-val { font-size: clamp(20px,2vw,26px); font-weight: 800; letter-spacing: -.5px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+        .bw-kpi-val.green { color: #86efac; } .bw-kpi-val.amber { color: #fcd34d; }
+        .bw-kpi-note { font-size: 11.5px; color: #a5b4fc; margin-top: 3px; }
+        .bw-kpi-pills { display: flex; flex-direction: column; justify-content: center; gap: 8px; padding: 0 22px; }
+        .bw-kpi-pill { padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.18); font-size: 12px; font-weight: 600; white-space: nowrap; }
 
-        .bw-card {
-          margin-bottom: 22px; border-radius: 16px; border: 1px solid #ececec;
-          overflow: hidden; box-shadow: 0 1px 3px rgba(16,24,40,0.04); background: #fff;
-        }
-        .bw-year-head {
-          display: flex; align-items: baseline; gap: 12px;
-          padding: 14px 20px; background: #fafafa; border-bottom: 1px solid #ececec;
-        }
-        .bw-year-label { font-size: 18px; font-weight: 700; color: #18181b; letter-spacing: -0.3px; }
-        .bw-year-count { font-size: 12px; color: #6b7280; }
+        /* Sections */
+        .bw-section-title { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 700; color: #0f172a; margin: 8px 0 14px; }
+        .bw-section-title .dot { width: 9px; height: 9px; border-radius: 50%; background: #4f46e5; box-shadow: 0 0 0 4px #e0e7ff; }
+        .bw-section-title.free .dot { background: #16a34a; box-shadow: 0 0 0 4px #dcfce7; }
+        .bw-section-title .cnt { font-size: 11.5px; font-weight: 700; color: #4338ca; background: #eef2ff; border-radius: 999px; padding: 2px 9px; }
+        .bw-section-title.free .cnt { color: #15803d; background: #f0fdf4; }
+
+        .bw-card { margin-bottom: 24px; border-radius: 20px; border: 1px solid #e2e8f0; overflow: hidden; background: #fff; box-shadow: 0 1px 3px rgba(15,23,42,.04); }
+        .bw-year-head { display: flex; align-items: center; gap: 12px; padding: 16px 22px; border-bottom: 1px solid #e2e8f0; }
+        .bw-year-label { font-size: 18px; font-weight: 800; letter-spacing: -.3px; }
+        .bw-year-count { font-size: 12px; font-weight: 600; color: #475569; background: #f1f5f9; border-radius: 999px; padding: 3px 10px; }
         .bw-scroll { overflow-x: auto; }
-        .bw-scroll::-webkit-scrollbar { height: 7px; }
-        .bw-scroll::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
-        table.grid { border-collapse: collapse; white-space: nowrap; width: 100%; }
-        .grid th, .grid td { border-right: 1px solid #f4f4f5; }
+        .bw-scroll::-webkit-scrollbar { height: 8px; }
+        .bw-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        .bw-page table.grid { border-collapse: collapse; white-space: nowrap; width: 100%; }
+        .bw-page .grid th, .bw-page .grid td { border-right: 1px solid #f1f5f9; }
 
-        /* Sticky left column now holds the MONTH names (rows) */
         .month-head {
-          position: sticky; left: 0; z-index: 4; background: #fafafa;
-          color: #9ca3af; text-align: left; font-size: 10.5px; font-weight: 600;
-          letter-spacing: 0.3px; text-transform: uppercase; padding: 9px 14px;
-          border-right: 1px solid #ececec; border-bottom: 1px solid #ececec;
-          min-width: 96px;
+          position: sticky; left: 0; z-index: 4; background: #f8fafc; color: #64748b; text-align: left; font-size: 10.5px; font-weight: 700;
+          letter-spacing: .6px; text-transform: uppercase; padding: 10px 16px; border-right: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; min-width: 104px;
         }
         .month-cell {
-          position: sticky; left: 0; z-index: 2; background: #fff;
-          min-width: 96px; border-right: 1px solid #ececec; padding: 9px 14px;
-          font-size: 12px; font-weight: 700; color: #18181b; letter-spacing: -0.2px;
-          border-bottom: 1px solid #f4f4f5;
+          position: sticky; left: 0; z-index: 2; background: #fff; min-width: 104px; border-right: 1px solid #e2e8f0; padding: 10px 16px;
+          font-size: 12.5px; font-weight: 700; color: #0f172a; border-bottom: 1px solid #f1f5f9;
         }
-        .month-cell.total-month { background: #f6f6f7; color: #4338ca; }
-        .row-inactive .month-cell { color: #d9d9de; }
+        .month-cell.total-month { background: #eef2ff; color: #4338ca; }
+        .row-inactive .month-cell { color: #cbd5e1; }
 
-        /* Borrower column headers (across the top) */
-        .th-borrower {
-          background: #fafafa; text-align: center; padding: 10px 8px;
-          border-bottom: 1px solid #ececec; vertical-align: top; min-width: 130px;
-        }
-        .th-borrower-name { font-size: 12px; font-weight: 700; color: #18181b; letter-spacing: -0.2px; white-space: normal; }
-        .th-borrower-meta { font-size: 10px; color: #6b7280; margin-top: 3px; white-space: normal; font-weight: 500; line-height: 1.4; }
-        .th-borrower-actions { margin-top: 7px; display: flex; gap: 6px; justify-content: center; }
+        .th-borrower { background: #f8fafc; text-align: center; padding: 12px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; min-width: 140px; }
+        .th-borrower-name { font-size: 13px; font-weight: 700; color: #0f172a; white-space: normal; }
+        .th-borrower-meta { font-size: 10.5px; color: #64748b; margin-top: 3px; white-space: normal; font-weight: 500; line-height: 1.4; }
+        .th-borrower-actions { margin-top: 8px; display: flex; gap: 6px; justify-content: center; }
+        .th-sub { text-align: center; font-size: 9px; font-weight: 700; letter-spacing: .4px; padding: 6px; border-bottom: 1px solid #e2e8f0; min-width: 70px; background: #f8fafc; text-transform: uppercase; }
+        .th-sub.amt { color: #4338ca; } .th-sub.paid { color: #15803d; border-right: 1px solid #e2e8f0; }
+        .borrower-group { border-left: 2px solid #e2e8f0; }
 
-        .th-sub {
-          text-align: center; font-size: 8.5px; font-weight: 600; letter-spacing: 0.2px;
-          padding: 5px 6px; border-bottom: 1px solid #ececec; min-width: 62px; background: #fafafa;
-          text-transform: uppercase;
-        }
-        .th-sub.p-due { color: #7c3aed; }
-        .th-sub.p-paid { color: #16a34a; }
-        .th-sub.i-due { color: #d97706; }
-        .th-sub.i-paid { color: #16a34a; border-right: 1px solid #ececec; }
+        .bw-page td.cell { text-align: right; padding: 9px 10px; font-variant-numeric: tabular-nums; font-size: 11.5px; border-bottom: 1px solid #f1f5f9; }
+        .bw-page td.cell { font-size: 12.5px; padding: 11px 12px; min-width: 110px; }
+        .bw-page td.amt { background: #f5f6ff; color: #312e81; font-weight: 600; }
+        .bw-page td.paid { color: #15803d; font-weight: 700; cursor: pointer; border-right: 1px solid #e2e8f0; }
+        .bw-page td.paid:hover { background: #f0fdf4; box-shadow: inset 0 0 0 1px #86efac; }
+        .bw-page td.cell .carry { font-size: 10px; margin-top: 3px; font-weight: 500; color: #d97706; }
+        .td-inactive { background: #f8fafc; color: #cbd5e1; text-align: center; font-size: 11px; border-bottom: 1px solid #f1f5f9; padding: 9px 6px; border-left: 2px solid #e2e8f0; }
 
-        /* Left border now separates each BORROWER block */
-        .borrower-group { border-left: 2px solid #ececec; }
-
-        td.cell {
-          text-align: right; padding: 8px 8px; font-variant-numeric: tabular-nums; font-size: 11px;
-          border-bottom: 1px solid #f4f4f5;
-        }
-        td.p-due { background: #faf5ff; color: #6b21a8; }
-        td.i-due { background: #fffbeb; color: #b45309; }
-        td.p-paid, td.i-paid { color: #16a34a; cursor: pointer; }
-        td.i-paid { border-right: 1px solid #ececec; }
-        td.p-paid:hover, td.i-paid:hover { background: #f0fdf4; }
-        td.cell .carry { font-size: 9px; margin-top: 2px; }
-        td.p-due .carry { color: #7c3aed; }
-        td.i-due .carry { color: #d97706; }
-        .td-inactive {
-          background: #fafafa; color: #d9d9de; text-align: center; font-size: 11px;
-          border-bottom: 1px solid #f4f4f5; padding: 8px 6px; border-left: 2px solid #ececec;
-        }
-
-        .edit-btn {
-          border: 1px solid #d6d6d6; background: #fff; color: #374151;
-          border-radius: 6px; padding: 3px 9px; font-size: 10.5px; font-weight: 500;
-          cursor: pointer; font-family: inherit; transition: all 0.13s;
-        }
-        .edit-btn:hover { background: #f4f4f5; border-color: #c4c4c4; }
-        .del-btn {
-          border: 1px solid #f1d5d5; background: #fff5f5; color: #dc2626;
-          border-radius: 6px; padding: 3px 9px; font-size: 10.5px; font-weight: 500;
-          cursor: pointer; font-family: inherit; transition: all 0.13s;
-        }
+        .edit-btn, .del-btn { border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer; font-family: inherit; transition: all .13s; }
+        .edit-btn { border: 1px solid #cbd5e1; background: #fff; color: #334155; }
+        .edit-btn:hover { background: #eef2ff; border-color: #a5b4fc; color: #4338ca; }
+        .del-btn { border: 1px solid #fecaca; background: #fff5f5; color: #dc2626; }
         .del-btn:hover { background: #fee2e2; border-color: #fca5a5; }
-        .out-badge { display: block; font-size: 9.5px; font-weight: 600; margin-top: 4px; text-align: right; }
-        .out-badge.owed { color: #dc2626; }
-        .out-badge.clear { color: #16a34a; }
+        .out-badge { display: inline-block; font-size: 9.5px; font-weight: 700; margin-top: 5px; padding: 2px 7px; border-radius: 999px; }
+        .out-badge.owed { color: #b91c1c; background: #fef2f2; }
+        .out-badge.clear { color: #15803d; background: #dcfce7; }
 
-        /* Totals row styling */
-        .row-total td { border-top: 2px solid #d4d4d8; }
-        .cell.total-cell {
-          background: #f6f6f7; font-weight: 700; color: #18181b;
-          cursor: default; border-bottom: 1px solid #f4f4f5;
-        }
-        .cell.p-due.total-cell { color: #6b21a8; }
-        .cell.p-paid.total-cell, .cell.i-paid.total-cell { color: #16a34a; }
-        .cell.i-due.total-cell { color: #b45309; }
-        .cell.total-cell:hover { background: #f6f6f7; }
+        .row-total td { border-top: 2px solid #c7d2fe; }
+        .bw-page .cell.total-cell { background: #f8fafc; font-weight: 800; color: #0f172a; cursor: default; }
+        .bw-page .cell.amt.total-cell { color: #312e81; }
+        .bw-page .cell.paid.total-cell { color: #15803d; }
+        .bw-page .cell.total-cell:hover { background: #f8fafc; box-shadow: none; }
 
-        .state, .empty {
-          text-align: center; padding: 48px 20px; color: #9ca3af; font-size: 14px;
-          background: #fff; border: 1px solid #ececec; border-radius: 14px;
-        }
-        .err { color: #dc2626; }
+        .bw-state { text-align: center; padding: 56px 20px; color: #64748b; font-size: 14px; background: #fff; border: 1px solid #e2e8f0; border-radius: 20px; }
+        .bw-state.err { color: #dc2626; }
+        .bw-legend { margin-top: 4px; font-size: 11.5px; color: #94a3b8; text-align: center; }
 
+        /* Toast — bottom centre */
         .bw-toast {
-          position: fixed; bottom: 28px; right: 28px; padding: 13px 18px; border-radius: 12px;
-          font-family: inherit; font-size: 13px; font-weight: 500; display: flex; align-items: center;
-          gap: 10px; z-index: 9999; box-shadow: 0 8px 28px rgba(16,24,40,0.16); background: #fff;
-          animation: toastIn 0.28s cubic-bezier(0.18,0.89,0.32,1.28); max-width: 340px;
+          position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%); padding: 12px 18px; border-radius: 14px;
+          font-family: 'Inter', sans-serif; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 10px; z-index: 9999;
+          box-shadow: 0 12px 32px rgba(15,23,42,.18); background: #fff; animation: bwToast .28s ease; max-width: 380px;
         }
-        .bw-toast.success { color: #16a34a; border: 1px solid #bbf7d0; }
+        .bw-toast.success { color: #15803d; border: 1px solid #bbf7d0; }
         .bw-toast.error { color: #dc2626; border: 1px solid #fecaca; }
-        .bw-toast-ic {
-          width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center;
-          justify-content: center; font-size: 12px; font-weight: 700; color: #fff; flex-shrink: 0;
-        }
-        .bw-toast-ic.success { background: #22c55e; }
-        .bw-toast-ic.error { background: #ef4444; }
-        @keyframes toastIn { from { opacity: 0; transform: translateY(16px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
+        .bw-toast-ic { width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: #fff; flex-shrink: 0; }
+        .bw-toast-ic.success { background: #22c55e; } .bw-toast-ic.error { background: #ef4444; }
+        @keyframes bwToast { from { opacity: 0; transform: translate(-50%, 14px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
-        .modal-overlay {
-          position: fixed; inset: 0; background: rgba(24,24,27,0.45);
-          display: flex; align-items: center; justify-content: center;
-          padding: 20px; z-index: 100; backdrop-filter: blur(2px);
-        }
-        .modal {
-          background: #fff; border-radius: 18px; width: 100%; max-width: 460px;
-          box-shadow: 0 20px 50px rgba(16,24,40,0.25); overflow: hidden;
-          max-height: 92vh; display: flex; flex-direction: column;
-        }
-        .modal-head { padding: 20px 24px 14px; border-bottom: 1px solid #ececec; }
-        .modal-title { font-size: 17px; font-weight: 700; color: #18181b; letter-spacing: -0.3px; margin: 0; }
-        .modal-desc { font-size: 12.5px; color: #6b7280; margin: 4px 0 0; }
-        .modal-body { padding: 20px 24px; overflow-y: auto; }
-        .field { margin-bottom: 15px; }
+        /* Popups */
+        .bw-ov { position: fixed; inset: 0; background: rgba(15,23,42,.45); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 100; animation: bwFade .15s ease; font-family: 'Inter', sans-serif; }
+        .bw-modal { background: #fff; border-radius: 22px; width: 100%; max-width: 480px; box-shadow: 0 24px 60px rgba(15,23,42,.28); overflow: hidden; max-height: 92vh; display: flex; flex-direction: column; animation: bwPop .18s ease; color: #0f172a; }
+        .bw-modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 20px 24px; background: linear-gradient(135deg,#f8fafc,#eef2ff); border-bottom: 1px solid #e2e8f0; }
+        .bw-modal-eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: .7px; text-transform: uppercase; color: #4f46e5; }
+        .bw-modal-title { font-size: 18px; font-weight: 800; letter-spacing: -.3px; margin: 3px 0 0; }
+        .bw-modal-desc { font-size: 12.5px; color: #64748b; margin: 4px 0 0; }
+        .bw-x { width: 34px; height: 34px; flex-shrink: 0; border-radius: 10px; border: 1px solid #e2e8f0; background: #fff; color: #475569; font-size: 15px; cursor: pointer; }
+        .bw-x:hover { background: #f1f5f9; }
+        .bw-modal-body { padding: 22px 24px; overflow-y: auto; }
+        .bw-due-box { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 14px; margin-bottom: 18px; border-radius: 12px; background: #eef2ff; border: 1px solid #e0e7ff; font-size: 12.5px; font-weight: 600; color: #3730a3; }
+        .bw-due-box b { font-size: 16px; font-variant-numeric: tabular-nums; }
+        .field { margin-bottom: 16px; }
         .field:last-child { margin-bottom: 0; }
-        .field-label {
-          display: block; font-size: 11px; font-weight: 600; text-transform: uppercase;
-          letter-spacing: 0.4px; color: #9ca3af; margin-bottom: 6px;
-        }
-        .field-hint { font-size: 11px; color: #9ca3af; font-weight: 500; margin-left: 6px; text-transform: none; letter-spacing: 0; }
-        .field-input {
-          width: 100%; border: 1px solid #e0e0e2; border-radius: 9px; padding: 10px 12px;
-          font-family: inherit; font-size: 14px; color: #18181b; outline: none;
-          transition: all 0.13s; background: #fff;
-        }
-        .field-input:focus { border-color: #18181b; box-shadow: 0 0 0 3px rgba(24,24,27,0.07); }
-        .field-row { display: flex; gap: 12px; }
+        .field-label { display: flex; justify-content: space-between; align-items: baseline; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; color: #475569; margin-bottom: 7px; }
+        .field-hint { font-size: 11px; color: #6366f1; font-weight: 600; text-transform: none; letter-spacing: 0; }
+        .field-input { width: 100%; height: 46px; border: 1px solid #cbd5e1; border-radius: 12px; padding: 0 14px; font-family: inherit; font-size: 14px; color: #0f172a; outline: none; transition: all .13s; background: #fff; }
+        .field-input:focus { border-color: #6366f1; box-shadow: 0 0 0 4px rgba(99,102,241,.12); }
+        .field-row { display: flex; gap: 14px; }
         .field-row .field { flex: 1; }
-        .modal-foot {
-          padding: 14px 24px 20px; display: flex; gap: 10px; justify-content: flex-end;
-          border-top: 1px solid #ececec;
-        }
-        .btn-cancel {
-          border: 1px solid #e0e0e2; background: #fff; color: #374151; border-radius: 9px;
-          padding: 9px 18px; font-family: inherit; font-size: 13px; font-weight: 500; cursor: pointer; transition: all 0.13s;
-        }
-        .btn-cancel:hover { background: #f4f4f5; }
-        .btn-save {
-          border: none; background: #18181b; color: #fff; border-radius: 9px;
-          padding: 9px 22px; font-family: inherit; font-size: 13px; font-weight: 500; cursor: pointer; transition: all 0.13s;
-        }
-        .btn-save:hover { background: #000; }
-        .btn-save:disabled { opacity: 0.55; cursor: wait; }
+        .bw-modal-foot { padding: 16px 24px; display: flex; gap: 10px; justify-content: flex-end; border-top: 1px solid #e2e8f0; background: #f8fafc; }
+        .btn-cancel { height: 42px; border: 1px solid #cbd5e1; background: #fff; color: #334155; border-radius: 12px; padding: 0 18px; font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+        .btn-cancel:hover { background: #f1f5f9; }
+        .btn-save { height: 42px; border: none; background: #0f172a; color: #fff; border-radius: 12px; padding: 0 22px; font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+        .btn-save:hover { background: #1e293b; }
+        .btn-save:disabled, .btn-cancel:disabled { opacity: .55; cursor: wait; }
+        @keyframes bwFade { from { opacity: 0 } to { opacity: 1 } }
+        @keyframes bwPop { from { opacity: 0; transform: translateY(8px) scale(.98) } to { opacity: 1; transform: none } }
+        @media (max-width: 720px) { .bw-kpi-item { border-right: none; padding: 8px 18px; } .bw-kpi-pills { flex-direction: row; flex-wrap: wrap; padding: 8px 18px 0; } .field-row { flex-direction: column; gap: 0; } }
       `}</style>
 
+      {/* ── Header ── */}
       <div className="bw-head">
         <div>
-          <div className="bw-eyebrow">Borrow Tracker</div>
+          <div className="bw-eyebrow">Personal Accounts<span>/</span>Borrowings</div>
           <h2 className="bw-title">Borrowings</h2>
           <p className="bw-sub">
-            Total borrowed <b>{fmt(totalBorrowed)}</b> · {records.length} record{records.length !== 1 ? 's' : ''} · click a <span style={{ color: '#16a34a' }}>Paid</span> cell to edit
+            <span className="bw-personal">● Personal account · not linked to Home / Office pools</span>
+            Click a green <b style={{ color: '#15803d' }}>Paid</b> cell to record a payment
           </p>
         </div>
         <button className="add-btn" onClick={() => navigate('/borrowform')}>
-          <span style={{ fontSize: 16, lineHeight: 1 }}>+</span> Add Amount
+          <span style={{ fontSize: 17, lineHeight: 1 }}>+</span> Add Borrowing
         </button>
       </div>
 
+      {/* ── KPI banner ── */}
+      {!loading && !error && records.length > 0 && (
+        <div className="bw-kpi">
+          <div className="bw-kpi-item">
+            <div className="bw-kpi-lbl">Total Borrowed</div>
+            <div className="bw-kpi-val">{fmt(totalBorrowed)}</div>
+            <div className="bw-kpi-note">{records.length} record{records.length !== 1 ? 's' : ''}</div>
+          </div>
+          <div className="bw-kpi-item">
+            <div className="bw-kpi-lbl">Total Repaid</div>
+            <div className="bw-kpi-val green">{fmt(kpi.pPaid + kpi.iPaid)}</div>
+            <div className="bw-kpi-note">all payments made</div>
+          </div>
+          <div className="bw-kpi-item">
+            <div className="bw-kpi-lbl">Outstanding</div>
+            <div className="bw-kpi-val amber">{fmt(kpi.outstanding)}</div>
+            <div className="bw-kpi-note">still to repay</div>
+          </div>
+          <div className="bw-kpi-pills">
+            <span className="bw-kpi-pill">{records.length - kpi.cleared} active</span>
+            <span className="bw-kpi-pill">✓ {kpi.cleared} cleared</span>
+          </div>
+        </div>
+      )}
+
       {loading ? (
-        <div className="state">Loading…</div>
+        <div className="bw-state">Loading…</div>
       ) : error ? (
-        <div className="state err">{error}</div>
+        <div className="bw-state err">{error}</div>
       ) : records.length === 0 ? (
-        <div className="empty">No borrow records yet. Click “Add Amount” to create one.</div>
+        <div className="bw-state">No borrow records yet. Click “Add Borrowing” to create one.</div>
       ) : (
         <>
-          {/* ── With Interest tables ─────────────────────────────────────── */}
           {withInterest.length > 0 && (
             <>
               <div className="bw-section-title">
-                <span className="dot" />
-                With Interest ({withInterest.length})
+                <span className="dot" /> With Interest <span className="cnt">{withInterest.length}</span>
               </div>
-              {renderYearGroups(withInterestYearGroups, true)}
+              {renderYearGroups(withInterestYearGroups)}
             </>
           )}
 
-          {/* ── Interest-Free tables ─────────────────────────────────────── */}
           {interestFree.length > 0 && (
             <>
               <div className="bw-section-title free">
-                <span className="dot" />
-                Interest-Free ({interestFree.length})
+                <span className="dot" /> Interest-Free <span className="cnt">{interestFree.length}</span>
               </div>
-              {renderYearGroups(interestFreeYearGroups, false)}
+              {renderYearGroups(interestFreeYearGroups)}
             </>
           )}
+
+          <p className="bw-legend">Amount = what's due that month (principal + interest, incl. anything unpaid from earlier) · unpaid amounts carry to the next month</p>
         </>
       )}
 
-      {/* ── Cell edit modal (principal + interest paid) ─────────────────── */}
+      {/* ── Record payment popup ── */}
       {cellEdit && (
-        <div className="modal-overlay" onClick={closeCellEdit}>
-          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 420 }}>
-            <div className="modal-head">
-              <h3 className="modal-title">Record payment</h3>
-              <p className="modal-desc">
-                {cellEdit.record.name} · {cellEdit.month} {cellEdit.year}
-              </p>
+        <div className="bw-ov" onClick={closeCellEdit}>
+          <div className="bw-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
+            <div className="bw-modal-head">
+              <div>
+                <div className="bw-modal-eyebrow">Record Payment</div>
+                <h3 className="bw-modal-title">{cellEdit.record.name}</h3>
+                <p className="bw-modal-desc">{cellEdit.month} {cellEdit.year}</p>
+              </div>
+              <button className="bw-x" onClick={closeCellEdit} disabled={savingCell} aria-label="Close">✕</button>
             </div>
-            <div className="modal-body">
-              <div className="field-row">
+            <div className="bw-modal-body">
+              <div className="bw-due-box">
+                <span>Amount due this month</span>
+                <b>{fmt(cellEdit.cell.principalTotalDue + cellEdit.cell.interestTotalDue)}</b>
+              </div>
+              <div className="field">
+                <label className="field-label">
+                  Principal paid (₹)
+                  <span className="field-hint">due {fmt(cellEdit.cell.principalTotalDue)}</span>
+                </label>
+                <input
+                  className="field-input"
+                  type="number"
+                  step="0.01"
+                  autoFocus
+                  value={cellForm.principalPaid}
+                  onChange={(e) => setCellField('principalPaid', e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !(Number(cellEdit.record.rateOfInterest) > 0)) handleCellSave() }}
+                  placeholder="0"
+                />
+              </div>
+              {Number(cellEdit.record.rateOfInterest) > 0 && (
                 <div className="field">
                   <label className="field-label">
-                    Principal paid
-                    <span className="field-hint">due {fmt(cellEdit.cell.principalTotalDue)}</span>
+                    Interest paid (₹)
+                    <span className="field-hint">due {fmt(cellEdit.cell.interestTotalDue)}</span>
                   </label>
                   <input
                     className="field-input"
                     type="number"
                     step="0.01"
-                    autoFocus
-                    value={cellForm.principalPaid}
-                    onChange={(e) => setCellField('principalPaid', e.target.value)}
+                    value={cellForm.interestPaid}
+                    onChange={(e) => setCellField('interestPaid', e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') handleCellSave() }}
                     placeholder="0"
                   />
                 </div>
-              </div>
-              {Number(cellEdit.record.rateOfInterest) > 0 && (
-                <div className="field-row">
-                  <div className="field">
-                    <label className="field-label">
-                      Interest paid
-                      <span className="field-hint">due {fmt(cellEdit.cell.interestTotalDue)}</span>
-                    </label>
-                    <input
-                      className="field-input"
-                      type="number"
-                      step="0.01"
-                      value={cellForm.interestPaid}
-                      onChange={(e) => setCellField('interestPaid', e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') handleCellSave() }}
-                      placeholder="0"
-                    />
-                  </div>
-                </div>
               )}
             </div>
-            <div className="modal-foot">
+            <div className="bw-modal-foot">
               <button className="btn-cancel" onClick={closeCellEdit} disabled={savingCell}>Cancel</button>
               <button className="btn-save" onClick={handleCellSave} disabled={savingCell}>
-                {savingCell ? 'Saving…' : 'Save payment'}
+                {savingCell ? 'Saving…' : '✓ Save Payment'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* ── Edit record modal ───────────────────────────────────────────── */}
+      {/* ── Edit borrowing popup ── */}
       {editRecord && (
-        <div className="modal-overlay" onClick={closeEditModal}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <h3 className="modal-title">Edit borrowing</h3>
-              <p className="modal-desc">Update the details for this borrow record.</p>
+        <div className="bw-ov" onClick={closeEditModal}>
+          <div className="bw-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="bw-modal-head">
+              <div>
+                <div className="bw-modal-eyebrow">Edit Borrowing</div>
+                <h3 className="bw-modal-title">{editRecord.name}</h3>
+                <p className="bw-modal-desc">Update the details for this borrow record.</p>
+              </div>
+              <button className="bw-x" onClick={closeEditModal} disabled={savingRecord} aria-label="Close">✕</button>
             </div>
-            <div className="modal-body">
+            <div className="bw-modal-body">
               <div className="field">
                 <label className="field-label">Name</label>
-                <input
-                  className="field-input"
-                  value={form.name}
-                  onChange={(e) => setField('name', e.target.value)}
-                  placeholder="Lender / purpose"
-                />
+                <input className="field-input" value={form.name} onChange={(e) => setField('name', e.target.value)} placeholder="Lender / purpose" />
               </div>
               <div className="field-row">
                 <div className="field">
                   <label className="field-label">Amount (₹)</label>
-                  <input
-                    className="field-input"
-                    type="number"
-                    value={form.amount}
-                    onChange={(e) => setField('amount', e.target.value)}
-                    placeholder="0"
-                  />
+                  <input className="field-input" type="number" value={form.amount} onChange={(e) => setField('amount', e.target.value)} placeholder="0" />
                 </div>
                 <div className="field">
                   <label className="field-label">Rate (% / month)</label>
-                  <input
-                    className="field-input"
-                    type="number"
-                    step="0.01"
-                    value={form.rateOfInterest}
-                    onChange={(e) => setField('rateOfInterest', e.target.value)}
-                    placeholder="0"
-                  />
+                  <input className="field-input" type="number" step="0.01" value={form.rateOfInterest} onChange={(e) => setField('rateOfInterest', e.target.value)} placeholder="0" />
                 </div>
               </div>
               <div className="field-row">
                 <div className="field">
                   <label className="field-label">Tenure (months)</label>
-                  <input
-                    className="field-input"
-                    type="number"
-                    value={form.tenure}
-                    onChange={(e) => setField('tenure', e.target.value)}
-                    placeholder="1"
-                  />
+                  <input className="field-input" type="number" value={form.tenure} onChange={(e) => setField('tenure', e.target.value)} placeholder="1" />
                 </div>
                 <div className="field">
                   <label className="field-label">Borrow date</label>
-                  <input
-                    className="field-input"
-                    type="date"
-                    value={form.date}
-                    onChange={(e) => setField('date', e.target.value)}
-                  />
+                  <input className="field-input" type="date" value={form.date} onChange={(e) => setField('date', e.target.value)} />
                 </div>
               </div>
             </div>
-            <div className="modal-foot">
+            <div className="bw-modal-foot">
               <button className="btn-cancel" onClick={closeEditModal} disabled={savingRecord}>Cancel</button>
               <button className="btn-save" onClick={handleRecordSave} disabled={savingRecord}>
-                {savingRecord ? 'Saving…' : 'Save changes'}
+                {savingRecord ? 'Saving…' : '✓ Save Changes'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Toast */}
       {toast && (
         <div className={`bw-toast ${toast.type}`}>
           <span className={`bw-toast-ic ${toast.type}`}>{toast.type === 'success' ? '✓' : '!'}</span>

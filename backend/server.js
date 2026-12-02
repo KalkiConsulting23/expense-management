@@ -26,7 +26,7 @@ app.use(
   })
 );
 
-app.use(express.json());
+app.use(express.json({ limit: "2mb" })); // 2mb: room for a company logo
 app.use(express.urlencoded({ extended: true }));
 
 // 2. Attach Clerk middleware to populate auth state on requests
@@ -60,6 +60,9 @@ const budgetRoutes = require("./routes/budgetRoutes");
 const staffRoutes = require("./routes/staffRoutes");
 const attendanceRoutes = require("./routes/attendanceRoutes");
 const myAttendanceRoutes = require("./routes/myAttendanceRoutes");
+const customerRoutes = require("./routes/customerRoutes");
+const companyRoutes = require("./routes/companyRoutes");
+const invoiceRoutes = require("./routes/invoiceRoutes");
 
 // Health Check Endpoint (public)
 app.get("/api/health", (req, res) => {
@@ -88,6 +91,33 @@ app.use("/api/budget", requireAuth, requireAdmin, budgetRoutes);
 app.use("/api/staff", requireAuth, requireAdmin, staffRoutes);
 app.use("/api/attendance", requireAuth, requireAdmin, attendanceRoutes);
 
+// Invoicing: customers (add / edit / GSTIN auto-fill)
+app.use("/api/customers", requireAuth, requireAdmin, customerRoutes);
+
+// Invoicing: your companies (logo, GSTIN, bank, invoice series) and invoices
+app.use("/api/companies", requireAuth, requireAdmin, companyRoutes);
+app.use("/api/invoices", requireAuth, requireAdmin, invoiceRoutes);
+
+// ─── Keep-alive for Render's free plan ───
+// Render puts a free web service to sleep after ~15 minutes without requests.
+// Every 10 minutes the server calls its own public /api/health route so it stays awake.
+// RENDER_EXTERNAL_URL is set automatically by Render (e.g. https://your-api.onrender.com);
+// locally it isn't set, so nothing runs on your computer.
+const KEEP_ALIVE_MINUTES = 10;
+const startKeepAlive = () => {
+  const selfUrl = process.env.RENDER_EXTERNAL_URL;
+  if (!selfUrl) return;
+  setInterval(async () => {
+    try {
+      const res = await fetch(`${selfUrl}/api/health`);
+      console.log(`[keep-alive] ${new Date().toISOString()} → ${res.status}`);
+    } catch (err) {
+      console.warn(`[keep-alive] ping failed: ${err.message}`);
+    }
+  }, KEEP_ALIVE_MINUTES * 60 * 1000);
+  console.log(`[keep-alive] pinging ${selfUrl}/api/health every ${KEEP_ALIVE_MINUTES} minutes`);
+};
+
 const PORT = process.env.PORT || 5000;
 const MONGO_URI = process.env.MONGO_URI;
 
@@ -97,6 +127,7 @@ mongoose
     console.log("MongoDB Connected");
     app.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);
+      startKeepAlive();
     });
   })
   .catch((err) => {

@@ -131,6 +131,277 @@ const recordToForm = (r) => {
   return form
 }
 
+// ─── Look helpers ───
+const initialsOf = (r) => {
+  const s = `${r.firstName || ''} ${r.lastName || ''}`.trim() || r.employeeId || '?'
+  return s.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()
+}
+const DEPT_PALETTE = [
+  { bg: '#eef2ff', border: '#e0e7ff', text: '#4338ca', dot: '#4f46e5' },
+  { bg: '#ecfdf5', border: '#d1fae5', text: '#047857', dot: '#10b981' },
+  { bg: '#fffbeb', border: '#fde68a', text: '#b45309', dot: '#f59e0b' },
+  { bg: '#f5f3ff', border: '#ede9fe', text: '#6d28d9', dot: '#8b5cf6' },
+  { bg: '#f0f9ff', border: '#e0f2fe', text: '#0369a1', dot: '#0ea5e9' },
+  { bg: '#fff1f2', border: '#ffe4e6', text: '#be123c', dot: '#f43f5e' },
+]
+const deptColor = (name = '') => {
+  let h = 0
+  for (const ch of String(name)) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+  return DEPT_PALETTE[h % DEPT_PALETTE.length]
+}
+const AVATAR_PALETTE = [
+  { bg: '#eef2ff', border: '#c7d2fe', text: '#4338ca' },
+  { bg: '#faf5ff', border: '#e9d5ff', text: '#7e22ce' },
+  { bg: '#ecfdf5', border: '#a7f3d0', text: '#047857' },
+  { bg: '#f0f9ff', border: '#bae6fd', text: '#0369a1' },
+]
+const avatarColor = (r) => AVATAR_PALETTE[(String(r.firstName || r.employeeId || '?').charCodeAt(0) || 0) % AVATAR_PALETTE.length]
+
+const Icon = {
+  search: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>,
+  down:   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 9l-7 7-7-7"/></svg>,
+  dl:     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>,
+  plus:   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>,
+  list:   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>,
+  grid:   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>,
+  doc:    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>,
+  mail:   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>,
+  phone:  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 16.92v3a2 2 0 01-2.18 2 19.8 19.8 0 01-8.63-3.07 19.5 19.5 0 01-6-6A19.8 19.8 0 012.12 4.18 2 2 0 014.11 2h3a2 2 0 012 1.72c.13.96.36 1.9.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0122 16.92z"/></svg>,
+  edit:   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>,
+  trash:  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>,
+  chev:   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 5l7 7-7 7"/></svg>,
+}
+
+const STF_STYLES = `
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap');
+  .stf-page, .stf-page * , .stf-overlay * { box-sizing: border-box; }
+  .stf-page {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; color: #1e293b;
+    width: 100%; min-height: 100vh; background: #f8fafc;
+    padding: clamp(16px, 2.2vw, 32px) clamp(14px, 2.4vw, 36px) 60px;
+  }
+  .stf-mono, .stf-id, .stf-contact span, .stf-date, .stf-kpi-mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .stf-muted { color: #cbd5e1; }
+
+  /* Header */
+  .stf-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 22px; }
+  .stf-crumb { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #4338ca; }
+  .stf-crumb .dot { width: 8px; height: 8px; border-radius: 50%; background: #4f46e5; display: inline-block; }
+  .stf-crumb.small { font-size: 11px; margin-bottom: 3px; }
+  .stf-crumb.small .dot { width: 6px; height: 6px; }
+  .stf-title { font-size: clamp(26px, 2.4vw, 34px); font-weight: 800; color: #0f172a; letter-spacing: -0.8px; margin: 6px 0 0; }
+  .stf-count { font-size: 14px; color: #64748b; margin-top: 4px; }
+  .stf-head-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .stf-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 40px; padding: 0 16px;
+    border-radius: 10px; font-family: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+    transition: background 0.15s, transform 0.1s, border-color 0.15s; white-space: nowrap;
+  }
+  .stf-btn.small { height: 34px; padding: 0 12px; font-size: 13px; font-weight: 500; }
+  .stf-btn.ghost { background: #fff; border: 1px solid #e2e8f0; color: #334155; box-shadow: 0 1px 2px rgba(15,23,42,0.05); font-weight: 500; }
+  .stf-btn.ghost svg { color: #64748b; }
+  .stf-btn.ghost:hover:not(:disabled) { background: #f8fafc; border-color: #cbd5e1; }
+  .stf-btn.primary { background: #0f172a; border: 1px solid #0f172a; color: #fff; box-shadow: 0 2px 6px rgba(15,23,42,0.18); }
+  .stf-btn.primary:hover:not(:disabled) { background: #000; transform: translateY(-1px); }
+  .stf-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  /* KPI banner */
+  .stf-kpi {
+    position: relative; overflow: hidden; display: flex; align-items: center; justify-content: space-between; gap: 24px; flex-wrap: wrap;
+    border-radius: 20px; padding: clamp(22px, 2.2vw, 32px) clamp(22px, 2.4vw, 34px); margin-bottom: 26px; color: #fff;
+    background: linear-gradient(90deg, #312e81 0%, #3730a3 50%, #1e1b4b 100%);
+    box-shadow: 0 12px 30px rgba(30,27,75,0.18);
+  }
+  .stf-kpi-glow { position: absolute; right: 0; top: 0; bottom: 0; width: 35%; background: radial-gradient(circle at 80% 50%, rgba(255,255,255,0.07), transparent 70%); pointer-events: none; }
+  .stf-kpi-grid { position: relative; flex: 1 1 560px; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: clamp(18px, 3vw, 44px); }
+  .stf-kpi-label { font-size: 12.5px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; color: #c7d2fe; }
+  .stf-kpi-value { font-size: clamp(26px, 2.6vw, 38px); font-weight: 800; letter-spacing: -0.8px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .stf-kpi-note { font-size: 13.5px; color: #a5b4fc; font-weight: 500; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stf-kpi-pills { position: relative; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+  .stf-kpi-pill {
+    display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; white-space: nowrap;
+    background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.16); backdrop-filter: blur(4px);
+    font-size: 13px; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase;
+  }
+  .stf-kpi-pill .pulse { width: 8px; height: 8px; border-radius: 50%; background: #34d399; animation: stfPulse 1.8s ease-in-out infinite; }
+  @keyframes stfPulse { 0%,100% { opacity: 1 } 50% { opacity: 0.35 } }
+  .stf-kpi-mono { font-size: 12px; letter-spacing: 1px; color: #c7d2fe; background: rgba(30,27,75,0.4); border: 1px solid rgba(67,56,202,0.5); padding: 5px 12px; border-radius: 7px; white-space: nowrap; }
+  @media (max-width: 900px) { .stf-kpi-pills { flex-direction: row; flex-wrap: wrap; align-items: flex-start; width: 100%; } }
+
+  /* Controls */
+  .stf-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  .stf-search { position: relative; flex: 0 1 400px; min-width: 220px; }
+  .stf-search .ico { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: #94a3b8; display: flex; }
+  .stf-search input {
+    width: 100%; height: 42px; padding: 0 34px 0 38px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff;
+    font-family: inherit; font-size: 14px; color: #0f172a; outline: none; box-shadow: 0 1px 2px rgba(15,23,42,0.04);
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .stf-search input::placeholder { color: #94a3b8; }
+  .stf-search input:focus { border-color: #4f46e5; box-shadow: 0 0 0 3px rgba(79,70,229,0.14); }
+  .stf-search .clear { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: none; background: #f1f5f9; color: #64748b; width: 22px; height: 22px; border-radius: 6px; cursor: pointer; font-size: 15px; line-height: 1; }
+  .stf-controls-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .stf-select-wrap { position: relative; display: inline-flex; }
+  .stf-select {
+    appearance: none; -webkit-appearance: none; height: 42px; padding: 0 36px 0 14px; border: 1px solid #e2e8f0; border-radius: 10px;
+    background: #fff; font-family: inherit; font-size: 14px; color: #334155; cursor: pointer; outline: none;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.04); max-width: 240px;
+  }
+  .stf-select:focus { border-color: #4f46e5; box-shadow: 0 0 0 3px rgba(79,70,229,0.14); }
+  .stf-select-wrap .caret { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; color: #64748b; display: flex; }
+  .stf-view-toggle { display: inline-flex; padding: 3px; gap: 2px; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 10px; }
+  .stf-view-toggle button { width: 34px; height: 34px; border: none; border-radius: 8px; background: transparent; color: #64748b; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+  .stf-view-toggle button.on { background: #fff; color: #4338ca; box-shadow: 0 1px 2px rgba(15,23,42,0.08); }
+
+  /* Card + table */
+  .stf-card { background: #fff; border: 1px solid rgba(226,232,240,0.9); border-radius: 20px; overflow: hidden; box-shadow: 0 1px 3px rgba(15,23,42,0.04); }
+  .stf-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 16px 26px; background: rgba(248,250,252,0.6); border-bottom: 1px solid #f1f5f9; }
+  .stf-card-title { display: inline-flex; align-items: center; gap: 9px; font-size: 14.5px; font-weight: 600; color: #334155; }
+  .stf-card-title svg { color: #94a3b8; }
+  .stf-card-meta { font-size: 14px; color: #64748b; font-weight: 500; }
+  .stf-table-wrap { overflow-x: auto; }
+  .stf-table { width: 100%; border-collapse: collapse; }
+  .stf-table th {
+    text-align: left; font-size: 12.5px; font-weight: 700; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.8px;
+    padding: 18px 16px; border-bottom: 1px solid #f1f5f9; background: #fff; white-space: nowrap;
+  }
+  .stf-table th.num, .stf-table td.num { padding-left: 26px; width: 64px; }
+  .stf-table th.right, .stf-table td.right { text-align: right; padding-right: 26px; }
+  .stf-table td { padding: 18px 16px; font-size: 14px; color: #334155; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+  .stf-table td.num { color: #94a3b8; font-family: 'JetBrains Mono', ui-monospace, monospace; white-space: nowrap; }
+  tr.stf-row { cursor: pointer; transition: background 0.12s; }
+  tr.stf-row:hover td, tr.stf-row.open td { background: rgba(248,250,252,0.85); }
+  tr.stf-row:hover .stf-name { color: #4338ca; }
+  .stf-chev { display: inline-flex; margin-right: 6px; color: #cbd5e1; transition: transform 0.15s; vertical-align: -2px; }
+  .stf-chev.open { transform: rotate(90deg); color: #4f46e5; }
+  .stf-id { display: inline-block; padding: 5px 11px; border-radius: 6px; background: #f1f5f9; border: 1px solid rgba(226,232,240,0.6); color: #334155; font-size: 13px; font-weight: 600; letter-spacing: 0.5px; white-space: nowrap; }
+  .stf-person { display: flex; align-items: center; gap: 12px; }
+  .stf-avatar { display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; border: 1px solid; font-weight: 700; flex-shrink: 0; }
+  .stf-name { font-weight: 700; color: #0f172a; font-size: 14.5px; transition: color 0.12s; }
+  .stf-sub { font-size: 13px; color: #94a3b8; margin-top: 2px; }
+  .stf-dept { display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 7px; border: 1px solid; font-size: 13.5px; font-weight: 500; max-width: 190px; }
+  .stf-dept .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+  .stf-desig { color: #334155; font-weight: 500; }
+  .stf-contact { display: flex; align-items: center; gap: 7px; color: #334155; font-size: 13px; min-width: 0; }
+  .stf-contact svg { color: #94a3b8; flex-shrink: 0; }
+  .stf-contact span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stf-contact.sub { margin-top: 5px; color: #64748b; font-size: 12.5px; }
+  .stf-contact.plain { font-family: inherit; color: #64748b; }
+  .stf-date { font-size: 13px; color: #475569; white-space: nowrap; }
+  .stf-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; padding: 4px 12px; border-radius: 999px; border: 1px solid; white-space: nowrap; }
+  .stf-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .stf-pill.active   { background: #ecfdf5; border-color: #a7f3d0; color: #059669; }
+  .stf-pill.inactive { background: #fff1f2; border-color: #fecdd3; color: #e11d48; }
+  .stf-pill.default  { background: #f8fafc; border-color: #e2e8f0; color: #64748b; }
+  .stf-actions { display: inline-flex; gap: 4px; justify-content: flex-end; }
+  .stf-icon-btn { width: 32px; height: 32px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: #94a3b8; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: all 0.13s; }
+  .stf-icon-btn:hover { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; }
+  .stf-icon-btn.danger:hover { background: #fff1f2; border-color: #fecdd3; color: #e11d48; }
+  .stf-state { text-align: center; padding: 56px 20px; color: #94a3b8; font-size: 14px; display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
+  .stf-err { color: #dc2626; }
+  .stf-spin { width: 18px; height: 18px; border: 2.5px solid #e2e8f0; border-top-color: #4f46e5; border-radius: 50%; animation: stfSpin 0.7s linear infinite; }
+  @keyframes stfSpin { to { transform: rotate(360deg); } }
+  .stf-link { border: none; background: none; padding: 0; font-family: inherit; font-size: 13.5px; font-weight: 600; color: #4338ca; cursor: pointer; }
+  .stf-link:hover { text-decoration: underline; }
+
+  /* Expanded details */
+  .stf-detail-row td { background: #f8fafc; padding: 0; border-bottom: 1px solid #e2e8f0; }
+  .stf-detail { padding: 20px 26px 22px 64px; }
+  .stf-detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 16px 28px; }
+  .stf-detail-item { display: flex; flex-direction: column; min-width: 0; }
+  .stf-detail-label { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.7px; color: #94a3b8; margin-bottom: 4px; }
+  .stf-detail-value { font-size: 14px; color: #0f172a; font-weight: 500; word-break: break-word; }
+  .stf-detail-foot { margin-top: 18px; }
+
+  /* Grid view */
+  .stf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 16px; padding: 20px 22px; }
+  .stf-tile { border: 1px solid #e2e8f0; border-radius: 16px; padding: 18px; background: #fff; transition: box-shadow 0.15s, border-color 0.15s; }
+  .stf-tile:hover { border-color: #c7d2fe; box-shadow: 0 6px 18px rgba(67,56,202,0.08); }
+  .stf-tile.open { grid-column: 1 / -1; }
+  .stf-tile-top { display: flex; align-items: flex-start; gap: 12px; }
+  .stf-tile-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+  .stf-tile-lines { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+  .stf-tile-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; padding-top: 12px; border-top: 1px solid #f1f5f9; }
+  .stf-tile .stf-detail { padding: 16px 0 0; margin-top: 14px; border-top: 1px dashed #e2e8f0; }
+
+  /* Pager */
+  .stf-pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 18px 26px; border-top: 1px solid #f1f5f9; }
+  .stf-pager-text { font-size: 14px; color: #64748b; }
+  .stf-pager-text b { color: #0f172a; }
+  .stf-pager-btns { display: flex; align-items: center; gap: 6px; }
+  .stf-page-btn { height: 36px; min-width: 36px; padding: 0 13px; border-radius: 8px; border: 1px solid #e2e8f0; background: #fff; color: #334155; font-family: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer; }
+  .stf-page-btn.num { padding: 0; }
+  .stf-page-btn:hover:not(:disabled):not(.on) { background: #f8fafc; }
+  .stf-page-btn.on { background: #4f46e5; border-color: #4f46e5; color: #fff; font-weight: 700; box-shadow: 0 2px 6px rgba(79,70,229,0.3); }
+  .stf-page-btn:disabled { color: #cbd5e1; cursor: default; }
+  .stf-page-gap { color: #94a3b8; padding: 0 2px; }
+
+  /* ─── Edit popup ─── */
+  .stf-overlay {
+    position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center;
+    padding: clamp(10px, 3vw, 32px); background: rgba(15,23,42,0.45);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: stfFade 0.15s ease-out;
+  }
+  @keyframes stfFade { from { opacity: 0 } to { opacity: 1 } }
+  @keyframes stfPop { from { opacity: 0; transform: translateY(8px) scale(0.98) } to { opacity: 1; transform: none } }
+  .stf-modal {
+    background: #fff; border-radius: 22px; width: 100%; max-width: 900px; border: 1px solid #e2e8f0;
+    box-shadow: 0 30px 80px rgba(15,23,42,0.28); display: flex; flex-direction: column;
+    max-height: min(92vh, 920px); overflow: hidden; animation: stfPop 0.18s ease-out;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  .stf-modal-head {
+    flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 20px 26px; border-bottom: 1px solid #e2e8f0; background: linear-gradient(135deg, #f8fafc 0%, #eef2ff 100%);
+  }
+  .stf-modal-title { font-size: 20px; font-weight: 700; color: #0f172a; letter-spacing: -0.3px; }
+  .stf-modal-sub { font-size: 13.5px; color: #64748b; margin-top: 2px; }
+  .stf-x { width: 38px; height: 38px; flex-shrink: 0; border: 1px solid #e2e8f0; background: #fff; font-size: 22px; line-height: 1; color: #64748b; cursor: pointer; border-radius: 10px; }
+  .stf-x:hover { background: #f8fafc; color: #0f172a; }
+  .stf-modal-body { padding: 4px 26px 22px; overflow-y: auto; flex: 1; min-height: 0; }
+  .stf-section { padding-top: 20px; }
+  .stf-section + .stf-section { border-top: 1px solid #f1f5f9; margin-top: 20px; }
+  .stf-section-title { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #4338ca; margin-bottom: 14px; }
+  .stf-section-title::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #4f46e5; }
+  .stf-form-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 18px; }
+  .stf-field { display: flex; flex-direction: column; position: relative; min-width: 0; }
+  .stf-field.wide { grid-column: 1 / -1; }
+  .stf-field label { font-size: 12.5px; font-weight: 600; color: #475569; margin-bottom: 6px; }
+  .stf-req { color: #e11d48; }
+  .stf-input {
+    font-family: inherit; font-size: 14px; color: #0f172a; height: 42px;
+    border: 1px solid #e2e8f0; border-radius: 10px; padding: 0 12px;
+    background: #f8fafc; outline: none; transition: border-color 0.13s, box-shadow 0.13s, background 0.13s;
+    width: 100%;
+  }
+  textarea.stf-input { resize: vertical; min-height: 64px; height: auto; padding: 10px 12px; }
+  .stf-input:focus { border-color: #4f46e5; background: #fff; box-shadow: 0 0 0 3px rgba(79,70,229,0.14); }
+  .stf-input.changed { border-color: #f59e0b; background: #fffbeb; }
+  .stf-input:disabled { background: #f1f5f9; color: #64748b; }
+  .stf-clear { position: absolute; top: 0; right: 0; border: none; background: none; font-size: 12px; font-weight: 500; color: #64748b; cursor: pointer; padding: 0; font-family: inherit; }
+  .stf-clear:hover { color: #e11d48; text-decoration: underline; }
+  .stf-save-err { margin: 16px 0 0; padding: 11px 14px; border-radius: 10px; background: #fef2f2; color: #b91c1c; font-size: 13.5px; border: 1px solid #fecaca; }
+  .stf-modal-foot { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 26px; border-top: 1px solid #f1f5f9; background: #f8fafc; }
+  .stf-changes { font-size: 13.5px; color: #64748b; }
+  .stf-changes b { color: #b45309; }
+  .stf-foot-btns { display: flex; gap: 8px; }
+  .stf-toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    background: #0f172a; color: #fff; font-size: 13.5px; font-weight: 500;
+    padding: 11px 18px; border-radius: 11px; box-shadow: 0 10px 30px rgba(15,23,42,0.25); z-index: 1100;
+  }
+  @media (max-width: 760px) {
+    .stf-form-grid { grid-template-columns: 1fr 1fr; }
+    .stf-search { flex: 1 1 100%; }
+    .stf-detail { padding-left: 26px; }
+  }
+  @media (max-width: 480px) {
+    .stf-form-grid { grid-template-columns: 1fr; }
+    .stf-modal-foot { flex-direction: column; align-items: stretch; }
+    .stf-foot-btns .stf-btn { flex: 1; }
+  }
+`
+
 const Staff = () => {
   const navigate = useNavigate()
   const [records, setRecords] = useState([])
@@ -145,6 +416,84 @@ const Staff = () => {
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [toast, setToast] = useState('')
+
+  // ─── List controls (search · department · status · view · page) ───
+  const [search, setSearch] = useState('')
+  const [deptFilter, setDeptFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [viewMode, setViewMode] = useState('list')   // 'list' | 'grid'
+  const [page, setPage] = useState(1)
+  const PAGE_SIZE = 10
+
+  const departments = useMemo(() => {
+    const counts = {}
+    records.forEach(r => {
+      const d = String(r.department || '').trim()
+      if (d) counts[d] = (counts[d] || 0) + 1
+    })
+    return Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count }))
+  }, [records])
+
+  const statuses = useMemo(() => {
+    const set = new Set(['Active', 'Inactive'])
+    records.forEach(r => { if (r.employeeStatus) set.add(String(r.employeeStatus).trim()) })
+    return [...set]
+  }, [records])
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return records.filter(r => {
+      if (deptFilter !== 'all' && String(r.department || '').trim() !== deptFilter) return false
+      if (statusFilter !== 'all' && String(r.employeeStatus || '').trim() !== statusFilter) return false
+      if (!q) return true
+      const hay = [r.firstName, r.lastName, r.employeeId, r.email, r.workPhoneNumber, r.designation, r.department]
+        .filter(Boolean).join(' ').toLowerCase()
+      return hay.includes(q)
+    })
+  }, [records, search, deptFilter, statusFilter])
+
+  useEffect(() => { setPage(1) }, [search, deptFilter, statusFilter])
+
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const safePage  = Math.min(page, pageCount)
+  const pageRows  = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
+
+  // Banner figures
+  const kpi = useMemo(() => {
+    const active = records.filter(r => String(r.employeeStatus || '').trim() === 'Active')
+    const payroll = active.reduce((s, r) => s + (Number(r.salary) || 0), 0)
+    const withSalary = active.filter(r => Number(r.salary) > 0).length
+    return {
+      total: records.length,
+      active: active.length,
+      activePct: records.length ? Math.round((active.length / records.length) * 100) : 0,
+      payroll, withSalary,
+    }
+  }, [records])
+
+  const now = new Date()
+  const fyStart = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1
+  const fyText = `FY ${fyStart}-${String((fyStart + 1) % 100).padStart(2, '0')}`
+  const monthText = now.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })
+
+  const exportCSV = () => {
+    const cols = [
+      ['employeeId', 'Employee ID'], ['firstName', 'First Name'], ['lastName', 'Last Name'],
+      ['department', 'Department'], ['designation', 'Designation'], ['email', 'Work Email'],
+      ['workPhoneNumber', 'Work Phone'], ['dateOfJoining', 'Date of Joining'], ['employeeStatus', 'Status'],
+      ['employmentType', 'Employment Type'], ['reportingManager', 'Reporting Manager'],
+    ]
+    const esc = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s }
+    const lines = [cols.map(c => c[1]).join(',')]
+    filtered.forEach(r => lines.push(cols.map(([k]) => esc(k === 'dateOfJoining' ? toInputDate(r[k]) : r[k])).join(',')))
+    const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `Staff_${toInputDate(new Date())}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
 
   const fetchRecords = async () => {
     setLoading(true)
@@ -344,193 +693,159 @@ const Staff = () => {
     )
   }
 
+  const statusClass = (s) => (s === 'Active' ? 'active' : s === 'Inactive' ? 'inactive' : 'default')
+  const filtersOn = search.trim() || deptFilter !== 'all' || statusFilter !== 'all'
+
+  const DeptPill = ({ name }) => {
+    if (!name) return <span className="stf-muted">—</span>
+    const c = deptColor(name)
+    return (
+      <span className="stf-dept" style={{ background: c.bg, borderColor: c.border, color: c.text }}>
+        <span className="dot" style={{ background: c.dot }} />{name}
+      </span>
+    )
+  }
+  const Avatar = ({ r, size = 36 }) => {
+    const c = avatarColor(r)
+    return (
+      <span className="stf-avatar" style={{ width: size, height: size, background: c.bg, borderColor: c.border, color: c.text, fontSize: size > 40 ? 15 : 12.5 }}>
+        {initialsOf(r)}
+      </span>
+    )
+  }
+  const RowActions = ({ r }) => (
+    <div className="stf-actions">
+      <button className="stf-icon-btn" title="Edit staff" onClick={(e) => { e.stopPropagation(); openEdit(r) }}>{Icon.edit}</button>
+      <button className="stf-icon-btn danger" title="Delete staff" onClick={(e) => { e.stopPropagation(); handleDelete(r._id) }}>{Icon.trash}</button>
+    </div>
+  )
+  const Details = ({ r }) => (
+    <div className="stf-detail">
+      <div className="stf-detail-grid">
+        {DETAIL_FIELDS.map(([key, label]) => (
+          <div className="stf-detail-item" key={key}>
+            <span className="stf-detail-label">{label}</span>
+            <span className="stf-detail-value">{formatValue(key, r[key], r)}</span>
+          </div>
+        ))}
+      </div>
+      <div className="stf-detail-foot">
+        <button className="stf-btn ghost small" onClick={() => openEdit(r)}>{Icon.edit} Edit these details</button>
+      </div>
+    </div>
+  )
+
   return (
     <div className="stf-page">
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-        .stf-page {
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-          max-width: 1100px; margin: 0 auto; padding: 24px 20px 60px;
-        }
-        .stf-head {
-          display: flex; align-items: flex-start; justify-content: space-between;
-          gap: 12px; margin-bottom: 20px; flex-wrap: wrap;
-        }
-        .stf-title { font-size: 22px; font-weight: 700; color: #18181b; letter-spacing: -0.4px; }
-        .stf-count { font-size: 12.5px; color: #6b7280; margin-top: 4px; }
-        .stf-add-btn {
-          display: inline-flex; align-items: center; gap: 7px;
-          padding: 9px 16px; border-radius: 9px; border: none;
-          background: #18181b; color: #fff; font-family: inherit;
-          font-size: 13.5px; font-weight: 600; cursor: pointer; transition: background 0.15s;
-        }
-        .stf-add-btn:hover { background: #000; }
-        .stf-card {
-          background: #fff; border: 1px solid #ececec; border-radius: 14px;
-          overflow: hidden; box-shadow: 0 1px 3px rgba(16,24,40,0.04);
-        }
-        .stf-table-wrap { overflow-x: auto; }
-        .stf-card table { width: 100%; border-collapse: collapse; }
-        .stf-card th {
-          text-align: left; font-size: 11px; font-weight: 600; color: #9ca3af;
-          text-transform: uppercase; letter-spacing: 0.4px;
-          padding: 12px 16px; border-bottom: 1px solid #f1f1f1; background: #fafafa;
-        }
-        .stf-card td { padding: 13px 16px; font-size: 13.5px; color: #374151; border-bottom: 1px solid #f5f5f5; }
-        .stf-card tr:last-child td { border-bottom: none; }
-        tr.stf-row:hover td { background: #fbfbfb; cursor: pointer; }
-        .stf-name { font-weight: 600; color: #18181b; }
-        .stf-sub { display: block; font-size: 11.5px; color: #9ca3af; font-weight: 400; margin-top: 2px; }
-        .stf-pill {
-          display: inline-block; font-size: 10.5px; font-weight: 600; padding: 2px 8px;
-          border-radius: 20px;
-        }
-        .stf-pill.active { background: #dcfce7; color: #16a34a; }
-        .stf-pill.inactive { background: #fee2e2; color: #dc2626; }
-        .stf-pill.default { background: #f3f4f6; color: #6b7280; }
-        .stf-actions { display: inline-flex; gap: 6px; justify-content: flex-end; }
-        .stf-edit-btn {
-          border: 1px solid #e5e7eb; background: #fff; color: #374151;
-          border-radius: 7px; padding: 5px 10px; font-size: 12px; font-weight: 500;
-          cursor: pointer; font-family: inherit; transition: all 0.13s;
-        }
-        .stf-edit-btn:hover { background: #f4f4f5; border-color: #d4d4d8; color: #18181b; }
-        .stf-del-btn {
-          border: 1px solid #f1d5d5; background: #fff5f5; color: #dc2626;
-          border-radius: 7px; padding: 5px 10px; font-size: 12px; font-weight: 500;
-          cursor: pointer; font-family: inherit; transition: all 0.13s;
-        }
-        .stf-del-btn:hover { background: #fee2e2; border-color: #fca5a5; }
-        .stf-empty, .stf-state { text-align: center; padding: 48px 20px; color: #9ca3af; font-size: 14px; }
-        .stf-err { color: #dc2626; }
+      <style>{STF_STYLES}</style>
 
-        .stf-detail-row td {
-          background: #fafafa; padding: 18px 24px;
-        }
-        .stf-detail-grid {
-          display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 24px;
-        }
-        .stf-detail-item { display: flex; flex-direction: column; }
-        .stf-detail-label {
-          font-size: 10.5px; font-weight: 600; text-transform: uppercase;
-          letter-spacing: 0.3px; color: #9ca3af; margin-bottom: 3px;
-        }
-        .stf-detail-value { font-size: 13px; color: #18181b; font-weight: 500; word-break: break-word; }
-        .stf-detail-foot { margin-top: 16px; }
-        @media (max-width: 720px) { .stf-detail-grid { grid-template-columns: 1fr 1fr; } }
-
-        /* ─── Edit popup ─── */
-        .stf-overlay {
-          position: fixed; inset: 0; background: rgba(15,23,42,0.45);
-          display: flex; align-items: center; justify-content: center;
-          padding: 32px 16px; z-index: 1000;
-        }
-        .stf-modal {
-          background: #fff; border-radius: 14px; width: 100%; max-width: 820px;
-          box-shadow: 0 20px 50px rgba(15,23,42,0.25); display: flex; flex-direction: column;
-          max-height: calc(100vh - 64px); overflow: hidden;
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-        }
-        .stf-modal-head {
-          display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-          padding: 18px 22px; border-bottom: 1px solid #f1f1f1;
-        }
-        .stf-modal-title { font-size: 17px; font-weight: 700; color: #18181b; }
-        .stf-modal-sub { font-size: 12.5px; color: #6b7280; margin-top: 3px; }
-        .stf-x {
-          border: none; background: transparent; font-size: 22px; line-height: 1;
-          color: #9ca3af; cursor: pointer; padding: 2px 6px; border-radius: 6px;
-        }
-        .stf-x:hover { background: #f4f4f5; color: #18181b; }
-        .stf-modal-head, .stf-modal-foot { flex-shrink: 0; }
-        .stf-modal-body { padding: 6px 22px 18px; overflow-y: auto; flex: 1; min-height: 0; }
-        .stf-section-title {
-          font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
-          color: #6b7280; margin: 18px 0 10px;
-        }
-        .stf-form-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 16px; }
-        .stf-field { display: flex; flex-direction: column; position: relative; min-width: 0; }
-        .stf-field.wide { grid-column: 1 / -1; }
-        .stf-field label { font-size: 12px; font-weight: 500; color: #4b5563; margin-bottom: 5px; }
-        .stf-req { color: #dc2626; }
-        .stf-input {
-          font-family: inherit; font-size: 13.5px; color: #18181b;
-          border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px 10px;
-          background: #fff; outline: none; transition: border-color 0.13s, box-shadow 0.13s;
-          width: 100%; box-sizing: border-box;
-        }
-        textarea.stf-input { resize: vertical; min-height: 56px; }
-        .stf-input:focus { border-color: #18181b; box-shadow: 0 0 0 3px rgba(24,24,27,0.08); }
-        .stf-input.changed { border-color: #f59e0b; background: #fffbeb; }
-        .stf-input:disabled { background: #f9fafb; color: #6b7280; }
-        .stf-clear {
-          position: absolute; top: 0; right: 0; border: none; background: none;
-          font-size: 11px; color: #6b7280; cursor: pointer; padding: 0; font-family: inherit;
-        }
-        .stf-clear:hover { color: #dc2626; text-decoration: underline; }
-        .stf-save-err {
-          margin: 14px 0 0; padding: 10px 12px; border-radius: 8px;
-          background: #fef2f2; color: #b91c1c; font-size: 13px; border: 1px solid #fecaca;
-        }
-        .stf-modal-foot {
-          display: flex; align-items: center; justify-content: space-between; gap: 12px;
-          padding: 14px 22px; border-top: 1px solid #f1f1f1; background: #fff;
-        }
-        .stf-changes { font-size: 12.5px; color: #6b7280; }
-        .stf-changes b { color: #b45309; }
-        .stf-foot-btns { display: flex; gap: 8px; }
-        .stf-btn {
-          font-family: inherit; font-size: 13.5px; font-weight: 600; border-radius: 9px;
-          padding: 9px 16px; cursor: pointer; transition: background 0.13s;
-        }
-        .stf-btn.ghost { background: #fff; border: 1px solid #e5e7eb; color: #374151; }
-        .stf-btn.ghost:hover { background: #f4f4f5; }
-        .stf-btn.primary { background: #18181b; border: 1px solid #18181b; color: #fff; }
-        .stf-btn.primary:hover { background: #000; }
-        .stf-btn:disabled { opacity: 0.55; cursor: not-allowed; }
-        .stf-toast {
-          position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-          background: #18181b; color: #fff; font-size: 13px; font-weight: 500;
-          padding: 10px 16px; border-radius: 9px; box-shadow: 0 8px 24px rgba(0,0,0,0.18);
-          z-index: 1100;
-        }
-        @media (max-width: 720px) {
-          .stf-form-grid { grid-template-columns: 1fr 1fr; }
-          .stf-overlay { padding: 12px 10px; }
-          .stf-modal { max-height: calc(100vh - 24px); }
-        }
-        @media (max-width: 480px) {
-          .stf-form-grid { grid-template-columns: 1fr; }
-          .stf-modal-foot { flex-direction: column; align-items: stretch; }
-          .stf-foot-btns .stf-btn { flex: 1; }
-        }
-      `}</style>
-
+      {/* ─── Header ─── */}
       <div className="stf-head">
         <div>
-          <div className="stf-title">Staff</div>
-          <div className="stf-count">{records.length} staff member{records.length !== 1 ? 's' : ''}</div>
+          <div className="stf-crumb">
+            <span className="dot" />
+            Staff Directory / {statusFilter === 'all' ? 'All Members' : `${statusFilter} Members`}
+          </div>
+          <h1 className="stf-title">Staff</h1>
+          <div className="stf-count">
+            {kpi.active} staff member{kpi.active !== 1 ? 's' : ''} active
+            {kpi.total !== kpi.active && <> · {kpi.total} in total</>} • {fyText} roster
+          </div>
         </div>
-        <button className="stf-add-btn" onClick={() => navigate('/staffform')}>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-            <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
-          </svg>
-          Add Staff
-        </button>
+        <div className="stf-head-actions">
+          <button className="stf-btn ghost" onClick={exportCSV} disabled={filtered.length === 0} title="Download the staff shown below as CSV">
+            {Icon.dl} Export CSV
+          </button>
+          <button className="stf-btn primary" onClick={() => navigate('/staffform')}>
+            {Icon.plus} Add Staff
+          </button>
+        </div>
       </div>
 
+      {/* ─── KPI banner ─── */}
+      <div className="stf-kpi">
+        <div className="stf-kpi-glow" />
+        <div className="stf-kpi-grid">
+          <div>
+            <div className="stf-kpi-label">Total Staff</div>
+            <div className="stf-kpi-value">{kpi.total} Member{kpi.total !== 1 ? 's' : ''}</div>
+            <div className="stf-kpi-note">{kpi.activePct}% active roster</div>
+          </div>
+          <div>
+            <div className="stf-kpi-label">Departments</div>
+            <div className="stf-kpi-value">{departments.length} Assigned</div>
+            <div className="stf-kpi-note" title={departments.map(d => d.name).join(', ')}>
+              {departments.length === 0 ? 'None set yet'
+                : departments.slice(0, 2).map(d => d.name).join(' & ') + (departments.length > 2 ? ` +${departments.length - 2} more` : '')}
+            </div>
+          </div>
+          <div>
+            <div className="stf-kpi-label">Monthly Payroll</div>
+            <div className="stf-kpi-value">{'₹' + kpi.payroll.toLocaleString('en-IN')}</div>
+            <div className="stf-kpi-note">{kpi.withSalary} active staff with salary on file</div>
+          </div>
+        </div>
+        <div className="stf-kpi-pills">
+          <span className="stf-kpi-pill"><span className="pulse" />{kpi.active} Active Member{kpi.active !== 1 ? 's' : ''}</span>
+          <span className="stf-kpi-mono">{fyText} • {now.toLocaleDateString('en-IN', { month: 'long' }).toUpperCase()}</span>
+        </div>
+      </div>
+
+      {/* ─── Controls ─── */}
+      <div className="stf-controls">
+        <div className="stf-search">
+          <span className="ico">{Icon.search}</span>
+          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search staff, ID, or email…" aria-label="Search staff" />
+          {search && <button className="clear" onClick={() => setSearch('')} aria-label="Clear search">×</button>}
+        </div>
+        <div className="stf-controls-right">
+          <div className="stf-select-wrap">
+            <select className="stf-select" value={deptFilter} onChange={e => setDeptFilter(e.target.value)} aria-label="Filter by department">
+              <option value="all">All Departments</option>
+              {departments.map(d => <option key={d.name} value={d.name}>{d.name} ({d.count})</option>)}
+            </select>
+            <span className="caret">{Icon.down}</span>
+          </div>
+          <div className="stf-select-wrap">
+            <select className="stf-select" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} aria-label="Filter by status">
+              <option value="all">Status: All</option>
+              {statuses.map(s => <option key={s} value={s}>Status: {s}</option>)}
+            </select>
+            <span className="caret">{Icon.down}</span>
+          </div>
+          <div className="stf-view-toggle" role="group" aria-label="View">
+            <button className={viewMode === 'list' ? 'on' : ''} onClick={() => setViewMode('list')} aria-label="List view" title="List view">{Icon.list}</button>
+            <button className={viewMode === 'grid' ? 'on' : ''} onClick={() => setViewMode('grid')} aria-label="Grid view" title="Grid view">{Icon.grid}</button>
+          </div>
+        </div>
+      </div>
+
+      {/* ─── Roster ─── */}
       <div className="stf-card">
+        <div className="stf-card-head">
+          <div className="stf-card-title">{Icon.doc} {monthText} • {fyText} • Staff Members Roster</div>
+          <div className="stf-card-meta">
+            {filtersOn ? <>{filtered.length} of {records.length} entries</> : <>{records.length} total entr{records.length === 1 ? 'y' : 'ies'}</>}
+          </div>
+        </div>
+
         {loading ? (
-          <div className="stf-state">Loading…</div>
+          <div className="stf-state"><span className="stf-spin" /> Loading staff…</div>
         ) : error ? (
-          <div className="stf-state stf-err">{error}</div>
+          <div className="stf-state stf-err">{error} <button className="stf-btn ghost small" onClick={fetchRecords}>Try again</button></div>
         ) : records.length === 0 ? (
-          <div className="stf-empty">No staff added yet. Click "Add Staff" to create one.</div>
-        ) : (
+          <div className="stf-state">No staff added yet. Click "Add Staff" to create one.</div>
+        ) : filtered.length === 0 ? (
+          <div className="stf-state">
+            No staff match these filters.{' '}
+            <button className="stf-link" onClick={() => { setSearch(''); setDeptFilter('all'); setStatusFilter('all') }}>Clear filters</button>
+          </div>
+        ) : viewMode === 'list' ? (
           <div className="stf-table-wrap">
-            <table>
+            <table className="stf-table">
               <thead>
                 <tr>
+                  <th className="num">#</th>
                   <th>Employee ID</th>
                   <th>Name</th>
                   <th>Department</th>
@@ -538,66 +853,47 @@ const Staff = () => {
                   <th>Work Email / Phone</th>
                   <th>Date of Joining</th>
                   <th>Status</th>
-                  <th></th>
+                  <th className="right">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {records.map((r) => {
+                {pageRows.map((r, i) => {
                   const isOpen = expandedId === r._id
-                  const pillClass =
-                    r.employeeStatus === 'Active' ? 'active' :
-                    r.employeeStatus === 'Inactive' ? 'inactive' : 'default'
                   return (
                     <React.Fragment key={r._id}>
-                      <tr className="stf-row" onClick={() => setExpandedId(isOpen ? null : r._id)}>
-                        <td>{r.employeeId}</td>
-                        <td className="stf-name">{r.firstName} {r.lastName}</td>
-                        <td>{r.department || '—'}</td>
-                        <td>{r.designation || '—'}</td>
+                      <tr className={`stf-row${isOpen ? ' open' : ''}`} onClick={() => setExpandedId(isOpen ? null : r._id)} title={isOpen ? 'Hide details' : 'Show all details'}>
+                        <td className="num"><span className={`stf-chev${isOpen ? ' open' : ''}`}>{Icon.chev}</span>{(safePage - 1) * PAGE_SIZE + i + 1}</td>
+                        <td><span className="stf-id">{r.employeeId || '—'}</span></td>
                         <td>
-                          {r.email || '—'}
-                          {r.workPhoneNumber && <span className="stf-sub">{r.workPhoneNumber}</span>}
-                        </td>
-                        <td>{formatDate(r.dateOfJoining)}</td>
-                        <td>
-                          {r.employeeStatus
-                            ? <span className={`stf-pill ${pillClass}`}>{r.employeeStatus}</span>
-                            : '—'}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          <div className="stf-actions">
-                            <button
-                              className="stf-edit-btn"
-                              onClick={(e) => { e.stopPropagation(); openEdit(r) }}
-                            >
-                              Edit
-                            </button>
-                            <button
-                              className="stf-del-btn"
-                              onClick={(e) => { e.stopPropagation(); handleDelete(r._id) }}
-                            >
-                              Delete
-                            </button>
+                          <div className="stf-person">
+                            <Avatar r={r} />
+                            <div style={{ minWidth: 0 }}>
+                              <div className="stf-name">{r.firstName} {r.lastName}</div>
+                              {(r.employmentType || r.reportingManager) && (
+                                <div className="stf-sub">{[r.employmentType, r.reportingManager && `Reports to ${r.reportingManager}`].filter(Boolean).join(' · ')}</div>
+                              )}
+                            </div>
                           </div>
                         </td>
+                        <td><DeptPill name={r.department} /></td>
+                        <td className="stf-desig">{r.designation || <span className="stf-muted">—</span>}</td>
+                        <td>
+                          {r.email
+                            ? <div className="stf-contact">{Icon.mail}<span>{r.email}</span></div>
+                            : <span className="stf-muted">—</span>}
+                          {r.workPhoneNumber && <div className="stf-contact sub">{Icon.phone}<span>{r.workPhoneNumber}</span></div>}
+                        </td>
+                        <td className="stf-date">{formatDate(r.dateOfJoining)}</td>
+                        <td>
+                          {r.employeeStatus
+                            ? <span className={`stf-pill ${statusClass(r.employeeStatus)}`}><span className="dot" />{r.employeeStatus}</span>
+                            : <span className="stf-muted">—</span>}
+                        </td>
+                        <td className="right"><RowActions r={r} /></td>
                       </tr>
                       {isOpen && (
                         <tr className="stf-detail-row">
-                          <td colSpan={8}>
-                            <div className="stf-detail-grid">
-                              {DETAIL_FIELDS.map(([key, label]) => (
-                                <div className="stf-detail-item" key={key}>
-                                  <span className="stf-detail-label">{label}</span>
-                                  <span className="stf-detail-value">{formatValue(key, r[key], r)}</span>
-                                </div>
-                              ))}
-                            </div>
-                            <div className="stf-detail-foot">
-                              <button className="stf-edit-btn" onClick={() => openEdit(r)}>
-                                Edit these details
-                              </button>
-                            </div>
-                          </td>
+                          <td colSpan={9}><Details r={r} /></td>
                         </tr>
                       )}
                     </React.Fragment>
@@ -606,6 +902,58 @@ const Staff = () => {
               </tbody>
             </table>
           </div>
+        ) : (
+          <div className="stf-grid">
+            {pageRows.map(r => {
+              const isOpen = expandedId === r._id
+              return (
+                <div key={r._id} className={`stf-tile${isOpen ? ' open' : ''}`}>
+                  <div className="stf-tile-top">
+                    <Avatar r={r} size={44} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="stf-name">{r.firstName} {r.lastName}</div>
+                      <div className="stf-sub">{r.designation || r.employmentType || '—'}</div>
+                    </div>
+                    {r.employeeStatus && <span className={`stf-pill ${statusClass(r.employeeStatus)}`}><span className="dot" />{r.employeeStatus}</span>}
+                  </div>
+                  <div className="stf-tile-meta">
+                    <span className="stf-id">{r.employeeId || '—'}</span>
+                    <DeptPill name={r.department} />
+                  </div>
+                  <div className="stf-tile-lines">
+                    {r.email && <div className="stf-contact">{Icon.mail}<span>{r.email}</span></div>}
+                    {r.workPhoneNumber && <div className="stf-contact">{Icon.phone}<span>{r.workPhoneNumber}</span></div>}
+                    <div className="stf-contact plain">Joined {formatDate(r.dateOfJoining)}</div>
+                  </div>
+                  <div className="stf-tile-foot">
+                    <button className="stf-link" onClick={() => setExpandedId(isOpen ? null : r._id)}>{isOpen ? 'Hide details' : 'All details'}</button>
+                    <RowActions r={r} />
+                  </div>
+                  {isOpen && <Details r={r} />}
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        {!loading && !error && filtered.length > 0 && (
+          <div className="stf-pager">
+            <div className="stf-pager-text">
+              Showing <b>{(safePage - 1) * PAGE_SIZE + 1}</b> to <b>{Math.min(safePage * PAGE_SIZE, filtered.length)}</b> of <b>{filtered.length}</b> staff member{filtered.length !== 1 ? 's' : ''}
+            </div>
+            <div className="stf-pager-btns">
+              <button className="stf-page-btn" disabled={safePage <= 1} onClick={() => setPage(safePage - 1)}>Previous</button>
+              {Array.from({ length: pageCount }, (_, i) => i + 1)
+                .filter(n => n === 1 || n === pageCount || Math.abs(n - safePage) <= 1)
+                .map((n, idx, arr) => (
+                  <React.Fragment key={n}>
+                    {idx > 0 && n - arr[idx - 1] > 1 && <span className="stf-page-gap">…</span>}
+                    <button className={`stf-page-btn num${n === safePage ? ' on' : ''}`} onClick={() => setPage(n)}>{n}</button>
+                  </React.Fragment>
+                ))}
+              <button className="stf-page-btn" disabled={safePage >= pageCount} onClick={() => setPage(safePage + 1)}>Next</button>
+            </div>
+          </div>
         )}
       </div>
 
@@ -613,10 +961,12 @@ const Staff = () => {
         <div className="stf-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeEdit() }}>
           <form className="stf-modal" onSubmit={handleSave} role="dialog" aria-modal="true" aria-labelledby="stf-edit-title">
             <div className="stf-modal-head">
-              <div>
-                <div className="stf-modal-title" id="stf-edit-title">Edit Staff</div>
-                <div className="stf-modal-sub">
-                  {editing.firstName} {editing.lastName} · Employee ID {editing.employeeId || '—'}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
+                <Avatar r={editing} size={46} />
+                <div style={{ minWidth: 0 }}>
+                  <div className="stf-crumb small"><span className="dot" />Edit Staff</div>
+                  <div className="stf-modal-title" id="stf-edit-title">{editing.firstName} {editing.lastName}</div>
+                  <div className="stf-modal-sub">Employee ID {editing.employeeId || '—'}{editing.department ? ` · ${editing.department}` : ''}</div>
                 </div>
               </div>
               <button type="button" className="stf-x" aria-label="Close" onClick={() => closeEdit()}>×</button>
@@ -624,7 +974,7 @@ const Staff = () => {
 
             <div className="stf-modal-body">
               {EDIT_SECTIONS.map(section => (
-                <div key={section.title}>
+                <div key={section.title} className="stf-section">
                   <div className="stf-section-title">{section.title}</div>
                   <div className="stf-form-grid">
                     {section.fields.map(renderInput)}

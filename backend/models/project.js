@@ -70,6 +70,10 @@ const projectSchema = new mongoose.Schema({
     rate:    { type: Number, default: 0, min: 0 },
     active:  { type: Boolean, default: true },
   }],
+  // ─── Invoicing ───
+  // Remembered from the last invoice raised for this project, so the next one is pre-filled
+  customerId:       { type: mongoose.Schema.Types.ObjectId, ref: 'Customer', default: null },
+  billingCompanyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Company', default: null },
 
   monthlyBreakdowns: [{
     month: { type: String, required: true },

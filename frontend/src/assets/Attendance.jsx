@@ -43,7 +43,7 @@ const dateOnly = (d) => (d ? new Date(d).toISOString().slice(0, 10) : '')
 const ymd = (y, m, d) => `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
 
 // Width of each total column on the right (they stay fixed while the dates scroll)
-const TOTAL_COL_WIDTH = 58
+const TOTAL_COL_WIDTH = 64
 
 // Older records may still hold numbers — read them as words
 const LEGACY_STATUS = { 1: 'present', 2: 'wfh', 0.5: 'halfday', 0: 'absent', 3: 'leave' }
@@ -62,8 +62,8 @@ const isWeekend = (year, month, day) => {
   return wd === 0 || wd === 6 // Sun or Sat
 }
 
-const MENU_WIDTH = 168
-const MENU_HEIGHT = 262
+const MENU_WIDTH = 190
+const MENU_HEIGHT = 290
 const BULK_MENU_WIDTH = 230
 const BULK_MENU_HEIGHT = 230
 
@@ -703,8 +703,24 @@ const Attendance = () => {
     maxWidth: TOTAL_COL_WIDTH,
   })
 
-  const goPrev = () => { if (bulkSaving) return; if (month === 0) { setMonth(11); setYear(y => y - 1) } else setMonth(m => m - 1) }
-  const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); setYear(y => y + 1) } else setMonth(m => m + 1) }
+  // Banner figures for the month (office + project rows; weekends left out)
+  const monthKpi = useMemo(() => {
+    let workingDays = 0
+    for (let d = 1; d <= dim; d++) if (!isWeekend(year, month, d) && !holidaySet.has(d)) workingDays++
+    let present = 0, leave = 0, absent = 0
+    const tally = (status) => {
+      if (status === 'present' || status === 'late' || status === 'wfh') present++
+      else if (status === 'leave') leave++
+      else if (status === 'absent') absent++
+    }
+    Object.values(attMap).forEach(days => Object.entries(days).forEach(([d, st]) => { if (!isWeekend(year, month, Number(d))) tally(st) }))
+    projectAtt.forEach(rec => Object.entries(rec.days || {}).forEach(([d, v]) => { if (!isWeekend(year, month, Number(d))) tally(v && v.status) }))
+    return { workingDays, present, leave, absent }
+  }, [dim, year, month, holidaySet, attMap, projectAtt])
+  const isToday = (day) => year === today.getFullYear() && month === today.getMonth() && day === today.getDate()
+
+const goPrev = () => { if (bulkSaving) return; if (month === 0) { setMonth(11); setYear(y => y - 1) } else setMonth(m => m - 1) }
+const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); setYear(y => y + 1) } else setMonth(m => m + 1) }
 
   const menuProject = menu?.projectId ? projects.find(p => String(p._id) === String(menu.projectId)) : null
   const menuCurrent = menu
@@ -728,52 +744,82 @@ const Attendance = () => {
   return (
     <div className="att-page">
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
         * { box-sizing: border-box; }
         .att-page {
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-          padding: 28px 22px 60px; background: #f7f7f8; min-height: 100vh;
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; color: #0f172a;
+          width: 100%; min-height: 100vh; background: #f8fafc;
+          padding: clamp(16px, 2.2vw, 32px) clamp(14px, 2.4vw, 36px) 60px;
         }
         .att-head {
           display: flex; align-items: flex-end; justify-content: space-between;
-          gap: 16px; margin-bottom: 20px; flex-wrap: wrap;
+          gap: 18px; margin-bottom: 22px; flex-wrap: wrap;
         }
-        .att-eyebrow { font-size: 11px; font-weight: 500; letter-spacing: 0.4px; text-transform: uppercase; color: #9ca3af; margin-bottom: 5px; }
-        .att-title { font-size: 26px; font-weight: 600; color: #18181b; margin: 0 0 4px; letter-spacing: -0.4px; }
-        .att-sub { font-size: 13px; color: #6b7280; margin: 0; }
+        .att-eyebrow { font-size: 12px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; color: #4f46e5; margin-bottom: 6px; }
+        .att-title { font-size: clamp(26px, 2.4vw, 34px); font-weight: 800; color: #0f172a; margin: 0 0 8px; letter-spacing: -0.8px; }
+        .att-sub { font-size: 14px; color: #64748b; margin: 0; line-height: 1.7; max-width: 900px; }
+        .att-sub b { color: #475569; }
 
-        .att-nav { display: inline-flex; align-items: center; gap: 8px; }
+        .att-nav { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        .att-month-box {
+          display: inline-flex; align-items: center; height: 46px; background: #fff;
+          border: 1px solid #cbd5e1; border-radius: 12px; box-shadow: 0 1px 2px rgba(15,23,42,0.05); overflow: hidden;
+        }
         .att-nav-btn {
-          width: 34px; height: 34px; border-radius: 9px; border: 1px solid #ececec;
-          background: #fff; color: #374151; font-size: 15px; cursor: pointer;
-          display: inline-flex; align-items: center; justify-content: center; transition: all 0.15s;
+          width: 44px; height: 100%; border: none; background: transparent; color: #64748b;
+          font-size: 18px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: background 0.15s, color 0.15s;
         }
         .att-nav-btn:hover { background: #f4f4f5; }
         .att-nav-btn:disabled { opacity: 0.4; cursor: not-allowed; }
         .att-month-label {
-          font-size: 14px; font-weight: 600; color: #18181b; min-width: 150px; text-align: center;
+          font-size: 16px; font-weight: 700; color: #0f172a; min-width: 172px; text-align: center; padding: 0 12px;
+          border-left: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0; height: 100%; display: flex; align-items: center; justify-content: center;
         }
+        .att-view-wrap { position: relative; display: inline-flex; }
+        .att-view {
+          appearance: none; -webkit-appearance: none; height: 46px; border-radius: 12px; border: 1px solid #cbd5e1; background: #fff;
+          font: inherit; font-size: 15px; font-weight: 500; color: #334155; padding: 0 42px 0 16px; cursor: pointer; max-width: 260px;
+          box-shadow: 0 1px 2px rgba(15,23,42,0.05); outline: none;
+        }
+        .att-view:focus { border-color: #4f46e5; box-shadow: 0 0 0 3px rgba(79,70,229,0.14); }
+        .att-view-wrap svg { position: absolute; right: 15px; top: 50%; transform: translateY(-50%); pointer-events: none; color: #64748b; }
 
-        .att-chip { width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 10.5px; font-weight: 700; border: 1px solid transparent; flex-shrink: 0; }
+        /* KPI banner */
+        .att-kpi {
+          display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap;
+          border-radius: 18px; padding: clamp(18px, 1.8vw, 24px) clamp(20px, 2.2vw, 30px); margin-bottom: 24px; color: #fff;
+          background: linear-gradient(90deg, #1e1b4b 0%, #312e81 55%, #3730a3 100%);
+          box-shadow: 0 12px 28px rgba(30,27,75,0.2);
+        }
+        .att-kpi-figs { display: flex; align-items: center; flex-wrap: wrap; gap: clamp(18px, 3vw, 48px); }
+        .att-kpi-sep { width: 1px; height: 40px; background: rgba(99,102,241,0.55); }
+        .att-kpi-label { font-size: 12px; font-weight: 600; letter-spacing: 1.4px; text-transform: uppercase; color: #c7d2fe; }
+        .att-kpi-val { font-size: clamp(22px, 2vw, 28px); font-weight: 800; letter-spacing: -0.5px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+        .att-kpi-val.green { color: #6ee7b7; }
+        .att-kpi-val.violet { color: #c4b5fd; }
+        .att-kpi-val.rose { color: #fda4af; }
+        .att-kpi-pill { padding: 7px 16px; border-radius: 999px; font-size: 13.5px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.2); color: #e0e7ff; white-space: nowrap; }
+
+        .att-chip { width: 22px; height: 22px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; border: 1px solid transparent; flex-shrink: 0; }
 
         .att-card {
-          border-radius: 16px; border: 1px solid #ececec; overflow: hidden;
-          box-shadow: 0 1px 3px rgba(16,24,40,0.04); background: #fff;
+          border-radius: 18px; border: 1px solid #e2e8f0; overflow: hidden;
+          box-shadow: 0 1px 3px rgba(15,23,42,0.04); background: #fff;
         }
         .att-scroll { overflow-x: auto; }
-        .att-scroll::-webkit-scrollbar { height: 7px; }
-        .att-scroll::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
-        table.att-grid { border-collapse: collapse; white-space: nowrap; }
-        .att-grid th, .att-grid td { border-right: 1px solid #f4f4f5; }
+        .att-scroll::-webkit-scrollbar { height: 8px; }
+        .att-scroll::-webkit-scrollbar-track { background: #f1f5f9; }
+        .att-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        table.att-grid { border-collapse: separate; border-spacing: 0; white-space: nowrap; min-width: 100%; }
 
         .name-cell {
           position: sticky; left: 0; z-index: 2; background: #fff;
-          min-width: 160px; max-width: 190px; border-right: 1px solid #ececec;
-          padding: 8px 12px; text-align: left; vertical-align: middle;
+          min-width: 230px; max-width: 260px; border-right: 1px solid #e2e8f0; border-bottom: 1px solid #f1f5f9;
+          padding: 12px 18px; text-align: left; vertical-align: middle;
         }
-        .name-cell.head { background: #fafafa; z-index: 4; font-size: 12px; }
-        .name-main { font-size: 13px; font-weight: 600; color: #18181b; overflow: hidden; text-overflow: ellipsis; }
-        .name-meta { font-size: 10.5px; color: #9ca3af; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; }
+        .name-cell.head { background: #f8fafc; z-index: 4; font-size: 15px; font-weight: 700; color: #1e293b; border-bottom: 1px solid #e2e8f0; }
+        .name-main { font-size: 15px; font-weight: 700; color: #0f172a; overflow: hidden; text-overflow: ellipsis; }
+        .name-meta { font-size: 13px; color: #94a3b8; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; }
 
         /* "Full month present" checkbox under the staff name */
         .month-toggle {
@@ -789,65 +835,73 @@ const Attendance = () => {
 
         /* Compact date columns so the five totals fit on screen */
         .day-head {
-          background: #fafafa; text-align: center; min-width: 32px; width: 32px;
-          padding: 5px 2px; border-bottom: 1px solid #ececec;
+          background: #fff; text-align: center; min-width: 46px; width: 46px;
+          padding: 10px 2px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: middle;
         }
-        .day-head.weekend { background: #f3f4f6; }
-        .day-head.holiday { background: #eef2ff; }
-        .day-num { font-size: 11.5px; font-weight: 700; color: #18181b; }
-        .day-wd  { font-size: 8.5px; color: #9ca3af; text-transform: uppercase; }
+        .day-head.weekend { background: #f1f5f9; }
+        .day-head.holiday { background: #eef2ff; box-shadow: inset 1px 0 0 #e0e7ff, inset -1px 0 0 #e0e7ff; }
+        .day-head.today .day-num { background: #4f46e5; color: #fff; border-radius: 6px; padding: 1px 5px; }
+        .day-num { font-size: 13.5px; font-weight: 700; color: #1e293b; display: inline-block; }
+        .day-head.weekend .day-num { color: #64748b; }
+        .day-head.holiday .day-num { color: #3730a3; }
+        .day-wd  { font-size: 10.5px; font-weight: 500; color: #64748b; text-transform: uppercase; margin-top: 2px; }
+        .day-head.weekend .day-wd { color: #94a3b8; }
+        .day-head.holiday .day-wd { color: #4f46e5; }
         .hol-btn {
-          margin-top: 2px; font-size: 8px; border: none; background: transparent;
-          color: #9ca3af; cursor: pointer; padding: 1px 2px; border-radius: 4px; line-height: 1.2;
+          margin-top: 3px; font-size: 10.5px; font-weight: 500; border: none; background: transparent;
+          color: #6366f1; cursor: pointer; padding: 1px 3px; border-radius: 4px; line-height: 1.2; font-family: inherit;
         }
-        .hol-btn:hover { background: #e0e7ff; color: #4338ca; }
+        .hol-btn:hover { background: #e0e7ff; color: #4338ca; text-decoration: underline; }
         .hol-btn.on { color: #4338ca; font-weight: 700; }
 
         .att-cell {
-          text-align: center; padding: 4px 3px; min-width: 32px; width: 32px; border-bottom: 1px solid #f4f4f5;
-          font-size: 10.5px; font-weight: 700;
+          text-align: center; padding: 10px 4px; min-width: 46px; width: 46px; border-bottom: 1px solid #f1f5f9;
+          font-size: 12.5px; font-weight: 700; vertical-align: middle;
         }
-        .att-cell.weekend { background: #f3f4f6; color: #c5c5c9; }
-        .att-cell.holiday { background: #eef2ff; color: #a5b4fc; }
+        .att-cell.weekend { background: #f8fafc; color: #cbd5e1; font-weight: 400; }
+        .att-cell.holiday { background: rgba(238,242,255,0.7); box-shadow: inset 1px 0 0 #e0e7ff, inset -1px 0 0 #e0e7ff; color: #a5b4fc; }
         /* Holiday cells are clickable: ★ = holiday (nobody marked), chip with a ★ corner = worked on the holiday */
-        .att-cell .box.hol-box { background: transparent; border: 1px dashed #c7d2fe; color: #a5b4fc; position: relative; }
+        .att-cell .box.hol-box { background: #fff; border: 1.5px dashed #a5b4fc; color: #4f46e5; position: relative; font-size: 15px; }
         .att-cell .box.hol-box:hover { background: #e0e7ff; color: #4338ca; }
-        .att-cell .box.hol-box.worked { border-style: solid; }
+        .att-cell .box.hol-box.worked { border-style: solid; font-size: 12.5px; }
         .att-cell .box.hol-box.worked::after {
-          content: '★'; position: absolute; top: -6px; right: -6px; font-size: 8px; line-height: 1;
+          content: '★'; position: absolute; top: -8px; right: -7px; font-size: 10px; line-height: 1;
           color: #4338ca; background: #eef2ff; border-radius: 50%; padding: 1px;
         }
-        .att-menu-hol { font-size: 10.5px; color: #4338ca; background: #eef2ff; border-radius: 6px; padding: 5px 8px; margin: 0 2px 4px; }
+        .att-menu-hol { font-size: 12px; color: #4338ca; background: #eef2ff; border-radius: 8px; padding: 6px 9px; margin: 0 2px 4px; }
         .att-cell .box {
-          width: 24px; height: 24px; border-radius: 7px; display: inline-flex;
+          width: 34px; height: 34px; border-radius: 9px; display: inline-flex;
           align-items: center; justify-content: center; border: 1px solid transparent;
-          font: inherit; font-weight: 700; cursor: pointer; padding: 0; transition: box-shadow 0.12s;
+          font: inherit; font-weight: 700; cursor: pointer; padding: 0; transition: box-shadow 0.12s, transform 0.12s;
         }
-        .att-cell .box:hover { box-shadow: 0 0 0 2px #e0e7ff; }
+        .att-cell .box:hover { box-shadow: 0 0 0 3px #e0e7ff; transform: translateY(-1px); }
         .att-cell .box:focus { outline: none; }
-        .att-cell .box.open, .att-cell .box:focus-visible { box-shadow: 0 0 0 2px #6366f1; }
+        .att-cell .box.open, .att-cell .box:focus-visible { box-shadow: 0 0 0 3px #818cf8; }
         .att-cell.saving { opacity: 0.4; }
 
-        /* Five total columns, fixed on the right */
+        /* Total columns, fixed on the right */
         .total-cell {
-          position: sticky; z-index: 2; background: #fafafa;
-          text-align: center; font-weight: 700; font-size: 13px;
-          padding: 8px 4px; border-right: none !important;
+          position: sticky; z-index: 2; background: #f8fafc;
+          text-align: center; font-weight: 800; font-size: 15px; vertical-align: middle;
+          padding: 10px 4px; border-bottom: 1px solid #f1f5f9;
         }
-        .total-cell.first { border-left: 1px solid #e4e4e7; box-shadow: -6px 0 8px -6px rgba(16,24,40,0.12); }
-        .total-cell.head { z-index: 4; padding: 6px 4px; }
-        .total-head-inner { display: flex; flex-direction: column; align-items: center; gap: 3px; }
-        .total-head-name { font-size: 9.5px; font-weight: 600; color: #6b7280; text-transform: uppercase; letter-spacing: 0.2px; }
-        .total-zero { color: #d4d4d8; font-weight: 600; }
+        .total-cell.first { border-left: 1px solid #e2e8f0; box-shadow: -8px 0 12px -8px rgba(15,23,42,0.15); }
+        .total-cell.head { z-index: 4; padding: 10px 4px; border-bottom: 1px solid #e2e8f0; background: #f8fafc; }
+        .total-head-inner { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+        .total-head-name { font-size: 10.5px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px; }
+        .total-zero { color: #cbd5e1; font-weight: 600; }
 
         /* Project rows under each staff member */
-        tr.proj-row td { background: #fcfcfe; }
-        tr.proj-row .name-cell { background: #fcfcfe; padding-left: 22px; }
-        tr.proj-row .name-main { font-size: 12px; font-weight: 600; color: #4338ca; display: flex; align-items: center; gap: 5px; }
+        tr.proj-row td { background: #fcfcff; }
+        tr.proj-row .name-cell { background: #fcfcff; padding-left: 26px; }
+        tr.proj-row .name-main { font-size: 14.5px; font-weight: 600; color: #3730a3; display: flex; align-items: center; gap: 6px; }
         tr.proj-row .name-main::before { content: '↳'; color: #a5b4fc; font-weight: 400; }
-        tr.proj-row .total-cell { background: #f7f7fd; font-size: 12px; }
+        tr.proj-row .name-meta { padding-left: 18px; }
+        tr.proj-row .total-cell { background: #f5f5fd; font-size: 14px; }
+        tr.proj-row td.att-cell.weekend { background: #f8fafc; }
         tr.has-proj > td { border-bottom-color: transparent; }
-        .att-cell.outside { background: #fafafa; color: #e4e4e7; }
+        tbody tr:hover > td.att-cell:not(.weekend):not(.holiday), tbody tr:hover > td.name-cell { background: #f8fafc; }
+        .att-cell.outside { background: #fafafa; color: #e2e8f0; }
         .late-note { color: #ea580c; font-weight: 600; }
 
         /* ⋯ button on project rows */
@@ -871,46 +925,50 @@ const Attendance = () => {
         }
 
         .state, .empty {
-          text-align: center; padding: 48px 20px; color: #9ca3af; font-size: 14px;
-          background: #fff; border: 1px solid #ececec; border-radius: 14px;
+          text-align: center; padding: 56px 20px; color: #94a3b8; font-size: 14.5px;
+          background: #fff; border: 1px solid #e2e8f0; border-radius: 18px;
         }
         .err { color: #dc2626; }
 
         /* Status dropdown */
         .att-menu {
           position: fixed; z-index: 10000; width: ${MENU_WIDTH}px; background: #fff;
-          border: 1px solid #e4e4e7; border-radius: 12px; padding: 6px;
-          box-shadow: 0 12px 32px rgba(16,24,40,0.18);
+          border: 1px solid #e2e8f0; border-radius: 14px; padding: 6px;
+          box-shadow: 0 16px 40px rgba(15,23,42,0.18); animation: attMenuIn 0.12s ease;
         }
-        .att-menu-title { font-size: 10.5px; color: #9ca3af; padding: 4px 8px 6px; border-bottom: 1px solid #f4f4f5; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        @keyframes attMenuIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+        .att-menu-title { font-size: 11.5px; font-weight: 600; color: #94a3b8; padding: 5px 9px 7px; border-bottom: 1px solid #f1f5f9; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .att-menu-item {
-          width: 100%; display: flex; align-items: center; gap: 9px; padding: 7px 8px;
-          border: none; background: transparent; border-radius: 8px; cursor: pointer;
-          font: inherit; font-size: 13px; color: #27272a; text-align: left;
+          width: 100%; display: flex; align-items: center; gap: 10px; padding: 7px 9px;
+          border: none; background: transparent; border-radius: 9px; cursor: pointer;
+          font: inherit; font-size: 13.5px; color: #1e293b; text-align: left;
         }
-        .att-menu-item:hover, .att-menu-item:focus-visible { background: #f4f4f5; outline: none; }
-        .att-menu-item.active { background: #eef2ff; font-weight: 600; }
+        .att-menu-item:hover, .att-menu-item:focus-visible { background: #f8fafc; outline: none; }
+        .att-menu-item.active { background: #eef2ff; color: #3730a3; font-weight: 600; }
         .att-menu-check { margin-left: auto; color: #4338ca; font-size: 12px; }
         .att-menu-clear { color: #6b7280; border-top: 1px solid #f4f4f5; margin-top: 4px; padding-top: 8px; border-radius: 0 0 8px 8px; }
         .att-menu-danger { color: #dc2626; border-top: 1px solid #f4f4f5; margin-top: 6px; padding-top: 8px; border-radius: 0 0 8px 8px; }
         .att-menu-danger:hover, .att-menu-danger:focus-visible { background: #fef2f2; }
 
         .att-toast {
-          position: fixed; bottom: 28px; right: 28px; padding: 12px 18px; border-radius: 12px;
-          font-size: 13px; font-weight: 500; z-index: 9999; background: #fff;
-          box-shadow: 0 8px 28px rgba(16,24,40,0.16); display: flex; align-items: center; gap: 8px;
+          position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%); padding: 12px 18px; border-radius: 12px;
+          font-size: 13.5px; font-weight: 500; z-index: 9999; background: #0f172a; color: #fff;
+          box-shadow: 0 10px 30px rgba(15,23,42,0.25); display: flex; align-items: center; gap: 8px;
         }
-        .att-toast.success { color: #16a34a; border: 1px solid #bbf7d0; }
-        .att-toast.error { color: #dc2626; border: 1px solid #fecaca; }
+        .att-toast.success span { color: #6ee7b7; }
+        .att-toast.error { background: #fff; color: #dc2626; border: 1px solid #fecaca; }
 
         @media (max-width: 720px) {
-          .att-nav { width: 100%; justify-content: space-between; }
+          .att-nav { width: 100%; }
+          .att-month-box { flex: 1; }
+          .att-month-label { flex: 1; min-width: 0; }
+          .name-cell { min-width: 170px; max-width: 190px; }
         }
       `}</style>
 
       <div className="att-head">
         <div>
-          <div className="att-eyebrow">Attendance</div>
+          <div className="att-eyebrow">Attendance / {MONTH_FULL[month]} {year}</div>
           <h2 className="att-title">Staff Attendance</h2>
           <p className="att-sub">
             Click a day to choose Present, Absent, WFH, Leave or Half Day · tick <b style={{ color: '#16a34a' }}>Full month present</b> to mark every working day at once · <b>—</b> weekend · <b style={{ color: '#4338ca' }}>★</b> holiday (click "+ Hol" on a date; click a ★ cell to mark someone who worked that holiday)
@@ -920,19 +978,64 @@ const Attendance = () => {
 
         <div className="att-nav">
           {projects.length > 0 && (
-            <select className="att-view" value={view} onChange={e => { setView(e.target.value); setMenu(null) }} aria-label="Show">
-              <option value="all">Office + projects</option>
-              <option value="office">Office only</option>
-              {projects.map(p => (
-                <option key={p._id} value={String(p._id)}>Project: {p.projectName}</option>
-              ))}
-            </select>
+            <div className="att-view-wrap">
+              <select className="att-view" value={view} onChange={e => { setView(e.target.value); setMenu(null) }} aria-label="Show">
+                <option value="all">Office + projects</option>
+                <option value="office">Office only</option>
+                {projects.map(p => (
+                  <option key={p._id} value={String(p._id)}>Project: {p.projectName}</option>
+                ))}
+              </select>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 9l-7 7-7-7" /></svg>
+            </div>
           )}
-          <button className="att-nav-btn" onClick={goPrev} disabled={Boolean(bulkSaving)} aria-label="Previous month">‹</button>
-          <div className="att-month-label">{MONTH_FULL[month]} {year}</div>
-          <button className="att-nav-btn" onClick={goNext} disabled={Boolean(bulkSaving)} aria-label="Next month">›</button>
+          <div className="att-month-box">
+            <button className="att-nav-btn" onClick={goPrev} disabled={Boolean(bulkSaving)} aria-label="Previous month">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 19l-7-7 7-7" /></svg>
+            </button>
+            <div className="att-month-label">{MONTH_FULL[month]} {year}</div>
+            <button className="att-nav-btn" onClick={goNext} disabled={Boolean(bulkSaving)} aria-label="Next month">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 5l7 7-7 7" /></svg>
+            </button>
+          </div>
         </div>
       </div>
+
+      {!loading && !error && staff.length > 0 && (
+        <div className="att-kpi">
+          <div className="att-kpi-figs">
+            <div>
+              <div className="att-kpi-label">Total Staff</div>
+              <div className="att-kpi-val">{staff.length} Member{staff.length !== 1 ? 's' : ''}</div>
+            </div>
+            <div className="att-kpi-sep" />
+            <div>
+              <div className="att-kpi-label">Working Days</div>
+              <div className="att-kpi-val">{monthKpi.workingDays} Day{monthKpi.workingDays !== 1 ? 's' : ''}</div>
+            </div>
+            <div className="att-kpi-sep" />
+            <div>
+              <div className="att-kpi-label">Total Present</div>
+              <div className="att-kpi-val green">{monthKpi.present} Shift{monthKpi.present !== 1 ? 's' : ''}</div>
+            </div>
+            {monthKpi.leave > 0 && <>
+              <div className="att-kpi-sep" />
+              <div>
+                <div className="att-kpi-label">On Leave</div>
+                <div className="att-kpi-val violet">{monthKpi.leave} Day{monthKpi.leave !== 1 ? 's' : ''}</div>
+              </div>
+            </>}
+            {monthKpi.absent > 0 && <>
+              <div className="att-kpi-sep" />
+              <div>
+                <div className="att-kpi-label">Absent</div>
+                <div className="att-kpi-val rose">{monthKpi.absent} Day{monthKpi.absent !== 1 ? 's' : ''}</div>
+              </div>
+            </>}
+          </div>
+          <span className="att-kpi-pill">{MONTH_FULL[month]} {year}</span>
+        </div>
+      )}
 
       {loading ? (
         <div className="state">Loading…</div>
@@ -952,7 +1055,7 @@ const Attendance = () => {
                     const hol = holidaySet.has(day)
                     const wd = new Date(year, month, day).getDay()
                     return (
-                      <th key={day} className={`day-head${wknd ? ' weekend' : ''}${hol ? ' holiday' : ''}`}>
+                      <th key={day} className={`day-head${wknd ? ' weekend' : ''}${hol ? ' holiday' : ''}${isToday(day) ? ' today' : ''}`} title={isToday(day) ? 'Today' : undefined}>
                         <div className="day-num">{day}</div>
                         <div className="day-wd">{WEEKDAY[wd]}</div>
                         {!wknd && (
@@ -1047,7 +1150,7 @@ const Attendance = () => {
                                     : (meta ? `${meta.name} — click to change` : 'Not marked — click to choose')}
                                   aria-haspopup="menu"
                                   aria-expanded={Boolean(isOpen)}
-                                  style={meta ? { background: meta.bg, color: meta.color, borderColor: meta.border } : hol ? undefined : { background: '#fff', color: '#d1d5db', borderColor: '#ececec' }}
+                                  style={meta ? { background: meta.bg, color: meta.color, borderColor: meta.border } : hol ? undefined : { background: '#fff', color: '#cbd5e1', borderColor: '#e2e8f0' }}
                                 >
                                   {meta ? meta.label : hol ? '★' : ''}
                                 </button>
@@ -1131,7 +1234,7 @@ const Attendance = () => {
                                       : (meta ? `${p.projectName}: ${meta.name}${loggedAt}${byWho} — click to change` : `${p.projectName}: not marked — click to choose`)}
                                     aria-haspopup="menu"
                                     aria-expanded={Boolean(isOpen)}
-                                    style={meta ? { background: meta.bg, color: meta.color, borderColor: meta.border, fontSize: meta.label.length > 1 ? 9 : undefined } : hol ? undefined : { background: '#fff', color: '#d1d5db', borderColor: '#ececec' }}
+                                    style={meta ? { background: meta.bg, color: meta.color, borderColor: meta.border, fontSize: meta.label.length > 1 ? 9 : undefined } : hol ? undefined : { background: '#fff', color: '#cbd5e1', borderColor: '#e2e8f0' }}
                                   >
                                     {meta ? meta.label : hol ? '★' : ''}
                                   </button>

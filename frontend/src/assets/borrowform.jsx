@@ -3,12 +3,16 @@ import { useNavigate } from 'react-router-dom'
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:5000/api'
 
+// Borrowing is a personal account — it is NOT linked to the Home / Office pools.
+
 const todayISO = () => {
   const d = new Date()
   const off = d.getTimezoneOffset()
   const local = new Date(d.getTime() - off * 60000)
   return local.toISOString().slice(0, 10)
 }
+
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
 
 const Borrowform = () => {
   const navigate = useNavigate()
@@ -18,7 +22,6 @@ const Borrowform = () => {
     rateOfInterest: '',
     tenure: '',
     date: todayISO(),
-    borrowedPool: 'Home',
   })
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -34,10 +37,6 @@ const Borrowform = () => {
     setForm(prev => ({ ...prev, [name]: value }))
   }
 
-  const setPool = (pool) => {
-    setForm(prev => ({ ...prev, borrowedPool: pool === 'Office' ? 'Office' : 'Home' }))
-  }
-
   // live preview: every month = principal (amount/tenure) + interest (amount*rate%)
   const amt = Number(form.amount) || 0
   const rate = Number(form.rateOfInterest) || 0
@@ -45,6 +44,17 @@ const Borrowform = () => {
   const monthlyPrincipal = ten > 0 ? amt / ten : 0
   const monthlyInterest = amt * (rate / 100)
   const monthlyTotal = monthlyPrincipal + monthlyInterest
+  const totalInterest = monthlyInterest * ten
+  const totalRepay = amt + totalInterest
+
+  // Repayment period: from the borrow month, for `tenure` months
+  const period = (() => {
+    if (!form.date || ten <= 0) return ''
+    const [y, m] = form.date.split('-').map(Number)
+    if (!y || !m) return ''
+    const end = new Date(y, m - 1 + ten - 1, 1)
+    return `${MONTHS[m - 1]} ${y} → ${MONTHS[end.getMonth()]} ${end.getFullYear()}`
+  })()
 
   const handleSubmit = async () => {
     setError('')
@@ -65,7 +75,6 @@ const Borrowform = () => {
           rateOfInterest: Number(form.rateOfInterest),
           tenure: Number(form.tenure),
           date: form.date,
-          borrowedPool: form.borrowedPool === 'Office' ? 'Office' : 'Home',
         }),
       })
       if (!res.ok) {
@@ -87,171 +96,159 @@ const Borrowform = () => {
   return (
     <div className="bf-page">
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+        .bf-page, .bf-page * { box-sizing: border-box; }
         .bf-page {
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-          max-width: 560px; margin: 0 auto; padding: 24px 20px 60px;
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; color: #0f172a;
+          width: 100%; min-height: 100vh; background: #f8fafc;
+          padding: clamp(16px,2.2vw,32px) clamp(14px,2.4vw,36px) 60px;
         }
-        .bf-title { font-size: 22px; font-weight: 700; color: #18181b; letter-spacing: -0.4px; margin-bottom: 4px; }
-        .bf-sub { font-size: 13px; color: #6b7280; margin-bottom: 22px; }
-        .bf-card {
-          background: #fff; border: 1px solid #ececec; border-radius: 14px;
-          padding: 22px; box-shadow: 0 1px 3px rgba(16,24,40,0.04);
-        }
-        .bf-field { margin-bottom: 16px; }
-        .bf-label { display: block; font-size: 12.5px; font-weight: 600; color: #374151; margin-bottom: 6px; }
-        .bf-input {
-          width: 100%; padding: 10px 12px; border: 1px solid #e5e7eb; border-radius: 9px;
-          font-family: inherit; font-size: 14px; color: #18181b; background: #fff;
-          transition: border 0.15s, box-shadow 0.15s; outline: none;
-        }
-        .bf-input:focus { border-color: #18181b; box-shadow: 0 0 0 3px rgba(24,24,27,0.06); }
-        .bf-hint { font-size: 11.5px; color: #9ca3af; margin-top: 5px; }
-        .bf-err {
-          background: #fff5f5; border: 1px solid #fca5a5; color: #dc2626;
-          padding: 9px 12px; border-radius: 9px; font-size: 13px; margin-bottom: 16px;
-        }
+        .bf-wrap { max-width: 760px; margin: 0 auto; }
+        .bf-back { display: inline-flex; align-items: center; gap: 6px; border: none; background: none; padding: 0; font-family: inherit; font-size: 13px; font-weight: 600; color: #64748b; cursor: pointer; margin-bottom: 14px; }
+        .bf-back:hover { color: #4f46e5; }
+        .bf-eyebrow { font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: #4f46e5; margin-bottom: 6px; }
+        .bf-eyebrow span { color: #94a3b8; margin: 0 6px; }
+        .bf-title { font-size: clamp(24px,2.4vw,30px); font-weight: 800; letter-spacing: -.6px; margin: 0 0 6px; }
+        .bf-sub { font-size: 13.5px; color: #64748b; margin: 0 0 20px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .bf-personal { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: #eef2ff; border: 1px solid #e0e7ff; color: #4338ca; font-size: 11.5px; font-weight: 600; }
 
-        /* Pool selector (Home / Office) */
-        .bf-pool { display: flex; gap: 10px; }
-        .bf-pool-opt {
-          flex: 1; text-align: center; padding: 11px 12px; border-radius: 9px;
-          border: 1px solid #e5e7eb; background: #fff; color: #6b7280;
-          font-family: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
-          transition: all 0.13s;
+        .bf-card { position: relative; background: #fff; border: 1px solid #e2e8f0; border-radius: 22px; padding: 28px; box-shadow: 0 1px 3px rgba(15,23,42,.04); overflow: hidden; }
+        .bf-card::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 4px; background: linear-gradient(90deg,#4f46e5,#7c3aed,#6366f1); }
+        .bf-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 18px; }
+        .bf-field.full { grid-column: 1 / -1; }
+        .bf-label { display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; color: #475569; margin-bottom: 8px; }
+        .bf-label em { font-style: normal; text-transform: none; letter-spacing: 0; color: #94a3b8; font-weight: 500; }
+        .bf-in { position: relative; }
+        .bf-pre { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); font-size: 14px; font-weight: 600; color: #94a3b8; pointer-events: none; }
+        .bf-suf { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); font-size: 12px; font-weight: 600; color: #94a3b8; pointer-events: none; }
+        .bf-input {
+          width: 100%; height: 50px; padding: 0 14px; border: 1px solid #cbd5e1; border-radius: 12px; font-family: inherit; font-size: 15px;
+          color: #0f172a; background: #fff; transition: border .15s, box-shadow .15s; outline: none;
         }
-        .bf-pool-opt:hover { border-color: #c4c4c4; }
-        .bf-pool-opt.active {
-          border-color: #18181b; background: #18181b; color: #fff;
-          box-shadow: 0 0 0 3px rgba(24,24,27,0.06);
-        }
+        .bf-input.pre { padding-left: 32px; }
+        .bf-input.suf { padding-right: 82px; }
+        .bf-input:focus { border-color: #6366f1; box-shadow: 0 0 0 4px rgba(99,102,241,.12); }
+        .bf-hint { font-size: 11.5px; color: #94a3b8; margin-top: 6px; }
+        .bf-err { display: flex; gap: 8px; align-items: center; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; padding: 11px 14px; border-radius: 12px; font-size: 13px; font-weight: 500; margin-bottom: 18px; }
 
         /* Monthly split preview */
-        .bf-preview {
-          border: 1px solid #ececec; border-radius: 11px; padding: 14px 16px;
-          background: #fafafa; margin-top: 4px;
-        }
-        .bf-preview-head { font-size: 12px; font-weight: 600; color: #374151; margin-bottom: 10px; }
-        .bf-preview-row { display: flex; gap: 10px; }
-        .bf-preview-item {
-          flex: 1; border-radius: 9px; padding: 10px 12px; background: #fff; border: 1px solid #eee;
-        }
-        .bf-preview-item.principal { border-color: #e9d5ff; background: #faf5ff; }
-        .bf-preview-item.interest { border-color: #fde68a; background: #fffbeb; }
-        .bf-preview-item.total { border-color: #bbf7d0; background: #f0fdf4; }
-        .bf-preview-lbl { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.3px; }
-        .bf-preview-item.principal .bf-preview-lbl { color: #7c3aed; }
-        .bf-preview-item.interest .bf-preview-lbl { color: #d97706; }
-        .bf-preview-item.total .bf-preview-lbl { color: #16a34a; }
-        .bf-preview-val { font-size: 15px; font-weight: 700; color: #18181b; margin-top: 3px; font-variant-numeric: tabular-nums; }
-        .bf-preview-foot { font-size: 11.5px; color: #6b7280; margin-top: 10px; line-height: 1.5; }
+        .bf-preview { margin-top: 22px; border: 1px solid #e0e7ff; border-radius: 18px; padding: 18px; background: linear-gradient(135deg,#f8fafc,#eef2ff); }
+        .bf-preview-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+        .bf-preview-title { font-size: 11px; font-weight: 700; letter-spacing: .7px; text-transform: uppercase; color: #4f46e5; }
+        .bf-preview-period { font-size: 12px; font-weight: 600; color: #334155; background: #fff; border: 1px solid #e2e8f0; border-radius: 999px; padding: 4px 11px; }
+        .bf-preview-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+        .bf-preview-item { border-radius: 14px; padding: 12px 14px; background: #fff; border: 1px solid #e2e8f0; }
+        .bf-preview-item.principal { border-color: #ddd6fe; }
+        .bf-preview-item.interest { border-color: #fde68a; }
+        .bf-preview-item.total { background: #0f172a; border-color: #0f172a; color: #fff; }
+        .bf-preview-lbl { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; }
+        .bf-preview-item.principal .bf-preview-lbl { color: #6d28d9; }
+        .bf-preview-item.interest .bf-preview-lbl { color: #b45309; }
+        .bf-preview-item.total .bf-preview-lbl { color: #a5b4fc; }
+        .bf-preview-val { font-size: 18px; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums; letter-spacing: -.3px; }
+        .bf-preview-foot { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12px; color: #64748b; margin-top: 12px; }
+        .bf-preview-foot b { color: #0f172a; }
 
-        .bf-actions { display: flex; gap: 10px; margin-top: 22px; }
-        .bf-btn {
-          flex: 1; padding: 11px; border-radius: 9px; font-family: inherit;
-          font-size: 14px; font-weight: 600; cursor: pointer; transition: all 0.15s;
-        }
-        .bf-save { border: none; background: #18181b; color: #fff; }
-        .bf-save:hover { background: #000; }
-        .bf-save:disabled { opacity: 0.6; cursor: not-allowed; }
-        .bf-cancel { border: 1px solid #e5e7eb; background: #fff; color: #4b5563; }
-        .bf-cancel:hover { background: #f7f7f7; color: #18181b; }
+        .bf-actions { display: flex; gap: 12px; justify-content: flex-end; margin-top: 24px; padding-top: 20px; border-top: 1px solid #e2e8f0; }
+        .bf-btn { height: 46px; padding: 0 24px; border-radius: 12px; font-family: inherit; font-size: 14px; font-weight: 600; cursor: pointer; transition: all .15s; }
+        .bf-save { border: none; background: #0f172a; color: #fff; box-shadow: 0 6px 16px rgba(15,23,42,.18); }
+        .bf-save:hover:not(:disabled) { background: #1e293b; transform: translateY(-1px); }
+        .bf-save:disabled { opacity: .6; cursor: not-allowed; }
+        .bf-cancel { border: 1px solid #cbd5e1; background: #fff; color: #334155; }
+        .bf-cancel:hover { background: #f1f5f9; }
 
-        /* Toast (bottom-right) */
+        /* Toast — bottom centre */
         .bf-toast {
-          position: fixed; bottom: 28px; right: 28px; padding: 13px 18px; border-radius: 12px;
-          font-family: inherit; font-size: 13px; font-weight: 500; display: flex; align-items: center;
-          gap: 10px; z-index: 9999; box-shadow: 0 8px 28px rgba(16,24,40,0.16); background: #fff;
-          animation: bfToastIn 0.28s cubic-bezier(0.18,0.89,0.32,1.28); max-width: 340px;
+          position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%); padding: 12px 18px; border-radius: 14px;
+          font-family: 'Inter', sans-serif; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 10px; z-index: 9999;
+          box-shadow: 0 12px 32px rgba(15,23,42,.18); background: #fff; animation: bfToastIn .28s ease; max-width: 380px;
         }
-        .bf-toast.success { color: #16a34a; border: 1px solid #bbf7d0; }
+        .bf-toast.success { color: #15803d; border: 1px solid #bbf7d0; }
         .bf-toast.error { color: #dc2626; border: 1px solid #fecaca; }
-        .bf-toast-ic {
-          width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center;
-          justify-content: center; font-size: 12px; font-weight: 700; color: #fff; flex-shrink: 0;
+        .bf-toast-ic { width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: #fff; flex-shrink: 0; }
+        .bf-toast-ic.success { background: #22c55e; } .bf-toast-ic.error { background: #ef4444; }
+        @keyframes bfToastIn { from { opacity: 0; transform: translate(-50%, 14px); } to { opacity: 1; transform: translate(-50%, 0); } }
+        @media (max-width: 620px) {
+          .bf-grid { grid-template-columns: 1fr; } .bf-preview-row { grid-template-columns: 1fr; } .bf-card { padding: 22px 18px; }
+          .bf-actions { flex-direction: column-reverse; } .bf-btn { width: 100%; }
         }
-        .bf-toast-ic.success { background: #22c55e; }
-        .bf-toast-ic.error { background: #ef4444; }
-        @keyframes bfToastIn { from { opacity: 0; transform: translateY(16px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
-        @media (max-width: 520px) { .bf-toast { left: 16px; right: 16px; bottom: 16px; max-width: none; } }
       `}</style>
 
-      <div className="bf-title">Add Borrow</div>
-      <div className="bf-sub">Enter the details of the borrowed amount. Rate of interest is per month.</div>
+      <div className="bf-wrap">
+        <button className="bf-back" onClick={() => navigate('/borrow')}>← Back to Borrowings</button>
+        <div className="bf-eyebrow">Personal Accounts<span>/</span>Borrowings</div>
+        <h2 className="bf-title">Add Borrowing</h2>
+        <p className="bf-sub">
+          <span className="bf-personal">● Personal account · not linked to Home / Office pools</span>
+          Rate of interest is per month.
+        </p>
 
-      <div className="bf-card">
-        {error && <div className="bf-err">{error}</div>}
+        <div className="bf-card">
+          {error && <div className="bf-err">⚠ {error}</div>}
 
-        <div className="bf-field">
-          <label className="bf-label">Name</label>
-          <input
-            className="bf-input" type="text" name="name"
-            value={form.name} onChange={handleChange}
-            placeholder="e.g. HDFC Loan"
-          />
-        </div>
+          <div className="bf-grid">
+            <div className="bf-field full">
+              <label className="bf-label">Borrowed from</label>
+              <input
+                className="bf-input" type="text" name="name"
+                value={form.name} onChange={handleChange}
+                placeholder="e.g. HDFC Loan, Rahul"
+                autoFocus
+              />
+            </div>
 
-        <div className="bf-field">
-          <label className="bf-label">Amount (₹)</label>
-          <input
-            className="bf-input" type="number" name="amount" min="0" step="any"
-            value={form.amount} onChange={handleChange}
-            placeholder="e.g. 100"
-          />
-        </div>
+            <div className="bf-field">
+              <label className="bf-label">Amount</label>
+              <div className="bf-in">
+                <span className="bf-pre">₹</span>
+                <input
+                  className="bf-input pre" type="number" name="amount" min="0" step="any"
+                  value={form.amount} onChange={handleChange}
+                  placeholder="100000"
+                />
+              </div>
+            </div>
 
-        <div className="bf-field">
-          <label className="bf-label">Rate of Interest (% per month)</label>
-          <input
-            className="bf-input" type="number" name="rateOfInterest" min="0" step="any"
-            value={form.rateOfInterest} onChange={handleChange}
-            placeholder="e.g. 3"
-          />
-        </div>
+            <div className="bf-field">
+              <label className="bf-label">Date <em>borrowed on</em></label>
+              <input
+                className="bf-input" type="date" name="date"
+                value={form.date} onChange={handleChange}
+              />
+            </div>
 
-        <div className="bf-field">
-          <label className="bf-label">Tenure (months)</label>
-          <input
-            className="bf-input" type="number" name="tenure" min="1" step="1"
-            value={form.tenure} onChange={handleChange}
-            placeholder="e.g. 10"
-          />
-        </div>
+            <div className="bf-field">
+              <label className="bf-label">Rate of interest <em>0 = interest-free</em></label>
+              <div className="bf-in">
+                <input
+                  className="bf-input suf" type="number" name="rateOfInterest" min="0" step="any"
+                  value={form.rateOfInterest} onChange={handleChange}
+                  placeholder="e.g. 1.5"
+                />
+                <span className="bf-suf">% / month</span>
+              </div>
+            </div>
 
-        <div className="bf-field">
-          <label className="bf-label">Date</label>
-          <input
-            className="bf-input" type="date" name="date"
-            value={form.date} onChange={handleChange}
-          />
-        </div>
-
-        <div className="bf-field">
-          <label className="bf-label">Credit borrowed amount to pool</label>
-          <div className="bf-pool">
-            <button
-              type="button"
-              className={`bf-pool-opt${form.borrowedPool === 'Home' ? ' active' : ''}`}
-              onClick={() => setPool('Home')}
-            >
-              Home
-            </button>
-            <button
-              type="button"
-              className={`bf-pool-opt${form.borrowedPool === 'Office' ? ' active' : ''}`}
-              onClick={() => setPool('Office')}
-            >
-              Office
-            </button>
+            <div className="bf-field">
+              <label className="bf-label">Tenure</label>
+              <div className="bf-in">
+                <input
+                  className="bf-input suf" type="number" name="tenure" min="1" step="1"
+                  value={form.tenure} onChange={handleChange}
+                  onKeyDown={(e) => { if (e.key === 'Enter') handleSubmit() }}
+                  placeholder="e.g. 12"
+                />
+                <span className="bf-suf">months</span>
+              </div>
+            </div>
           </div>
-          <div className="bf-hint">The borrowed money is added to this pool for its month.</div>
-        </div>
 
-        {showPreview && (
-          <div className="bf-field">
-            <label className="bf-label">Monthly breakdown</label>
+          {showPreview && (
             <div className="bf-preview">
-              <div className="bf-preview-head">Each month for {ten} month{ten !== 1 ? 's' : ''}:</div>
+              <div className="bf-preview-head">
+                <span className="bf-preview-title">Every month for {ten} month{ten !== 1 ? 's' : ''}</span>
+                {period && <span className="bf-preview-period">🗓 {period}</span>}
+              </div>
               <div className="bf-preview-row">
                 <div className="bf-preview-item principal">
                   <div className="bf-preview-lbl">Principal</div>
@@ -262,28 +259,29 @@ const Borrowform = () => {
                   <div className="bf-preview-val">₹{fmt(monthlyInterest)}</div>
                 </div>
                 <div className="bf-preview-item total">
-                  <div className="bf-preview-lbl">Total</div>
+                  <div className="bf-preview-lbl">Monthly total</div>
                   <div className="bf-preview-val">₹{fmt(monthlyTotal)}</div>
                 </div>
               </div>
               <div className="bf-preview-foot">
-                Principal of {fmt(amt)} split evenly across {ten} month{ten !== 1 ? 's' : ''}, plus {fmt(monthlyInterest)} interest ({rate}% of {fmt(amt)}) every month.
+                <span>Total interest <b>₹{fmt(totalInterest)}</b></span>
+                <span>Total to repay <b>₹{fmt(totalRepay)}</b></span>
+                <span>Interest = {rate}% of ₹{fmt(amt)} every month</span>
               </div>
             </div>
-          </div>
-        )}
+          )}
 
-        <div className="bf-actions">
-          <button className="bf-btn bf-cancel" onClick={() => navigate('/borrow')} disabled={submitting}>
-            Cancel
-          </button>
-          <button className="bf-btn bf-save" onClick={handleSubmit} disabled={submitting}>
-            {submitting ? 'Saving…' : 'Save'}
-          </button>
+          <div className="bf-actions">
+            <button className="bf-btn bf-cancel" onClick={() => navigate('/borrow')} disabled={submitting}>
+              Cancel
+            </button>
+            <button className="bf-btn bf-save" onClick={handleSubmit} disabled={submitting}>
+              {submitting ? 'Saving…' : '✓ Save Borrowing'}
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Toast (bottom-right) */}
       {toast && (
         <div className={`bf-toast ${toast.type}`}>
           <span className={`bf-toast-ic ${toast.type}`}>{toast.type === 'success' ? '✓' : '!'}</span>

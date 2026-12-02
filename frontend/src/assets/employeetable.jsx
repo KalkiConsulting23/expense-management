@@ -1,252 +1,26 @@
 import React, { useEffect, useState, useRef, useMemo, useCallback, memo } from 'react'
 import { useNavigate } from 'react-router-dom'
+import MonthViewModal, {
+  MONTHS,
+  FY_MONTHS,
+  calYearForFYMonth,
+  fyLabel,
+  toFYStartYear,
+  fmt,
+  PERIOD_OPTIONS,
+  getMonthsForPeriod,
+  parseUTCDate,
+  mergeRecurringByName,
+  resolveRecordForMonth,
+  buildChainedYears,
+  getEmployeeYears,
+  getAllYears,
+  groupByExpenseType,
+} from './Monthview'
 
-const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
-// Indian financial year: April → March. Drives column display order.
-const FY_MONTHS = ['Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec','Jan','Feb','Mar']
-// For a given FY-start year and month name, return the real CALENDAR year.
-// Apr–Dec belong to the FY start year; Jan–Mar roll into the next year.
-function calYearForFYMonth(fyStartYear, monthName) {
-  const idx = MONTHS.indexOf(monthName) // 0=Jan … 11=Dec
-  return idx >= 3 ? fyStartYear : fyStartYear + 1 // Jan,Feb,Mar (idx 0-2) → +1
-}
-// Label like "FY 2025-26"
-function fyLabel(fyStartYear) {
-  const next = String((fyStartYear + 1) % 100).padStart(2, '0')
-  return `FY ${fyStartYear}-${next}`
-}
-// Convert a date to the FY-start year it belongs to (Jan-Mar → previous year).
-function toFYStartYear(d) {
-  return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1
-}
 const CACHE_KEY = 'local_employee_data_cache'
 const API_BASE = import.meta.env.VITE_API_BASE
-const fmt = (n) => '₹' + Number(n).toLocaleString('en-IN')
 
-// ─── Period filter config (financial-year aligned) ───────────────────────────
-const PERIOD_OPTIONS = [
-  { label: 'Full Year', value: 'full', months: FY_MONTHS },
-  { label: 'H1',        value: 'h1',   months: ['Apr','May','Jun','Jul','Aug','Sep'] },
-  { label: 'H2',        value: 'h2',   months: ['Oct','Nov','Dec','Jan','Feb','Mar'] },
-  { label: 'Q1',        value: 'q1',   months: ['Apr','May','Jun'] },
-  { label: 'Q2',        value: 'q2',   months: ['Jul','Aug','Sep'] },
-  { label: 'Q3',        value: 'q3',   months: ['Oct','Nov','Dec'] },
-  { label: 'Q4',        value: 'q4',   months: ['Jan','Feb','Mar'] },
-]
-
-function getMonthsForPeriod(periodValue) {
-  return PERIOD_OPTIONS.find(p => p.value === periodValue)?.months || FY_MONTHS
-}
-
-// ─── Amount override helpers ─────────────────────────────────────────────────
-function getEffectiveAmount(baseAmount, overrides = [], monthIndex, year) {
-  if (!overrides || overrides.length === 0) return baseAmount
-  const applicable = overrides.filter(ov => {
-    const ovIdx = MONTHS.indexOf(ov.month)
-    return (ov.year < year) || (ov.year === year && ovIdx <= monthIndex)
-  })
-  if (applicable.length === 0) return baseAmount
-  applicable.sort((a, b) => {
-    if (a.year !== b.year) return a.year - b.year
-    return MONTHS.indexOf(a.month) - MONTHS.indexOf(b.month)
-  })
-  return applicable[applicable.length - 1].amount
-}
-
-// Normalise a payment doc into a splits array (lifts legacy single-source).
-function readPaymentSplits(payment) {
-  if (!payment) return []
-  if (Array.isArray(payment.splits) && payment.splits.length > 0) {
-    return payment.splits.map(s => ({ paid: Number(s.paid) || 0, source: s.source || 'Office' }))
-  }
-  if (Number(payment.paid) > 0) return [{ paid: Number(payment.paid), source: payment.source || 'Office' }]
-  return []
-}
-
-// ─── Core helpers ─────────────────────────────────────────────────────────────
-function parseUTCDate(dateStr) {
-  const d = new Date(dateStr)
-  return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
-}
-
-// ─── Core Helpers ─────────────────────────────────────────────────────────────
-function isMonthActive(emp, monthIndex, year) {
-  const monthStart = new Date(year, monthIndex, 1)
-  const monthEnd   = new Date(year, monthIndex + 1, 0)
-  const start = parseUTCDate(emp.startDate)
-  const end   = emp.endDate ? parseUTCDate(emp.endDate) : null
-  if (monthEnd < start) return false
-  if (end && monthStart > end) return false
-  return true
-}
-
-// ─── Merge helpers ────────────────────────────────────────────────────────────
-function mergeRecurringByName(recurringRecords) {
-  const byName = new Map()
-  recurringRecords.forEach(rec => {
-    const name = (rec.expenseName || rec.name || '?').trim()
-    if (!byName.has(name)) byName.set(name, [])
-    byName.get(name).push(rec)
-  })
-
-  const merged = []
-  byName.forEach((records, name) => {
-    const sorted = [...records].sort(
-      (a, b) => parseUTCDate(a.startDate) - parseUTCDate(b.startDate)
-    )
-    const earliest = sorted[0]
-    const anyOngoing = sorted.some(r => !r.endDate)
-    let latestEnd = null
-    if (!anyOngoing) {
-      latestEnd = sorted.reduce((acc, r) => {
-        const e = parseUTCDate(r.endDate)
-        return !acc || e > acc ? e : acc
-      }, null)
-    }
-
-    const allOverrides = sorted.flatMap(r =>
-      (r.amountOverrides || []).map(ov => ({ ...ov, _srcId: r._id }))
-    )
-
-    // carryForward is stored per date-range record (so it can change when an
-    // expense's rate/record changes over time). For the checkbox shown on the
-    // merged row, reflect whichever record is active *today*, falling back to
-    // the most recent record if nothing is active right now.
-    const today = new Date()
-    const todaysRecord = sorted.find(r => isMonthActive(r, today.getMonth(), today.getFullYear()))
-    const cfSourceRecord = todaysRecord || sorted[sorted.length - 1]
-
-    merged.push({
-      _id: `merged::${name}`,
-      _merged: true,
-      _records: sorted,
-      type: 'recurring',
-      expenseName: name,
-      expenseType: earliest.expenseType,
-      category: earliest.category || 'Office',
-      amount: earliest.amount,
-      startDate: earliest.startDate,
-      endDate: latestEnd ? latestEnd.toISOString() : null,
-      amountOverrides: allOverrides,
-      carryForward: cfSourceRecord.carryForward !== false,
-    })
-  })
-
-  return merged
-}
-
-function resolveRecordForMonth(mergedEmp, monthIndex, year) {
-  if (!mergedEmp?._records) return mergedEmp
-  return mergedEmp._records.find(r => isMonthActive(r, monthIndex, year)) || null
-}
-
-function buildMonthData(emp, year, paidMap = {}, openingCarry = 0) {
-  let carry = openingCarry
-  const result = {}
-  FY_MONTHS.forEach((m) => {
-    const i     = MONTHS.indexOf(m)
-    const calYr = calYearForFYMonth(year, m)
-
-    const activeRec = emp._merged ? resolveRecordForMonth(emp, i, calYr) : emp
-    const active = emp._merged
-      ? !!activeRec
-      : isMonthActive(emp, i, calYr)
-
-    if (!active) {
-      result[m] = { amt: 0, paid: 0, carry: 0, active: false }
-      return
-    }
-    // carryForward defaults to true unless explicitly disabled on the record
-    // that is active for this specific month (a merged expense can switch
-    // between records with different settings over its lifetime).
-    const carryForwardEnabled = activeRec.carryForward !== false
-
-    const baseAmount    = activeRec.amount
-    const overrides     = activeRec.amountOverrides
-    const baseAmt       = getEffectiveAmount(baseAmount, overrides, i, calYr)
-    const paid          = paidMap[m] !== undefined ? paidMap[m] : 0
-    // Only pull in the incoming balance from the previous month if THIS
-    // record has carry-forward enabled; otherwise this month starts fresh.
-    const incomingCarry = carryForwardEnabled ? carry : 0
-    const totalDue       = baseAmt + incomingCarry
-    const monthEndCarry  = totalDue - paid
-    result[m]        = {
-      amt: baseAmt,
-      paid,
-      carry: monthEndCarry,
-      active: true,
-      _srcId: activeRec._id,
-      carryForward: carryForwardEnabled,
-    }
-    // Propagate the balance to next month only when carry-forward is on for
-    // this record — this is what stops the amount from compounding.
-    carry = carryForwardEnabled ? monthEndCarry : 0
-  })
-  return result
-}
-
-function buildPaidMapForYear(emp, year) {
-  const paidMap = {}
-  FY_MONTHS.forEach((m) => {
-    const i     = MONTHS.indexOf(m)
-    const calYr = calYearForFYMonth(year, m)
-    const rec = emp._merged ? resolveRecordForMonth(emp, i, calYr) : emp
-    if (!rec) return
-    const pay = (rec.payments || []).find(p => p.year === calYr && p.month === m)
-    if (pay) paidMap[m] = pay.paid
-  })
-  return paidMap
-}
-
-function recalcEmployee(emp, year, oldData, changedMonth, newPaidValue) {
-  const paidMap = {}
-  FY_MONTHS.forEach((m) => { paidMap[m] = oldData[m]?.paid })
-  paidMap[changedMonth] = newPaidValue
-  return buildMonthData(emp, year, paidMap)
-}
-
-// Build all years for one emp, chaining closing carry → next year's opening.
-function buildChainedYears(emp) {
-  const result = {}
-  let openingCarry = 0
-  getEmployeeYears(emp).forEach(year => {
-    const data = buildMonthData(emp, year, buildPaidMapForYear(emp, year), openingCarry)
-    result[`${emp._id}_${year}`] = data
-    const lastActive = [...FY_MONTHS].reverse().find(m => data[m]?.active)
-    openingCarry = lastActive ? (data[lastActive].carry || 0) : openingCarry
-  })
-  return result
-}
-
-function rebuildAllYearsForEmp(emp) {
-  return buildChainedYears(emp)
-}
-
-function getEmployeeYears(emp) {
-  const records = emp._merged ? emp._records : [emp]
-  const set = new Set()
-  records.forEach(rec => {
-    const start = toFYStartYear(parseUTCDate(rec.startDate))
-    const end   = rec.endDate ? toFYStartYear(parseUTCDate(rec.endDate)) : toFYStartYear(new Date())
-    for (let y = start; y <= Math.max(start, end); y++) set.add(y)
-  })
-  return Array.from(set).sort((a, b) => a - b)
-}
-
-function getAllYears(employees) {
-  const set = new Set()
-  employees.forEach(emp => getEmployeeYears(emp).forEach(y => set.add(y)))
-  return Array.from(set).sort()
-}
-
-function groupByExpenseType(expenses) {
-  return expenses.reduce((acc, exp) => {
-    const key = (exp.expenseType || 'Uncategorised').trim()
-    if (!acc[key]) acc[key] = []
-    acc[key].push(exp)
-    return acc
-  }, {})
-}
 
 // ─── Period Dropdown ─────────────────────────────────────────────────────────
 const PeriodDropdown = memo(function PeriodDropdown({ value, onChange, year }) {
@@ -266,17 +40,17 @@ const PeriodDropdown = memo(function PeriodDropdown({ value, onChange, year }) {
         onClick={(e) => { e.stopPropagation(); setOpen(p => !p) }}
         style={{
           display: 'inline-flex', alignItems: 'center', gap: 6,
-          background: open ? '#f3f4f6' : '#fafafa',
-          border: '1px solid #ececec', borderRadius: 9,
-          padding: '5px 11px 5px 12px', cursor: 'pointer',
-          fontFamily: "'Inter', sans-serif", fontSize: 11.5, fontWeight: 500,
+          background: open ? '#f8fafc' : '#ffffff',
+          border: '1px solid #e2e8f0', borderRadius: 8,
+          padding: '6px 12px', cursor: 'pointer',
+          fontFamily: "'Inter', sans-serif", fontSize: 13, fontWeight: 500,
           color: '#4b5563', transition: 'all 0.15s',
           boxShadow: open ? '0 2px 8px rgba(16,24,40,0.08)' : 'none',
           whiteSpace: 'nowrap',
         }}
       >
         <span style={{ fontSize: 11, color: '#9ca3af' }}>📅</span>
-        <span style={{ color: '#18181b', fontWeight: 600 }}>{selected.label}</span>
+        <span style={{ color: '#334155', fontWeight: 500 }}>{selected.label}</span>
         <span style={{
           fontSize: 8, color: '#9ca3af',
           transform: open ? 'rotate(180deg)' : 'rotate(0deg)',
@@ -333,7 +107,7 @@ const CategoryFilterDropdown = memo(function CategoryFilterDropdown({ value, onC
   const [open, setOpen] = useState(false)
   const ref = useRef(null)
   const OPTIONS = [
-    { value: 'all',   label: 'All Expenses', icon: '📋' },
+    { value: 'all',   label: 'All Expenses', icon: '📑' },
     { value: 'Home',   label: 'Home',         icon: '🏠' },
     { value: 'Office', label: 'Office',       icon: '🏢' },
   ]
@@ -351,11 +125,11 @@ const CategoryFilterDropdown = memo(function CategoryFilterDropdown({ value, onC
         onClick={() => setOpen(p => !p)}
         style={{
           display: 'inline-flex', alignItems: 'center', gap: 7,
-          padding: '9px 18px', borderRadius: 10, border: '1px solid #ececec',
-          background: open ? '#f3f4f6' : '#ffffff', color: '#374151',
-          fontFamily: "'Inter', sans-serif", fontSize: 13, fontWeight: 500,
+          padding: '8px 14px', borderRadius: 10, border: '1px solid #e2e8f0',
+          background: open ? '#f8fafc' : '#ffffff', color: '#334155',
+          fontFamily: "'Inter', sans-serif", fontSize: 13.5, fontWeight: 600,
           cursor: 'pointer', transition: 'all 0.15s', whiteSpace: 'nowrap',
-          boxShadow: open ? '0 3px 12px rgba(16,24,40,0.1)' : 'none',
+          boxShadow: open ? '0 3px 12px rgba(16,24,40,0.1)' : '0 1px 2px rgba(15,23,42,0.05)',
         }}
       >
         <span style={{ fontSize: 14 }}>{selected.icon}</span>
@@ -978,82 +752,123 @@ const AmountOverrideModal = memo(function AmountOverrideModal({
   )
 })
 
+// ─── Ledger (FY overview) style helpers ──────────────────────────────────────
+const LG_FONT = "'Inter', -apple-system, BlinkMacSystemFont, sans-serif"
+const lgCard = (extra = {}) => ({
+  background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 14,
+  boxShadow: '0 1px 2px rgba(15,23,42,0.04)', overflow: 'hidden', ...extra,
+})
+const lgToolbar = {
+  display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap',
+  padding: '12px 18px', background: 'rgba(248,250,252,0.7)', borderBottom: '1px solid #e2e8f0',
+}
+const lgPill = (solid) => ({
+  display: 'inline-flex', alignItems: 'center', gap: 7, whiteSpace: 'nowrap',
+  padding: '5px 13px', borderRadius: 999, fontSize: 13, fontWeight: 600, fontFamily: LG_FONT,
+  background: solid ? '#4f46e5' : 'rgba(224,231,255,0.8)',
+  color: solid ? '#ffffff' : '#4338ca',
+  border: solid ? '1px solid #4f46e5' : '1px solid #c7d2fe',
+  boxShadow: solid ? '0 2px 6px rgba(79,70,229,0.25)' : 'none',
+})
+const lgDot = (color) => (
+  <span style={{ width: 6, height: 6, borderRadius: '50%', background: color, display: 'inline-block' }} />
+)
+const lgToolBtn = (active = false) => ({
+  display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap',
+  padding: '6px 13px', borderRadius: 8, cursor: 'pointer', fontFamily: LG_FONT,
+  fontSize: 13, fontWeight: 500,
+  border: `1px solid ${active ? '#c7d2fe' : '#e2e8f0'}`,
+  background: active ? 'rgba(238,242,255,0.8)' : '#ffffff',
+  color: active ? '#4f46e5' : '#475569', transition: 'all 0.15s',
+})
+
 // ─── One-Time table (period-aware) ────────────────────────────────────────────
-const OneTimeExpensesTable = memo(function OneTimeExpensesTable({ expenses, onDeleteRequest, onEditRequest, activePeriodMonths, onCategoryChange, savingCategoryId }) {
+const OneTimeExpensesTable = memo(function OneTimeExpensesTable({
+  expenses, onDeleteRequest, onEditRequest, period, onPeriodChange, onCategoryChange, savingCategoryId,
+}) {
+  const activePeriodMonths = period === 'full' ? null : getMonthsForPeriod(period)
   const filtered = useMemo(() => {
     const base = !activePeriodMonths
       ? expenses
-      : expenses.filter(exp => {
-          const d = parseUTCDate(exp.date)
-          const mName = MONTHS[d.getMonth()]
-          return activePeriodMonths.includes(mName)
-        })
-    return [...base].sort(
-      (a, b) => parseUTCDate(a.date).getTime() - parseUTCDate(b.date).getTime()
-    )
+      : expenses.filter(exp => activePeriodMonths.includes(MONTHS[parseUTCDate(exp.date).getMonth()]))
+    return [...base].sort((a, b) => parseUTCDate(a.date).getTime() - parseUTCDate(b.date).getTime())
   }, [expenses, activePeriodMonths])
 
-  if (!filtered || filtered.length === 0) return null
-  const total = filtered.reduce((s, e) => s + e.amount, 0)
+  const total = filtered.reduce((s, e) => s + (e.amount || 0), 0)
+  const th = (align = 'left', extra = {}) => ({
+    padding: '11px 18px', fontSize: 13, fontWeight: 600, color: '#334155', textAlign: align,
+    background: 'rgba(248,250,252,0.6)', borderBottom: '1px solid #e2e8f0', fontFamily: LG_FONT, whiteSpace: 'nowrap', ...extra,
+  })
+  const td = (extra = {}) => ({
+    padding: '13px 18px', borderBottom: '1px solid #f1f5f9', fontSize: 13.5, fontFamily: LG_FONT, verticalAlign: 'middle', ...extra,
+  })
 
   return (
-    <div style={{ marginBottom: 20 }}>
-      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a', padding: '4px 12px', borderRadius: 20, fontSize: 10.5, fontWeight: 600, letterSpacing: 0.3, marginBottom: 10, fontFamily: "'Inter', sans-serif" }}>
-        <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#d97706', display: 'inline-block' }} />
-        One-Time
+    <div style={lgCard({ marginBottom: 18 })}>
+      <div style={lgToolbar}>
+        <span style={{ ...lgPill(false), background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a' }}>
+          {lgDot('#d97706')} One-Time
+        </span>
+        <PeriodDropdown value={period} onChange={onPeriodChange} year="All years" />
       </div>
-      <div style={{ overflowX: 'auto', borderRadius: 14, border: '1px solid #ececec', background: '#ffffff', boxShadow: '0 1px 3px rgba(16,24,40,0.04)' }}>
-        <table style={{ borderCollapse: 'collapse', width: '100%', whiteSpace: 'nowrap' }}>
-          <thead>
-            <tr>
-              {['#', 'Expense Name', 'Amount', 'Date', ''].map((h, i) => (
-                <th key={i} style={{ background: '#fafafa', color: '#9ca3af', padding: '11px 16px', textAlign: i === 2 ? 'right' : 'left', fontSize: 10.5, fontWeight: 500, letterSpacing: 0.3, borderBottom: '1px solid #f1f1f1', borderRight: i < 4 ? '1px solid #f4f4f5' : 'none', fontFamily: "'Inter', sans-serif", width: i === 4 ? 140 : undefined }}>{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((exp, idx) => (
-              <tr key={exp._id} onMouseEnter={e => e.currentTarget.style.background = '#fafafa'} onMouseLeave={e => e.currentTarget.style.background = ''}>
-                <td style={{ padding: '12px 16px', borderBottom: '1px solid #f4f4f5', fontSize: 11.5, color: '#c5c5c9', fontVariantNumeric: 'tabular-nums', width: 40, borderRight: '1px solid #f4f4f5' }}>{idx + 1}</td>
-                <td style={{ padding: '12px 16px', borderBottom: '1px solid #f4f4f5', fontSize: 13.5, fontWeight: 500, color: '#18181b', borderRight: '1px solid #f4f4f5', fontFamily: "'Inter', sans-serif" }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ width: 26, height: 26, borderRadius: 8, background: '#fffbeb', border: '1px solid #fde68a', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, flexShrink: 0 }}>⚡</span>
-                    {exp.expenseName}
-                  </div>
-                </td>
-                <td style={{ padding: '12px 16px', borderBottom: '1px solid #f4f4f5', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontSize: 13.5, fontWeight: 600, color: '#d97706', background: '#fffdf7', borderRight: '1px solid #f4f4f5' }}>{fmt(exp.amount)}</td>
-                <td style={{ padding: '12px 16px', borderBottom: '1px solid #f4f4f5', fontSize: 12.5, color: '#6b7280', borderRight: '1px solid #f4f4f5', fontFamily: "'Inter', sans-serif" }}>
-                  {parseUTCDate(exp.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
-                </td>
-                <td style={{ padding: '8px 10px', borderBottom: '1px solid #f4f4f5', textAlign: 'center', width: 140 }}>
-                  <div style={{ display: 'flex', gap: 4, justifyContent: 'center', alignItems: 'center' }}>
-                    {onCategoryChange && (
-                      <CategoryPill
-                        category={exp.category}
-                        saving={savingCategoryId === exp._id}
-                        onChange={(next) => onCategoryChange(exp, next)}
-                      />
-                    )}
-                    {onEditRequest && <EditBtn onClick={() => onEditRequest(exp)} />}
-                    <TrashBtn onClick={() => onDeleteRequest(exp)} />
-                  </div>
-                </td>
+
+      {filtered.length === 0 ? (
+        <div style={{ padding: '28px 0', textAlign: 'center', fontSize: 13, color: '#94a3b8', fontFamily: LG_FONT }}>
+          No one-time expenses in this period.
+        </div>
+      ) : (
+        <div className="emp-table-scroll">
+          <table style={{ borderCollapse: 'separate', borderSpacing: 0, width: '100%', whiteSpace: 'nowrap' }}>
+            <thead>
+              <tr>
+                <th style={th('left', { width: 48 })}>#</th>
+                <th style={th()}>Expense</th>
+                <th style={th('right')}>Amount</th>
+                <th style={th()}>Date</th>
+                <th style={th('right', { width: 170 })} />
               </tr>
-            ))}
-            <tr>
-              <td colSpan={2} style={{ padding: '11px 16px', background: '#fafafa', fontSize: 10.5, fontWeight: 600, color: '#6b7280', letterSpacing: 0.3, borderTop: '1px solid #ececec', fontFamily: "'Inter', sans-serif" }}>
-                Total ({filtered.length} expense{filtered.length !== 1 ? 's' : ''})
-              </td>
-              <td style={{ padding: '11px 16px', background: '#fffbeb', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontSize: 13, fontWeight: 700, color: '#b45309', borderTop: '1px solid #ececec' }}>{fmt(total)}</td>
-              <td colSpan={2} style={{ background: '#fafafa', borderTop: '1px solid #ececec' }} />
-            </tr>
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {filtered.map((exp, idx) => (
+                <tr key={exp._id} className="lg-row">
+                  <td style={td({ color: '#94a3b8', fontSize: 12.5, fontVariantNumeric: 'tabular-nums' })}>{idx + 1}</td>
+                  <td style={td()}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <span style={{ width: 30, height: 30, borderRadius: '50%', background: '#fffbeb', border: '1px solid #fde68a', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, flexShrink: 0 }}>⚡</span>
+                      <span style={{ fontWeight: 600, color: '#0f172a' }}>{exp.expenseName}</span>
+                    </div>
+                  </td>
+                  <td style={td({ textAlign: 'right', fontWeight: 600, color: '#b45309', fontVariantNumeric: 'tabular-nums' })}>{fmt(exp.amount)}</td>
+                  <td style={td({ color: '#64748b', fontSize: 13 })}>
+                    {parseUTCDate(exp.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                  </td>
+                  <td style={td({ textAlign: 'right' })}>
+                    <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+                      {onCategoryChange && (
+                        <CategoryPill category={exp.category} saving={savingCategoryId === exp._id} onChange={(next) => onCategoryChange(exp, next)} />
+                      )}
+                      {onEditRequest && <EditBtn onClick={() => onEditRequest(exp)} />}
+                      <TrashBtn onClick={() => onDeleteRequest(exp)} />
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              <tr>
+                <td colSpan={2} style={td({ background: '#f8fafc', fontWeight: 700, color: '#334155', borderBottom: 'none', borderTop: '1px solid #e2e8f0' })}>
+                  Total ({filtered.length} expense{filtered.length !== 1 ? 's' : ''})
+                </td>
+                <td style={td({ background: '#f8fafc', textAlign: 'right', fontWeight: 700, color: '#b45309', fontVariantNumeric: 'tabular-nums', borderBottom: 'none', borderTop: '1px solid #e2e8f0' })}>{fmt(total)}</td>
+                <td colSpan={2} style={td({ background: '#f8fafc', borderBottom: 'none', borderTop: '1px solid #e2e8f0' })} />
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 })
 
+// ─── Recurring FY table ───────────────────────────────────────────────────────
 const RecurringYearTable = memo(function RecurringYearTable({
   year, activeEmps, monthData, editing, editVal, inputRef,
   setEditVal, handleEditStart, handleEditCommit, setEditing, savingCell,
@@ -1064,7 +879,24 @@ const RecurringYearTable = memo(function RecurringYearTable({
 }) {
   const [period, setPeriod] = useState('full')
   const [amtEditMode, setAmtEditMode] = useState(false)
+  // Carry-forward is hidden until turned on from the ⋯ menu
+  const [showCarry, setShowCarry] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuRef = useRef(null)
   const visibleMonths = useMemo(() => getMonthsForPeriod(period), [period])
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const close = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false) }
+    const onKey = (e) => { if (e.key === 'Escape') setMenuOpen(false) }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', onKey) }
+  }, [menuOpen])
+
+  const today        = new Date()
+  const isCurrentFY  = year === toFYStartYear(today)
+  const currentMonth = isCurrentFY ? MONTHS[today.getMonth()] : null
 
   const empTotals = useMemo(() => {
     const map = {}
@@ -1084,41 +916,67 @@ const RecurringYearTable = memo(function RecurringYearTable({
     return map
   }, [activeEmps, monthData, year, visibleMonths])
 
+  const blankPair = (m) => (
+    <React.Fragment key={m}>
+      <td className={`td-inactive${m === currentMonth ? ' is-current' : ''}`}>—</td>
+      <td className={`td-inactive td-inactive-end${m === currentMonth ? ' is-current' : ''}`}>—</td>
+    </React.Fragment>
+  )
+
   return (
-    <div style={{ marginBottom: 20 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, gap: 10, flexWrap: 'wrap' }}>
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, background: '#eef2ff', color: '#4338ca', border: '1px solid #e0e7ff', padding: '4px 12px', borderRadius: 20, fontSize: 10.5, fontWeight: 600, letterSpacing: 0.3, fontFamily: "'Inter', sans-serif" }}>
-          <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#4f46e5', display: 'inline-block' }} />
-          {fyLabel(year)} · Recurring
+    <div style={lgCard({ marginBottom: 18 })}>
+      <div style={lgToolbar}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span style={lgPill(isCurrentFY)}>
+            {lgDot(isCurrentFY ? '#ffffff' : '#4f46e5')}
+            {fyLabel(year)} • Recurring
+          </span>
+          {isCurrentFY && <span style={{ fontSize: 13, color: '#94a3b8', fontWeight: 500, fontFamily: LG_FONT }}>Current Operational Period</span>}
         </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <button
-            onClick={() => setAmtEditMode(p => !p)}
-            title="Toggle per-month amount editing"
-            style={{
-              display: 'inline-flex', alignItems: 'center', gap: 6,
-              padding: '5px 12px', borderRadius: 9, cursor: 'pointer',
-              border: '1px solid',
-              borderColor: amtEditMode ? '#4f46e5' : '#ececec',
-              background: amtEditMode ? '#eef2ff' : '#fafafa',
-              color: amtEditMode ? '#4338ca' : '#6b7280',
-              fontSize: 11.5, fontWeight: amtEditMode ? 600 : 500,
-              fontFamily: "'Inter', sans-serif",
-              transition: 'all 0.15s',
-            }}
-          >
-            <span style={{ fontSize: 12 }}>✏️</span>
-            {amtEditMode ? 'Done editing amounts' : 'Edit amounts'}
-          </button>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span className="ry-legend"><i style={{ background: '#d97706' }} />Amount<i style={{ background: '#4338ca', marginLeft: 10 }} />Paid</span>
+          {amtEditMode && (
+            <button onClick={() => setAmtEditMode(false)} title="Stop editing amounts" style={lgToolBtn(true)}>
+              <span style={{ fontSize: 12 }}>✏️</span> Done editing
+            </button>
+          )}
           <PeriodDropdown value={period} onChange={setPeriod} year={fyLabel(year)} />
+          <div ref={menuRef} style={{ position: 'relative' }}>
+            <button
+              className={`ry-dots${menuOpen ? ' open' : ''}`}
+              onClick={() => setMenuOpen(o => !o)}
+              title="More options"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></svg>
+            </button>
+            {menuOpen && (
+              <div className="ry-menu" role="menu">
+                <div className="ry-menu-head">{fyLabel(year)} · Recurring</div>
+                <button role="menuitemcheckbox" aria-checked={showCarry} className={`ry-menu-item${showCarry ? ' on' : ''}`}
+                  onClick={() => { setShowCarry(v => !v); setMenuOpen(false) }}>
+                  <span className="ic">🔁</span>
+                  <span className="txt">{showCarry ? 'Hide carry-forward' : 'Show carry-forward'}<small>Unpaid balance moving to next month</small></span>
+                  {showCarry && <span className="chk">✓</span>}
+                </button>
+                <button role="menuitemcheckbox" aria-checked={amtEditMode} className={`ry-menu-item${amtEditMode ? ' on' : ''}`}
+                  onClick={() => { setAmtEditMode(v => !v); setMenuOpen(false) }}>
+                  <span className="ic">✏️</span>
+                  <span className="txt">{amtEditMode ? 'Stop editing amounts' : 'Edit amounts'}<small>Change the monthly amount from a month</small></span>
+                  {amtEditMode && <span className="chk">✓</span>}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
       {amtEditMode && (
-        <div style={{ marginBottom: 10, background: '#eef2ff', border: '1px solid #e0e7ff', borderRadius: 10, padding: '8px 14px', fontSize: 11.5, color: '#4338ca', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 14 }}>💡</span>
-          <span>Click any <strong>Amt</strong> cell to change the monthly amount from that month onwards. Carry-forward will recalculate automatically.</span>
-          <span style={{ color: '#b45309' }}>&nbsp;·&nbsp; Use the <strong>⚡</strong> button on a row to convert it into a one-time expense.</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '9px 18px', background: '#eef2ff', borderBottom: '1px solid #e0e7ff', fontSize: 12.5, color: '#4338ca', fontFamily: LG_FONT }}>
+          <span>💡</span>
+          <span>Click any <strong>Amt</strong> cell to change the monthly amount from that month onwards. Carry-forward recalculates automatically.</span>
+          <span style={{ color: '#b45309' }}>· Use <strong>⚡</strong> on a row to convert it into a one-time expense.</span>
         </div>
       )}
 
@@ -1126,66 +984,52 @@ const RecurringYearTable = memo(function RecurringYearTable({
         <table className="emp-table">
           <thead>
             <tr>
-              <th className="col-name head" rowSpan={2} style={{ padding: '11px 16px', textAlign: 'left', fontSize: 10.5, fontWeight: 500, color: '#9ca3af', letterSpacing: 0.3, borderBottom: '1px solid #ececec', background: '#fafafa', fontFamily: "'Inter', sans-serif" }}>
-                Expense
-              </th>
+              <th className="col-name head ry-head" rowSpan={2}>Line item</th>
               {visibleMonths.map((m) => {
-                const anyActive = activeEmps.some(emp => {
-                  const data = monthData[`${emp._id}_${year}`] || {}
-                  return data[m]?.active
-                })
+                const anyActive = activeEmps.some(emp => (monthData[`${emp._id}_${year}`] || {})[m]?.active)
                 return (
-                  <th key={m} colSpan={2} className={`th-month${!anyActive ? ' inactive-head' : ''}`}>{m}</th>
+                  <th key={m} colSpan={2} className={`th-month${!anyActive ? ' inactive-head' : ''}${m === currentMonth ? ' is-current' : ''}`}>{m}</th>
                 )
               })}
-              <th colSpan={2} style={{ background: '#eef2ff', color: '#4338ca', textAlign: 'center', fontSize: 10.5, fontWeight: 600, letterSpacing: 0.3, padding: '11px 8px', borderBottom: '1px solid #ececec', fontFamily: "'Inter', sans-serif" }}>
-                Total
-              </th>
-              <th rowSpan={2} style={{ background: '#fafafa', padding: '11px 10px', borderBottom: '1px solid #ececec', width: 48, borderLeft: '1px solid #f4f4f5' }} />
+              <th colSpan={2} className="th-month th-total-head">Total</th>
             </tr>
             <tr>
               {visibleMonths.map((m) => (
                 <React.Fragment key={m}>
-                  <th className={`th-sub amt${amtEditMode ? ' amt-edit-mode' : ''}`}>Amt</th>
-                  <th className="th-sub paid">Paid</th>
+                  <th className={`th-sub amt${amtEditMode ? ' amt-edit-mode' : ''}${m === currentMonth ? ' is-current' : ''}`}>amt</th>
+                  <th className={`th-sub paid${m === currentMonth ? ' is-current' : ''}`}>paid</th>
                 </React.Fragment>
               ))}
-              <th className="th-total" style={{ borderRight: '1px solid #f4f4f5' }}>Paid</th>
-              <th className="th-total" style={{ color: '#9ca3af', background: '#fafafa' }}>Due</th>
+              <th className="th-sub paid th-total-sub">Paid</th>
+              <th className="th-sub th-total-sub" style={{ color: '#64748b' }}>Due</th>
             </tr>
           </thead>
 
           <tbody>
             {activeEmps.map((emp) => {
-              const key  = `${emp._id}_${year}`
-              const data = monthData[key] || {}
+              const data      = monthData[`${emp._id}_${year}`] || {}
               const cfChecked = emp.carryForward !== false
               const cfSaving  = savingCarryForwardId === emp._id
+              const name      = emp.expenseName || emp.name || '?'
 
               return (
                 <tr key={emp._id} className="data-row">
                   <td className="col-name td-emp">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <Avatar name={emp.expenseName || emp.name || '?'} />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <div style={{
+                        width: 38, height: 38, borderRadius: 11, flexShrink: 0,
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        fontSize: 14, fontWeight: 800, fontFamily: LG_FONT,
+                        background: '#eef2ff', color: '#4338ca', border: '1px solid #e0e7ff',
+                      }}>
+                        {name.trim().charAt(0).toUpperCase()}
+                      </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div
-                          title={emp.expenseName || emp.name}
-                          style={{
-                            fontSize: 13, fontWeight: 500, color: '#18181b', fontFamily: "'Inter', sans-serif",
-                            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {emp.expenseName || emp.name}
-                        </div>
-                        <div style={{ fontSize: 10.5, color: '#9ca3af', marginTop: 2, fontFamily: "'Inter', sans-serif", overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          <span style={{ color: '#d97706', fontVariantNumeric: 'tabular-nums' }}>{fmt(emp.amount)}/mo base</span>
+                        <div title={name} style={{ fontSize: 13.5, fontWeight: 700, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</div>
+                        <div style={{ fontSize: 11.5, color: '#64748b', fontWeight: 500, marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {fmt(emp.amount)}/mo base{emp.expenseType ? ` · ${emp.expenseType}` : ''}
                           {emp.amountOverrides?.length > 0 && (
-                            <span style={{
-                              display: 'inline-flex', alignItems: 'center', gap: 3, marginLeft: 6,
-                              background: '#eef2ff', border: '1px solid #e0e7ff', color: '#4338ca',
-                              borderRadius: 4, padding: '1px 5px', fontSize: 9, fontWeight: 600,
-                              fontFamily: "'Inter', sans-serif", verticalAlign: 'middle',
-                            }}>
+                            <span style={{ marginLeft: 6, background: '#eef2ff', border: '1px solid #e0e7ff', color: '#4338ca', borderRadius: 4, padding: '0 5px', fontSize: 10, fontWeight: 600 }}>
                               ✏️ {emp.amountOverrides.length}
                             </span>
                           )}
@@ -1193,24 +1037,13 @@ const RecurringYearTable = memo(function RecurringYearTable({
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
                         {amtEditMode && onCategoryChange && (
-                          <CategoryPill
-                            category={emp.category}
-                            saving={savingCategoryId === emp._id}
-                            onChange={(next) => onCategoryChange(emp, next)}
-                          />
+                          <CategoryPill category={emp.category} saving={savingCategoryId === emp._id} onChange={(next) => onCategoryChange(emp, next)} />
                         )}
                         {amtEditMode && onConvertRequest && (
-                          <ConvertIconBtn
-                            saving={savingConvertId === emp._id}
-                            onClick={() => onConvertRequest(emp)}
-                          />
+                          <ConvertIconBtn saving={savingConvertId === emp._id} onClick={() => onConvertRequest(emp)} />
                         )}
                         {amtEditMode && onCarryForwardRequest && (
-                          <CarryForwardIconBtn
-                            on={cfChecked}
-                            saving={cfSaving}
-                            onClick={() => onCarryForwardRequest(emp)}
-                          />
+                          <CarryForwardIconBtn on={cfChecked} saving={cfSaving} onClick={() => onCarryForwardRequest(emp)} />
                         )}
                         <TrashBtn onClick={() => onDeleteRequest(emp)} />
                       </div>
@@ -1221,54 +1054,40 @@ const RecurringYearTable = memo(function RecurringYearTable({
                     const cell      = data[m]
                     const isEditing = editing?.empId === emp._id && editing?.month === m && editing?.year === year
                     const isSaving  = savingCell?.empId === emp._id && savingCell?.month === m && savingCell?.year === year
+                    const isCur     = m === currentMonth
+
+                    if (!cell || !cell.active) return blankPair(m)
+
+                    // Fully prepaid months (no payment, prior credit absorbed the due) stay blank.
+                    if (cell.paid === 0 && cell.carry <= 0) return blankPair(m)
 
                     const calYr = calYearForFYMonth(year, m)
-                    const hasOverrideHere = !!(cell?._srcId) && emp.amountOverrides?.some(
+                    const hasOverrideHere = !!(cell._srcId) && emp.amountOverrides?.some(
                       ov => ov.year === calYr && ov.month === m && ov._srcId === cell._srcId
                     )
-
-                    if (!cell || !cell.active) {
-                      return <React.Fragment key={m}><td className="td-inactive" colSpan={2}>—</td></React.Fragment>
-                    }
-
-                    const hasCarry  = cell.carry > 0
-                    const hasCredit = cell.carry < 0
-                    // Covered = no payment made this month, yet prior credit fully
-                    // absorbed what was due (ending balance is zero or still credit).
-                    const isCovered = cell.paid === 0 && cell.carry <= 0
-
-                    // Fully prepaid months are hidden entirely — rendered blank
-                    // like an inactive month, since nothing is owed or paid here.
-                    if (isCovered) {
-                      return <React.Fragment key={m}><td className="td-inactive" colSpan={2}>—</td></React.Fragment>
-                    }
+                    const cf        = cell.carryForward !== false
+                    const hasCarry  = cf && cell.carry > 0
+                    const hasCredit = cf && cell.carry < 0
 
                     return (
                       <React.Fragment key={m}>
                         <td
-                          className={`td-amt${amtEditMode ? ' td-amt-editable' : ''}${hasOverrideHere ? ' td-amt-overridden' : ''}`}
-                          onClick={() => {
-                            if (!amtEditMode) return
-                            onAmountOverrideRequest(emp, m, year, cell.amt)
-                          }}
+                          className={`td-amt${amtEditMode ? ' td-amt-editable' : ''}${hasOverrideHere ? ' td-amt-overridden' : ''}${isCur ? ' is-current' : ''}`}
+                          onClick={() => { if (amtEditMode) onAmountOverrideRequest(emp, m, year, cell.amt) }}
                           title={amtEditMode ? `Click to change amount from ${m} ${fyLabel(year)}` : undefined}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4 }}>
-                            {hasOverrideHere && (
-                              <span title="Amount overridden this month" style={{ fontSize: 9, color: '#4f46e5', lineHeight: 1 }}>●</span>
-                            )}
-                            {amtEditMode && (
-                              <span style={{ fontSize: 10, color: '#c5c5c9', marginRight: 2 }}>✏️</span>
-                            )}
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
+                            {hasOverrideHere && <span title="Overridden month rate" style={{ width: 6, height: 6, borderRadius: '50%', background: '#4f46e5', display: 'inline-block' }} />}
+                            {amtEditMode && <span style={{ fontSize: 10, opacity: 0.5 }}>✏️</span>}
                             <span>{fmt(cell.amt)}</span>
                           </div>
-                          {cell.carryForward !== false && hasCarry  && <div style={{ fontSize: 10, color: '#d97706', marginTop: 2 }}>carry: {fmt(cell.carry)} →</div>}
-                          {cell.carryForward !== false && hasCredit && <div style={{ fontSize: 10, color: '#16a34a', marginTop: 2 }}>credit: {fmt(Math.abs(cell.carry))} →</div>}
+                          {showCarry && hasCarry  && <div className="carry-note">carry: {fmt(cell.carry)} →</div>}
+                          {showCarry && hasCredit && <div className="carry-note credit">credit: {fmt(Math.abs(cell.carry))} →</div>}
                         </td>
                         <td
-                          className={`td-paid${(hasCarry && cell.carryForward !== false) ? ' has-carry' : ''}${isSaving ? ' saving' : ''}`}
+                          className={`td-paid${showCarry && hasCarry ? ' has-carry' : ''}${isSaving ? ' saving' : ''}${isCur ? ' is-current' : ''}`}
                           onClick={() => !isEditing && !isSaving && handleEditStart(emp._id, m, year, cell.paid)}
-                          title={isSaving ? 'Saving...' : 'Click to edit paid amount'}
+                          title={isSaving ? 'Saving…' : 'Click to edit paid amount'}
                         >
                           {isEditing ? (
                             <input ref={inputRef} className="edit-inp" value={editVal}
@@ -1279,9 +1098,9 @@ const RecurringYearTable = memo(function RecurringYearTable({
                           ) : (
                             <div>
                               <div>{fmt(cell.paid)}</div>
-                              {isSaving  && <span className="saving-badge">saving…</span>}
-                              {!isSaving && cell.carryForward !== false && hasCarry  && <span className="carry-badge">+{fmt(cell.carry)}</span>}
-                              {!isSaving && cell.carryForward !== false && hasCredit && <span className="credit-badge">-{fmt(Math.abs(cell.carry))}</span>}
+                              {isSaving && <span className="saving-badge">saving…</span>}
+                              {!isSaving && showCarry && hasCarry  && <span className="carry-badge">+{fmt(cell.carry)}</span>}
+                              {!isSaving && showCarry && hasCredit && <span className="credit-badge">-{fmt(Math.abs(cell.carry))}</span>}
                             </div>
                           )}
                         </td>
@@ -1291,41 +1110,63 @@ const RecurringYearTable = memo(function RecurringYearTable({
 
                   <td className="td-total-paid">{fmt(empTotals[emp._id]?.paid || 0)}</td>
                   <td className="td-total-amt">{fmt(empTotals[emp._id]?.due || 0)}</td>
-                  <td style={{ borderBottom: '1px solid #f4f4f5', borderLeft: '1px solid #f4f4f5' }} />
                 </tr>
               )
             })}
 
             <tr className="footer-row">
-              <td className="col-name" style={{ padding: '11px 16px', fontSize: 10.5, fontWeight: 600, color: '#6b7280', letterSpacing: 0.3, borderTop: '1px solid #ececec', background: '#fafafa', textAlign: 'left', fontFamily: "'Inter', sans-serif" }}>
-                Grand Total
-              </td>
+              <td className="col-name" style={{ textAlign: 'left' }}>Grand Total</td>
               {visibleMonths.map((m) => {
-                const tAmt  = activeEmps.reduce((s, e) => {
+                const tAmt = activeEmps.reduce((s, e) => {
                   const c = monthData[`${e._id}_${year}`]?.[m]
                   if (!c || !c.active) return s
-                  const covered = c.paid === 0 && c.carry <= 0   // blank, prepaid
+                  const covered = c.paid === 0 && c.carry <= 0
                   return covered ? s : s + (c.amt || 0)
                 }, 0)
                 const tPaid = activeEmps.reduce((s, e) => s + (monthData[`${e._id}_${year}`]?.[m]?.paid || 0), 0)
+                const cur = m === currentMonth ? ' is-current' : ''
                 return (
                   <React.Fragment key={m}>
-                    <td style={{ color: '#d97706', fontVariantNumeric: 'tabular-nums' }}>{fmt(tAmt)}</td>
-                    <td style={{ color: '#16a34a', borderRight: '1px solid #ececec', fontVariantNumeric: 'tabular-nums' }}>{fmt(tPaid)}</td>
+                    <td className={`ft-amt${cur}`}>{fmt(tAmt)}</td>
+                    <td className={`ft-paid${cur}`}>{fmt(tPaid)}</td>
                   </React.Fragment>
                 )
               })}
-              <td style={{ color: '#16a34a', fontWeight: 700, background: '#f0fdf4', fontVariantNumeric: 'tabular-nums' }}>
-                {fmt(activeEmps.reduce((s, e) => s + (empTotals[e._id]?.paid || 0), 0))}
-              </td>
-              <td style={{ color: '#9ca3af', background: '#fafafa', fontVariantNumeric: 'tabular-nums' }}>
-                {fmt(activeEmps.reduce((s, e) => s + (empTotals[e._id]?.due || 0), 0))}
-              </td>
-              <td style={{ background: '#fafafa', borderTop: '1px solid #ececec', borderLeft: '1px solid #f4f4f5' }} />
+              <td className="ft-paid" style={{ background: '#ecfdf5' }}>{fmt(activeEmps.reduce((s, e) => s + (empTotals[e._id]?.paid || 0), 0))}</td>
+              <td style={{ color: '#64748b' }}>{fmt(activeEmps.reduce((s, e) => s + (empTotals[e._id]?.due || 0), 0))}</td>
             </tr>
           </tbody>
         </table>
       </div>
+
+      {(() => {
+        const tDue  = activeEmps.reduce((s, e) => s + (empTotals[e._id]?.amt  || 0), 0)
+        const tPaid = activeEmps.reduce((s, e) => s + (empTotals[e._id]?.paid || 0), 0)
+        const tBal  = activeEmps.reduce((s, e) => s + (empTotals[e._id]?.due  || 0), 0)
+        const overrides = activeEmps.reduce((s, e) => s + (e.amountOverrides?.length || 0), 0)
+        const periodLabel = (PERIOD_OPTIONS.find(o => o.value === period) || PERIOD_OPTIONS[0]).label
+        return (
+          <div className="ry-summary">
+            <div className="ry-sum-item">
+              <div className="ry-sum-lbl">Total amount · {periodLabel}</div>
+              <div className="ry-sum-val">{fmt(tDue)}</div>
+            </div>
+            <div className="ry-sum-item">
+              <div className="ry-sum-lbl">Paid</div>
+              <div className="ry-sum-val green">{fmt(tPaid)}</div>
+            </div>
+            <div className="ry-sum-item">
+              <div className="ry-sum-lbl">Still due</div>
+              <div className="ry-sum-val amber">{fmt(tBal)}</div>
+            </div>
+            <div className="ry-sum-pills">
+              <span className="ry-sum-pill"><i />{activeEmps.length} recurring active</span>
+              {overrides > 0 && <span className="ry-sum-pill">✏️ {overrides} amount change{overrides !== 1 ? 's' : ''}</span>}
+              <span className={`ry-sum-pill${showCarry ? ' on' : ''}`}>🔁 Carry-forward {showCarry ? 'shown' : 'hidden'}</span>
+            </div>
+          </div>
+        )
+      })()}
     </div>
   )
 })
@@ -1343,7 +1184,6 @@ const ExpenseTypeGroup = memo(function ExpenseTypeGroup({
 }) {
   const [open, setOpen] = useState(defaultOpen)
   const [oneTimePeriod, setOneTimePeriod] = useState('full')
-  const oneTimePeriodMonths = useMemo(() => getMonthsForPeriod(oneTimePeriod), [oneTimePeriod])
 
   const allYears       = useMemo(() => getAllYears(recurringEmps), [recurringEmps])
   const recurringTotal = useMemo(() => recurringEmps.reduce((s, e) => s + e.amount, 0), [recurringEmps])
@@ -1351,28 +1191,44 @@ const ExpenseTypeGroup = memo(function ExpenseTypeGroup({
   const totalCount     = recurringEmps.length + oneTimeEmps.length
 
   return (
-    <div style={{ marginBottom: 24, borderRadius: 16, border: '1px solid #ececec', overflow: 'hidden', boxShadow: '0 1px 3px rgba(16,24,40,0.04)' }}>
-      <div onClick={() => setOpen(p => !p)} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 22px', background: '#fafafa', borderBottom: open ? '1px solid #ececec' : 'none', cursor: 'pointer', userSelect: 'none' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div style={{ width: 38, height: 38, borderRadius: 10, background: '#eef2ff', border: '1px solid #e0e7ff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16, flexShrink: 0 }}>🗂️</div>
-          <div>
-            <div style={{ fontSize: 15, fontWeight: 600, color: '#18181b', letterSpacing: '-0.2px' }}>{typeName}</div>
-            <div style={{ fontSize: 11.5, color: '#6b7280', marginTop: 2, fontFamily: "'Inter', sans-serif" }}>
-              {totalCount} expense{totalCount !== 1 ? 's' : ''}
-              {recurringEmps.length > 0 && <span> &nbsp;·&nbsp; <span style={{ color: '#d97706' }}>{fmt(recurringTotal)}/mo recurring</span></span>}
-              {oneTimeEmps.length > 0  && <span> &nbsp;·&nbsp; <span style={{ color: '#b45309' }}>{fmt(oneTimeTotal)} one-time</span></span>}
+    <div style={{ marginBottom: 26 }}>
+      <div
+        onClick={() => setOpen(p => !p)}
+        style={{ ...lgCard({ overflow: 'visible' }), display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', padding: '16px 18px', cursor: 'pointer', userSelect: 'none', marginBottom: open ? 18 : 0, fontFamily: LG_FONT }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 13, minWidth: 0 }}>
+          <div style={{ width: 40, height: 40, borderRadius: 10, background: '#fffbeb', border: '1px solid #fde68a', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 18, flexShrink: 0 }}>📁</div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 15.5, fontWeight: 700, color: '#0f172a' }}>{typeName}</span>
+              <span style={{ fontSize: 12, fontWeight: 500, color: '#334155', background: '#f1f5f9', padding: '2px 8px', borderRadius: 5 }}>
+                {totalCount} expense{totalCount !== 1 ? 's' : ''}
+              </span>
+            </div>
+            <div style={{ fontSize: 13, fontWeight: 600, color: '#b45309', marginTop: 3 }}>
+              {recurringEmps.length > 0 && <span>{fmt(recurringTotal)}/mo recurring</span>}
+              {recurringEmps.length > 0 && oneTimeEmps.length > 0 && <span style={{ color: '#cbd5e1' }}> · </span>}
+              {oneTimeEmps.length > 0 && <span>{fmt(oneTimeTotal)} one-time</span>}
             </div>
           </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          {recurringEmps.length > 0 && <div style={{ background: '#eef2ff', border: '1px solid #e0e7ff', color: '#4338ca', padding: '3px 11px', borderRadius: 20, fontSize: 11, fontWeight: 500, fontFamily: "'Inter', sans-serif" }}>🔁 {recurringEmps.length} Recurring</div>}
-          {oneTimeEmps.length  > 0 && <div style={{ background: '#fffbeb', border: '1px solid #fde68a', color: '#b45309', padding: '3px 11px', borderRadius: 20, fontSize: 11, fontWeight: 500, fontFamily: "'Inter', sans-serif" }}>⚡ {oneTimeEmps.length} One-Time</div>}
-          <span style={{ color: '#9ca3af', fontSize: 11, transition: 'transform 0.2s', display: 'inline-block', transform: open ? 'rotate(0deg)' : 'rotate(-90deg)' }}>▼</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {recurringEmps.length > 0 && (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '5px 11px', borderRadius: 7, background: '#eef2ff', border: '1px solid #c7d2fe', color: '#4338ca', fontSize: 13, fontWeight: 600 }}>
+              ↻ {recurringEmps.length} Recurring
+            </span>
+          )}
+          {oneTimeEmps.length > 0 && (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '5px 11px', borderRadius: 7, background: '#fffbeb', border: '1px solid #fde68a', color: '#b45309', fontSize: 13, fontWeight: 600 }}>
+              ⚡ {oneTimeEmps.length} One-Time
+            </span>
+          )}
+          <span style={{ width: 28, height: 28, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8', fontSize: 12, transition: 'transform 0.2s', transform: open ? 'rotate(0deg)' : 'rotate(-90deg)' }}>▼</span>
         </div>
       </div>
 
       {open && (
-        <div style={{ padding: '22px', background: '#ffffff' }}>
+        <>
           {recurringEmps.length > 0 && allYears.map(year => {
             const activeEmps = recurringEmps.filter(emp => getEmployeeYears(emp).includes(year))
             if (activeEmps.length === 0) return null
@@ -1395,36 +1251,27 @@ const ExpenseTypeGroup = memo(function ExpenseTypeGroup({
           })}
 
           {oneTimeEmps.length > 0 && (
-            <div style={{ marginBottom: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, gap: 10 }}>
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a', padding: '4px 12px', borderRadius: 20, fontSize: 10.5, fontWeight: 600, letterSpacing: 0.3, fontFamily: "'Inter', sans-serif" }}>
-                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#d97706', display: 'inline-block' }} />
-                  One-Time · Filter
-                </div>
-                <PeriodDropdown value={oneTimePeriod} onChange={setOneTimePeriod} year="All" />
-              </div>
-              <OneTimeExpensesTable
-                expenses={oneTimeEmps}
-                onDeleteRequest={onDeleteRequest}
-                onEditRequest={onEditRequest}
-                activePeriodMonths={oneTimePeriod === 'full' ? null : oneTimePeriodMonths}
-                onCategoryChange={onCategoryChange}
-                savingCategoryId={savingCategoryId}
-              />
-            </div>
+            <OneTimeExpensesTable
+              expenses={oneTimeEmps}
+              period={oneTimePeriod}
+              onPeriodChange={setOneTimePeriod}
+              onDeleteRequest={onDeleteRequest}
+              onEditRequest={onEditRequest}
+              onCategoryChange={onCategoryChange}
+              savingCategoryId={savingCategoryId}
+            />
           )}
 
-          {recurringEmps.length === 0 && oneTimeEmps.length === 0 && (
-            <p style={{ color: '#9ca3af', fontSize: 13, textAlign: 'center', padding: '20px 0', fontFamily: "'Inter', sans-serif" }}>No expenses in this group.</p>
+          {totalCount === 0 && (
+            <p style={{ color: '#94a3b8', fontSize: 13, textAlign: 'center', padding: '20px 0', fontFamily: LG_FONT }}>No expenses in this group.</p>
           )}
-        </div>
+        </>
       )}
     </div>
   )
 })
 
 // ─── Month Picker Dropdown ────────────────────────────────────────────────────
-const MONTH_FULL = ['January','February','March','April','May','June','July','August','September','October','November','December']
 const FY_MONTH_INDICES = FY_MONTHS.map(m => MONTHS.indexOf(m))
 
 const MonthPickerDropdown = memo(function MonthPickerDropdown({ onSelect }) {
@@ -1444,16 +1291,16 @@ const MonthPickerDropdown = memo(function MonthPickerDropdown({ onSelect }) {
         onClick={() => setOpen(p => !p)}
         style={{
           display: 'inline-flex', alignItems: 'center', gap: 7,
-          padding: '9px 18px', borderRadius: 10,
-          border: '1px solid #ececec',
-          background: open ? '#f3f4f6' : '#ffffff',
-          color: '#374151', fontFamily: "'Inter', sans-serif",
-          fontSize: 13, fontWeight: 500, cursor: 'pointer',
+          padding: '8px 14px', borderRadius: 10,
+          border: '1px solid #e2e8f0',
+          background: open ? '#f8fafc' : '#ffffff',
+          color: '#334155', fontFamily: "'Inter', sans-serif",
+          fontSize: 13.5, fontWeight: 600, cursor: 'pointer',
           transition: 'all 0.15s', whiteSpace: 'nowrap', flexShrink: 0,
           boxShadow: open ? '0 3px 12px rgba(16,24,40,0.1)' : 'none',
         }}
       >
-        <span style={{ fontSize: 14 }}>🗓️</span>
+        <span style={{ fontSize: 14 }}>📅</span>
         Month View
         <span style={{ fontSize: 9, color: '#9ca3af', display: 'inline-block', transform: open ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.15s' }}>▼</span>
       </button>
@@ -1503,1085 +1350,142 @@ const MonthPickerDropdown = memo(function MonthPickerDropdown({ onSelect }) {
   )
 })
 
-// ─── Transfer Form (used inside MonthViewModal's transfer dialog) ─────────────
-const TransferForm = memo(function TransferForm({ monthName, onSubmit, onCancel }) {
-  const [from, setFrom]     = useState('Office')
-  const [amount, setAmount] = useState('')
-  const to = from === 'Office' ? 'Home' : 'Office'
-  const amt = parseInt(amount)
-  const valid = !isNaN(amt) && amt > 0
-  return (
-    <div>
-      <div style={{ fontSize: 16, fontWeight: 600, color: '#18181b', marginBottom: 4 }}>Transfer funds · {monthName}</div>
-      <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 18 }}>Move money between this month's pools.</div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-        <button onClick={() => setFrom('Office')} style={{ flex: 1, padding: '10px 0', borderRadius: 10, cursor: 'pointer', fontSize: 12.5, fontWeight: 600, fontFamily: "'Inter', sans-serif", border: '1px solid', borderColor: from === 'Office' ? '#4f46e5' : '#ececec', background: from === 'Office' ? '#eef2ff' : '#fff', color: from === 'Office' ? '#4338ca' : '#6b7280' }}>🏢 Office → 🏠 Home</button>
-        <button onClick={() => setFrom('Home')} style={{ flex: 1, padding: '10px 0', borderRadius: 10, cursor: 'pointer', fontSize: 12.5, fontWeight: 600, fontFamily: "'Inter', sans-serif", border: '1px solid', borderColor: from === 'Home' ? '#16a34a' : '#ececec', background: from === 'Home' ? '#f0fdf4' : '#fff', color: from === 'Home' ? '#16a34a' : '#6b7280' }}>🏠 Home → 🏢 Office</button>
-      </div>
-      <div style={{ position: 'relative', marginBottom: 20 }}>
-        <span style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: '#9ca3af', fontSize: 15, fontWeight: 600 }}>₹</span>
-        <input type="number" value={amount} onChange={e => setAmount(e.target.value)} placeholder="Amount" autoFocus
-          style={{ width: '100%', padding: '11px 12px 11px 28px', border: '1px solid #18181b', borderRadius: 10, fontVariantNumeric: 'tabular-nums', fontSize: 16, fontWeight: 600, color: '#18181b', outline: 'none', boxShadow: '0 0 0 3px rgba(24,24,27,0.06)' }} />
-      </div>
-      <div style={{ display: 'flex', gap: 8 }}>
-        <button onClick={onCancel} style={{ flex: 1, padding: '9px 0', borderRadius: 10, border: '1px solid #ececec', background: '#fff', color: '#4b5563', fontSize: 13, fontWeight: 500, cursor: 'pointer', fontFamily: "'Inter', sans-serif" }}>Cancel</button>
-        <button onClick={() => valid && onSubmit(from, to, amt)} disabled={!valid} style={{ flex: 2, padding: '9px 0', borderRadius: 10, border: 'none', background: valid ? '#18181b' : '#e5e7eb', color: valid ? '#fff' : '#9ca3af', fontSize: 13, fontWeight: 600, cursor: valid ? 'pointer' : 'not-allowed', fontFamily: "'Inter', sans-serif" }}>Transfer</button>
-      </div>
-    </div>
-  )
-})
-
-// ─── Month View Modal ─────────────────────────────────────────────────────────
-const MonthViewModal = memo(function MonthViewModal({
-  monthIndex,
-  mergedRecurring,
-  allExpenses,
-  monthData,
-  onClose,
-  onMarkPaid,
-  savingPaidId,
-  onPaidEdit,
-  onAmountEdit,
-  budgets,
-  transfers,
-  ledger,
-  onSetBudget,
-  onAdjustBudget,
-  borrows,
-  lendings,
-  onTransfer,
-  onDeleteTransfer, 
-  onAddExpense,
-  onCategory,
-
-}) {
-  const [editMode, setEditMode] = useState(false)
-  const [showTransfer, setShowTransfer] = useState(false)
-  const [showHistory, setShowHistory] = useState(false)
-  const [deletingTransferId, setDeletingTransferId] = useState(null)
-  const [showAddAmount, setShowAddAmount] = useState(false)
-  const [analyticsPool, setAnalyticsPool] = useState(null)  // 'Home' | 'Office' | null
-  const [expenseFilter, setExpenseFilter] = useState('all')  // 'all' | 'Home' | 'Office'
-  const [addForm, setAddForm] = useState({ name: '', amount: '', expenseType: '', category: 'Office' })
-  const [savingAdd, setSavingAdd] = useState(false)
-  const [downloadFor, setDownloadFor] = useState(null)
-
-  const [editCell, setEditCell] = useState(null)  // { rowId, field } field: 'paid'|'amt'
-  const [editVal, setEditVal]   = useState('')
-  const editInputRef = useRef(null)
-  const allYears = useMemo(() => getAllYears(allExpenses), [allExpenses])
-
-  const [selectedYear, setSelectedYear] = useState(() => {
-    if (allYears.length > 0) {
-      const todayFY = toFYStartYear(new Date())
-      return allYears.includes(todayFY) ? todayFY : allYears[allYears.length - 1]
-    }
-    return toFYStartYear(new Date())
-  })
-
-  const monthName = MONTHS[monthIndex]
-  const monthFull = MONTH_FULL[monthIndex]
-  const calYr = calYearForFYMonth(selectedYear, monthName)
-
-  const recurringRows = useMemo(() => {
-    return mergedRecurring
-      .map(emp => {
-        const key = `${emp._id}_${selectedYear}`
-        const yearData = monthData[key] || {}
-        const cell = yearData[monthName]
-        return { ...emp, cell }
-      })
-      .filter(emp => emp.cell && emp.cell.active)
-  }, [mergedRecurring, monthData, selectedYear, monthName])
-
-  const oneTimeRows = useMemo(() => {
-    return allExpenses
-      .filter(e => {
-        if (e.type !== 'one-time') return false
-        const d = parseUTCDate(e.date)
-        return d.getMonth() === monthIndex && d.getFullYear() === calYr
-      })
-      .map(e => ({ ...e, _sortDate: parseUTCDate(e.date) }))
-      .sort((a, b) => a._sortDate - b._sortDate)
-  }, [allExpenses, monthIndex, calYr])
-
-    
-
-  const combinedRows = useMemo(() => {
-    const recurring = recurringRows.map(emp => {
-      const amt  = emp.cell.amt  || 0
-      const paid = emp.cell.paid || 0
-      // Due includes any balance carried in from prior months. cell.carry is the
-      // month-end balance; when positive it's what's still owed this month.
-      const due = Math.max(0, amt - paid)
-      // Resolve the underlying record that owns this month (merged emps span
-      // several date-range records), so mark-as-paid writes to the right _id.
-      const ownerRec = emp._merged
-        ? resolveRecordForMonth(emp, monthIndex, calYr)
-        : emp
-      // Existing payment for this month (if any) — used to restore the pool
-      // source when unticking Paid.
-      const existingPay = (ownerRec?.payments || []).find(
-  p => p.year === calYr && p.month === monthName
-)
-const paySplits = readPaymentSplits(existingPay)
-const paidHome   = paySplits.filter(s => s.source === 'Home').reduce((a, s) => a + s.paid, 0)
-const paidOffice = paySplits.filter(s => s.source === 'Office').reduce((a, s) => a + s.paid, 0)
-return {
-  _id: emp._id,
-  name: emp.expenseName || emp.name,
-  expenseType: emp.expenseType,
-  category: emp.category || 'Office',
-  kind: 'recurring',
-  amt, paid, due,
-  overridden: !!(emp.cell._srcId) && emp.amountOverrides?.some(ov => ov.year === calYr && ov.month === monthName && ov._srcId === emp.cell._srcId),
-  sub: 'since ' + parseUTCDate(emp.startDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
-  _emp: emp,
-  _cell: emp.cell,
-  _realId: ownerRec?._id || null,
-  _calYr: calYr,
-  _monthName: monthName,
-  _isPaid: due <= 0,
-  _paidHome: paidHome,
-  _paidOffice: paidOffice,
-}
-    })
-const oneTime = oneTimeRows.map(exp => {
-      const isPaid = !!exp.otPaid
-      return {
-        _id: exp._id,
-        name: exp.expenseName,
-        expenseType: exp.expenseType,
-        category: exp.category || 'Office',
-        kind: 'one-time',
-        amt: exp.amount,
-        paid: isPaid ? exp.amount : 0,
-        due: isPaid ? 0 : exp.amount,
-        overridden: false,
-        sub: parseUTCDate(exp.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
-        _realId: exp._id,
-        _calYr: calYr,
-        _monthName: monthName,
-        _isPaid: isPaid,
-        _paidHome:   (isPaid && (exp.otSource || 'Office') === 'Home') ? exp.amount : 0,
-        _paidOffice: (isPaid && (exp.otSource || 'Office') !== 'Home') ? exp.amount : 0,
-        _paySource: exp.otSource || (exp.category === 'Home' ? 'Home' : 'Office'),
-      }
-    })
-    const all = [...recurring, ...oneTime]
-    // Two-level sort:
-    //   1) group by expense type, alphabetical (A before B)
-    //   2) within each type, unpaid first (due > 0), paid last
-    return all.sort((a, b) => {
-      const typeA = (a.expenseType || '').toLowerCase()
-      const typeB = (b.expenseType || '').toLowerCase()
-      if (typeA !== typeB) return typeA.localeCompare(typeB)
-      const aPaid = (a.due || 0) <= 0
-      const bPaid = (b.due || 0) <= 0
-      if (aPaid === bPaid) return 0
-      return aPaid ? 1 : -1
-    })
-  }, [recurringRows, oneTimeRows, calYr, monthName, monthIndex])
-
-    const visibleRows = useMemo(() => (
-    expenseFilter === 'all'
-      ? combinedRows
-      : combinedRows.filter(r => (r.category || 'Office') === expenseFilter)
-  ), [combinedRows, expenseFilter])
-
-    const filteredTotals = useMemo(() => {
-    const due  = visibleRows.reduce((s, r) => s + (r.due || 0), 0)
-    const paid = visibleRows.reduce((s, r) => s + (r.paid || 0), 0)
-    const bal  = visibleRows.reduce((s, r) => s + ((r.amt || 0) - (r.paid || 0)), 0)
-    return { due, paid, bal }
-  }, [visibleRows])
-
-   const getExportData = (what) => {
-    if (what === 'expenses') {
-      const headers = ['#', 'Expense Name', 'Type', 'Kind', 'Amount', 'Paid', 'Balance']
-      const rows = visibleRows.map((r, i) => [
-        i + 1, r.name, r.expenseType || '', r.kind,
-        r.amt || 0, r.paid || 0, (r.amt || 0) - (r.paid || 0),
-      ])
-      const title = `Expenses — ${monthFull} ${calYr}`
-      return { headers, rows, title, numericCols: [4, 5, 6] }
-    }
-    const bd = poolBreakdown[what]
-    const headers = ['Date', 'Description', 'Amount', 'Balance']
-    const rows = bd.rows.map(r => [
-      r.date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
-      r.label, r.amount, r.balance,
-    ])
-    const title = `${what} Pool Statement — ${monthFull} ${calYr}`
-    return { headers, rows, title, numericCols: [2, 3] }
-  }
-
-  const downloadCSV = (what) => {
-    const { headers, rows, title } = getExportData(what)
-    const esc = (v) => {
-      const s = String(v)
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-    }
-    const csv = [headers.map(esc).join(','), ...rows.map(r => r.map(esc).join(','))].join('\n')
-    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = title.replace(/[^a-z0-9]+/gi, '_') + '.csv'
-    a.click()
-    URL.revokeObjectURL(url)
-  }
-
-  const downloadPDF = (what) => {
-    const { headers, rows, title, numericCols } = getExportData(what)
-    const th = headers.map((h, i) => `<th style="text-align:${numericCols.includes(i) ? 'right' : 'left'};padding:8px;border-bottom:2px solid #333;font-size:11px;text-transform:uppercase">${h}</th>`).join('')
-    const trs = rows.map(r => '<tr>' + r.map((cell, i) => {
-      const isNum = numericCols.includes(i)
-      const val = isNum ? fmt(Number(cell)) : cell
-      return `<td style="padding:8px;border-bottom:1px solid #eee;text-align:${isNum ? 'right' : 'left'}">${val}</td>`
-    }).join('') + '</tr>').join('')
-    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
-      <style>body{font-family:Arial,sans-serif;padding:32px;color:#18181b}h1{font-size:18px}
-      table{width:100%;border-collapse:collapse;font-size:13px;margin-top:16px}</style></head><body>
-      <h1>${title}</h1>
-      <table><thead><tr>${th}</tr></thead><tbody>${trs || '<tr><td colspan="' + headers.length + '" style="padding:16px;text-align:center;color:#999">No records</td></tr>'}</tbody></table>
-      </body></html>`
-    const w = window.open('', '_blank')
-    if (!w) { alert('Please allow popups to download.'); return }
-    w.document.write(html); w.document.close(); w.focus()
-    setTimeout(() => w.print(), 300)
-  }
-
-  const recurringTotal = recurringRows.reduce((s, r) => s + (r.cell.amt  || 0), 0)
-  const recurringPaid  = recurringRows.reduce((s, r) => s + (r.cell.paid || 0), 0)
-  const oneTimeTotal   = oneTimeRows.reduce((s, r) => s + r.amount, 0)
-  const oneTimePaid    = oneTimeRows.reduce((s, r) => s + (r.otPaid ? r.amount : 0), 0)
-  const totalDue     = recurringTotal + oneTimeTotal
-  const totalPaid    = recurringPaid + oneTimePaid
-  const totalBalance = Math.max(0, totalDue - totalPaid)
-
-  // ─── Budget chain: Home & Office pools, chained across the FY ──────────────
-  const budgetChain = useMemo(() => {
-    const depFor = (mName, pool) => {
-      const b = budgets?.find(x => x.fyStartYear === selectedYear && x.month === mName)
-      if (!b) return 0
-      return pool === 'Home' ? (b.homeDeposit || 0) : (b.officeDeposit || 0)
-    }
-    const xferFor = (mName, pool) => {
-      return (transfers || [])
-        .filter(t => t.fyStartYear === selectedYear && t.month === mName)
-        .reduce((s, t) => s + (t.to === pool ? t.amount : 0) - (t.from === pool ? t.amount : 0), 0)
-    }
-    const spendFor = (mName, pool) => {
-      const cy = calYearForFYMonth(selectedYear, mName)
-      let spent = 0
-            allExpenses.forEach(e => {
-        ;(e.payments || []).forEach(p => {
-    if (p.year !== cy || p.month !== mName) return
-    readPaymentSplits(p).forEach(s => {
-      if ((s.source || 'Office') === pool) spent += (s.paid || 0)
-    })
-  })
-})
-      // One-time expenses paid from this pool in this month
-      allExpenses.forEach(e => {
-        if (e.type !== 'one-time' || !e.otPaid) return
-        const src = e.otSource || 'Office'
-        if (src !== pool) return
-        const d = parseUTCDate(e.date)
-        if (d.getMonth() === MONTHS.indexOf(mName) && d.getFullYear() === cy) {
-          spent += (e.amount || 0)
-        }
-      })
-      return spent
-    }
-
-      const build = (pool) => {
-      const deposit = depFor(monthName, pool)
-      const xfer    = xferFor(monthName, pool)
-      const spent   = spendFor(monthName, pool)
-      const available = deposit + xfer
-      const surplus   = available - spent
-      return { opening: 0, deposit, xfer, spent, loanFlow: 0, available, surplus }
-    }
-    return { Home: build('Home'), Office: build('Office') }
-  },  [budgets, transfers, selectedYear, monthName, allExpenses])
-
-    // For the per-pool analytics popup: every expense paid from a given pool
-  // in the viewed month, plus the transfers that touched that pool.
-  const poolBreakdown = useMemo(() => {
-    const build = (pool) => {
-      const events = []
-
-      // 1) Direct deposits / withdrawals from the ledger
-      ;(ledger || []).forEach(l => {
-        if (l.fyStartYear !== selectedYear || l.month !== monthName || l.pool !== pool) return
-        events.push({
-          date: l.date ? new Date(l.date) : new Date(),
-          label: (l.amount >= 0 ? 'Added to pool' : 'Withdrawn from pool'),
-          amount: l.amount,
-          type: 'deposit',
-        })
-      })
-
-      // 2) Expenses paid from this pool (split-aware)
-      allExpenses.forEach(e => {
-        ;(e.payments || []).forEach(p => {
-          if (p.year !== calYr || p.month !== monthName) return
-          const splits = (Array.isArray(p.splits) && p.splits.length > 0)
-            ? p.splits
-            : (p.paid > 0 ? [{ paid: p.paid, source: p.source || 'Office' }] : [])
-          splits.forEach(s => {
-            if ((s.source || 'Office') === pool && (s.paid || 0) > 0) {
-              events.push({
-                date: s.paidDate ? new Date(s.paidDate) : (p.updatedAt ? new Date(p.updatedAt) : new Date(calYr, monthIndex, 1)),
-                label: e.expenseName,
-                amount: -(s.paid || 0),
-                type: 'expense',
-              })
-            }
-          })
-        })
-        if (e.type === 'one-time' && e.otPaid) {
-          const src = e.otSource || 'Office'
-          const d = parseUTCDate(e.date)
-          if (src === pool && d.getMonth() === monthIndex && d.getFullYear() === calYr) {
-            events.push({ date: d, label: e.expenseName, amount: -(e.amount || 0), type: 'expense' })
-          }
-        }
-      })
-
-      // 3) Transfers touching this pool
-      ;(transfers || []).forEach(t => {
-        if (t.fyStartYear !== selectedYear || t.month !== monthName) return
-        if (t.to === pool)   events.push({ date: t.createdAt ? new Date(t.createdAt) : new Date(calYr, monthIndex, 1), label: `Transfer from ${t.from}`, amount: (t.amount || 0), type: 'transfer' })
-        if (t.from === pool) events.push({ date: t.createdAt ? new Date(t.createdAt) : new Date(calYr, monthIndex, 1), label: `Transfer to ${t.to}`, amount: -(t.amount || 0), type: 'transfer' })
-      })
-
-      events.sort((a, b) => a.date - b.date)
-      let running = 0
-      const rows = events.map(ev => {
-        running += ev.amount
-        return { ...ev, balance: running }
-      })
-      return { rows, finalBalance: running }
-    }
-    return { Home: build('Home'), Office: build('Office') }
-  }, [ledger, allExpenses, transfers, calYr, monthName, monthIndex, selectedYear])
-
-  useEffect(() => {
-    document.body.style.overflow = 'hidden'
-    const onKey = (e) => { if (e.key === 'Escape') onClose() }
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.body.style.overflow = ''
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [onClose])
-
-  const tdBase = { padding: '11px 14px', borderBottom: '1px solid #f4f4f5', fontSize: 13, fontFamily: "'Inter', sans-serif", verticalAlign: 'middle' }
-
-  return (
-    <div
-      style={{ position: 'fixed', inset: 0, zIndex: 500, background: '#f7f7f8', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
-    >
-     
-     {showAddAmount && (
-        <div
-          style={{ position: 'fixed', inset: 0, zIndex: 1350, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(17,24,39,0.45)', backdropFilter: 'blur(4px)' }}
-          onClick={() => !savingAdd && setShowAddAmount(false)}
-        >
-          <div onClick={e => e.stopPropagation()} style={{ background: '#fff', border: '1px solid #ececec', borderRadius: 22, boxShadow: '0 24px 60px rgba(16,24,40,0.25)', padding: '30px 30px 24px', maxWidth: 420, width: '92vw', fontFamily: "'Inter', sans-serif" }}>
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14, marginBottom: 20 }}>
-              <div style={{ width: 46, height: 46, borderRadius: 12, background: '#fffbeb', border: '1px solid #fde68a', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 20, flexShrink: 0 }}>⚡</div>
-              <div>
-                <div style={{ fontSize: 16, fontWeight: 600, color: '#18181b', letterSpacing: '-0.2px' }}>Add Amount</div>
-                <div style={{ fontSize: 12, color: '#6b7280', marginTop: 3 }}>One-time expense for {monthFull} {calYr}</div>
-              </div>
-            </div>
-
-            <div style={{ marginBottom: 14 }}>
-              <label style={{ fontSize: 11.5, fontWeight: 500, color: '#6b7280', letterSpacing: 0.2, display: 'block', marginBottom: 6 }}>Expense name</label>
-              <input
-                type="text"
-                autoFocus
-                value={addForm.name}
-                onChange={e => setAddForm(f => ({ ...f, name: e.target.value }))}
-                placeholder="e.g. Courier, Repair"
-                style={{ width: '100%', padding: '11px 12px', border: '1px solid #18181b', borderRadius: 10, background: '#fff', fontSize: 14, fontWeight: 500, color: '#18181b', outline: 'none', boxShadow: '0 0 0 3px rgba(24,24,27,0.06)', fontFamily: "'Inter', sans-serif" }}
-              />
-            </div>
-
-            <div style={{ marginBottom: 14 }}>
-              <label style={{ fontSize: 11.5, fontWeight: 500, color: '#6b7280', letterSpacing: 0.2, display: 'block', marginBottom: 6 }}>Expense type</label>
-              <input
-                type="text"
-                value={addForm.expenseType}
-                onChange={e => setAddForm(f => ({ ...f, expenseType: e.target.value }))}
-                placeholder="e.g. Travel, Office Supplies"
-                style={{ width: '100%', padding: '11px 12px', border: '1px solid #ececec', borderRadius: 10, background: '#fff', fontSize: 14, color: '#18181b', outline: 'none', fontFamily: "'Inter', sans-serif" }}
-              />
-            </div>
-
-            <div style={{ marginBottom: 14 }}>
-              <label style={{ fontSize: 11.5, fontWeight: 500, color: '#6b7280', letterSpacing: 0.2, display: 'block', marginBottom: 6 }}>Amount</label>
-              <div style={{ position: 'relative' }}>
-                <span style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: '#9ca3af', fontVariantNumeric: 'tabular-nums', fontSize: 15, fontWeight: 600 }}>₹</span>
-                <input
-                  type="number"
-                  value={addForm.amount}
-                  onChange={e => setAddForm(f => ({ ...f, amount: e.target.value }))}
-                  placeholder="0"
-                  style={{ width: '100%', padding: '11px 12px 11px 28px', border: '1px solid #18181b', borderRadius: 10, background: '#fff', fontVariantNumeric: 'tabular-nums', fontSize: 16, fontWeight: 600, color: '#18181b', outline: 'none', boxShadow: '0 0 0 3px rgba(24,24,27,0.06)' }}
-                />
-              </div>
-            </div>
-
-            <div style={{ marginBottom: 20 }}>
-              <label style={{ fontSize: 11.5, fontWeight: 500, color: '#6b7280', letterSpacing: 0.2, display: 'block', marginBottom: 6 }}>Pool</label>
-              <div style={{ display: 'flex', gap: 10 }}>
-                {['Home', 'Office'].map(pool => {
-                  const active = addForm.category === pool
-                  const accent = pool === 'Home' ? '#16a34a' : '#4f46e5'
-                  return (
-                    <button
-                      key={pool}
-                      onClick={() => setAddForm(f => ({ ...f, category: pool }))}
-                      style={{ flex: 1, padding: '10px 0', borderRadius: 10, cursor: 'pointer', fontSize: 12.5, fontWeight: 600, fontFamily: "'Inter', sans-serif", border: '1px solid', borderColor: active ? accent : '#ececec', background: active ? (pool === 'Home' ? '#f0fdf4' : '#eef2ff') : '#fff', color: active ? (pool === 'Home' ? '#16a34a' : '#4338ca') : '#6b7280' }}
-                    >
-                      {pool === 'Home' ? '🏠 Home' : '🏢 Office'}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button onClick={() => setShowAddAmount(false)} disabled={savingAdd} style={{ flex: 1, padding: '9px 0', borderRadius: 10, border: '1px solid #ececec', background: '#fff', color: '#4b5563', fontSize: 13, fontWeight: 500, cursor: 'pointer', fontFamily: "'Inter', sans-serif" }}>Cancel</button>
-              <button
-                onClick={async () => {
-                  const amt = parseInt(addForm.amount)
-                  if (!addForm.name.trim() || isNaN(amt) || amt <= 0) return
-                  setSavingAdd(true)
-                  try {
-                    await onAddAmount({
-                      expenseName: addForm.name.trim(),
-                      amount: amt,
-                      expenseType: addForm.expenseType.trim() || 'Uncategorised',
-                      category: addForm.category,
-                      monthName,
-                      calYr,
-                    })
-                    setShowAddAmount(false)
-                  } finally {
-                    setSavingAdd(false)
-                  }
-                }}
-                disabled={savingAdd || !addForm.name.trim() || !(parseInt(addForm.amount) > 0)}
-                style={{
-                  flex: 2, padding: '9px 0', borderRadius: 10, border: 'none',
-                  background: (savingAdd || !addForm.name.trim() || !(parseInt(addForm.amount) > 0)) ? '#e5e7eb' : '#18181b',
-                  color: (savingAdd || !addForm.name.trim() || !(parseInt(addForm.amount) > 0)) ? '#9ca3af' : '#fff',
-                  fontSize: 13, fontWeight: 600, cursor: (savingAdd || !addForm.name.trim() || !(parseInt(addForm.amount) > 0)) ? 'not-allowed' : 'pointer',
-                  fontFamily: "'Inter', sans-serif", display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
-                }}
-              >
-                {savingAdd
-                  ? <><div style={{ width: 13, height: 13, border: '2px solid rgba(255,255,255,0.4)', borderTopColor: '#fff', borderRadius: '50%', animation: 'spin 0.7s linear infinite' }} />Adding…</>
-                  : 'Add Expense'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-
-      {showTransfer && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 1300, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(17,24,39,0.45)', backdropFilter: 'blur(4px)' }} onClick={() => setShowTransfer(false)}>
-          <div onClick={e => e.stopPropagation()} style={{ background: '#fff', border: '1px solid #ececec', borderRadius: 20, boxShadow: '0 24px 60px rgba(16,24,40,0.25)', padding: '28px', maxWidth: 400, width: '92vw', fontFamily: "'Inter', sans-serif" }}>
-            <TransferForm
-              monthName={monthName}
-              onSubmit={(from, to, amount) => { onTransfer(selectedYear, monthName, calYr, from, to, amount); setShowTransfer(false) }}
-              onCancel={() => setShowTransfer(false)}
-            />
-          </div>
-        </div>
-      )}
-
-      {showHistory && (
-        <div
-          style={{ position: 'fixed', inset: 0, zIndex: 1400, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(17,24,39,0.45)', backdropFilter: 'blur(4px)' }}
-          onClick={() => setShowHistory(false)}
-        >
-          <div onClick={e => e.stopPropagation()} style={{ background: '#fff', border: '1px solid #ececec', borderRadius: 20, boxShadow: '0 24px 60px rgba(16,24,40,0.25)', maxWidth: 460, width: '92vw', maxHeight: '80vh', display: 'flex', flexDirection: 'column', fontFamily: "'Inter', sans-serif", overflow: 'hidden' }}>
-            <div style={{ padding: '20px 24px 16px', borderBottom: '1px solid #ececec', background: '#fafafa', flexShrink: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
-                <div>
-                  <div style={{ fontSize: 10.5, letterSpacing: 0.4, textTransform: 'uppercase', color: '#9ca3af', marginBottom: 4, fontWeight: 500 }}>Transfer History</div>
-                  <div style={{ fontSize: 18, fontWeight: 600, color: '#18181b', letterSpacing: '-0.3px' }}>{monthFull} {calYr}</div>
-                  {(() => {
-                    const n = (transfers || []).filter(t => t.fyStartYear === selectedYear && t.month === monthName).length
-                    return <div style={{ fontSize: 12, color: '#6b7280', marginTop: 3 }}>{n} transfer{n === 1 ? '' : 's'}</div>
-                  })()}
-                </div>
-                <button onClick={() => setShowHistory(false)} style={{ width: 32, height: 32, borderRadius: 10, border: '1px solid #ececec', background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', fontSize: 16, color: '#6b7280' }}>✕</button>
-              </div>
-            </div>
-
-            <div style={{ overflowY: 'auto', flex: 1, padding: '16px 20px 20px' }}>
-              {(() => {
-                const rows = (transfers || [])
-                  .filter(t => t.fyStartYear === selectedYear && t.month === monthName)
-                  .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-                if (rows.length === 0) {
-                  return (
-                    <div style={{ textAlign: 'center', padding: '36px 0', color: '#9ca3af' }}>
-                      <div style={{ fontSize: 30, marginBottom: 8 }}>⇄</div>
-                      <div style={{ fontSize: 13.5, fontWeight: 600, color: '#6b7280' }}>No transfers in {monthFull}</div>
-                      <div style={{ fontSize: 12, marginTop: 4 }}>Funds you move between pools will show up here.</div>
-                    </div>
-                  )
-                }
-                return (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    {rows.map(t => {
-                      const when = new Date(t.createdAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
-                      return (
-                        <div key={t._id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '12px 14px', border: '1px solid #ececec', borderRadius: 12, background: '#fafafa' }}>
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: '#18181b' }}>
-                              <span style={{ color: t.from === 'Home' ? '#16a34a' : '#4338ca' }}>{t.from === 'Home' ? '🏠' : '🏢'} {t.from}</span>
-                              <span style={{ color: '#9ca3af' }}>→</span>
-                              <span style={{ color: t.to === 'Home' ? '#16a34a' : '#4338ca' }}>{t.to === 'Home' ? '🏠' : '🏢'} {t.to}</span>
-                            </div>
-                            <div style={{ fontSize: 10.5, color: '#9ca3af', marginTop: 3 }}>{when}</div>
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
-                            <span style={{ fontSize: 15, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: '#18181b' }}>{fmt(t.amount)}</span>
-                            {deletingTransferId === t._id ? (
-                              <span style={{ display: 'inline-block', width: 15, height: 15, border: '2px solid #fecaca', borderTopColor: '#dc2626', borderRadius: '50%', animation: 'spin 0.7s linear infinite' }} />
-                            ) : (
-                              <button
-                                onClick={async () => {
-                                  setDeletingTransferId(t._id)
-                                  try {
-                                    await onDeleteTransfer(t)
-                                  } finally {
-                                    setDeletingTransferId(null)
-                                  }
-                                }}
-                                title="Undo this transfer"
-                                style={{ width: 28, height: 28, borderRadius: 8, border: '1px solid #fecaca', background: '#fff', color: '#dc2626', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13 }}
-                              >
-                                ↩
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )
-              })()}
-            </div>
-          </div>
-        </div>
-      )}
-
-      <div
-        style={{
-          background: '#ffffff',
-          width: '100%', height: '100%',
-          display: 'flex', flexDirection: 'column',
-          fontFamily: "'Inter', sans-serif", overflow: 'hidden',
-        }}
-      >
-        <div style={{ padding: '20px 24px 16px', borderBottom: '1px solid #ececec', background: '#fafafa', flexShrink: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, marginBottom: 14 }}>
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 10.5, letterSpacing: 0.4, textTransform: 'uppercase', color: '#9ca3af', marginBottom: 4, fontWeight: 500 }}>Monthly View</div>
-              <div style={{ fontSize: 22, fontWeight: 600, color: '#18181b', letterSpacing: '-0.4px' }}>{monthFull} {calYr}</div>
-              <div style={{ fontSize: 12, color: '#6b7280', marginTop: 3 }}>
-                {recurringRows.length} recurring &nbsp;·&nbsp; {oneTimeRows.length} one-time
-              </div>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-              <button
-                onClick={() => { setEditMode(p => !p); setEditCell(null) }}
-                title="Toggle inline editing of amount and paid"
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: 6,
-                  padding: '7px 14px', borderRadius: 10, cursor: 'pointer',
-                  border: '1px solid', borderColor: editMode ? '#4f46e5' : '#ececec',
-                  background: editMode ? '#eef2ff' : '#fff',
-                  color: editMode ? '#4338ca' : '#6b7280',
-                  fontSize: 12.5, fontWeight: editMode ? 600 : 500, fontFamily: "'Inter', sans-serif",
-                }}
-              >
-               <span style={{ fontSize: 13 }}>✏️</span>
-                {editMode ? 'Done editing' : 'Edit'}
-              </button>
-              <button
-                onClick={() => onAddExpense()}
-                title="Go to the Add Expense page"
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: 6,
-                  padding: '7px 14px', borderRadius: 10, cursor: 'pointer',
-                  border: 'none', background: '#18181b', color: '#fff',
-                  fontSize: 12.5, fontWeight: 600, fontFamily: "'Inter', sans-serif",
-                }}
-              >
-                <span style={{ fontSize: 15, lineHeight: 1 }}>+</span>
-                Add Expense
-              </button>
-              <button
-                onClick={() => onCategory()}
-                title="Go to the category view"
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: 6,
-                  padding: '7px 14px', borderRadius: 10, cursor: 'pointer',
-                  border: '1px solid #ececec', background: '#fff', color: '#4b5563',
-                  fontSize: 12.5, fontWeight: 500, fontFamily: "'Inter', sans-serif",
-                }}
-              >
-                <span style={{ fontSize: 13 }}>🗂️</span>
-                Category
-              </button>
-              <button
-                onClick={() => setDownloadFor('expenses')}
-                title="Download the expense table"
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: 6,
-                  padding: '7px 14px', borderRadius: 10, cursor: 'pointer',
-                  border: '1px solid #ececec', background: '#fff', color: '#4b5563',
-                  fontSize: 12.5, fontWeight: 500, fontFamily: "'Inter', sans-serif",
-                }}
-              >
-                <span style={{ fontSize: 13 }}>⬇</span>
-                Download
-              </button>
-              <button onClick={onClose} style={{ width: 32, height: 32, borderRadius: 10, border: '1px solid #ececec', background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', fontSize: 16, color: '#6b7280' }}>✕</button>
-            </div>
-          </div>
-
-          {allYears.length > 1 && (
-            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 12 }}>
-              {allYears.map(y => (
-                <button key={y} onClick={() => setSelectedYear(y)} style={{ padding: '4px 12px', borderRadius: 8, border: '1px solid', borderColor: selectedYear === y ? '#4f46e5' : '#ececec', background: selectedYear === y ? '#eef2ff' : '#fff', color: selectedYear === y ? '#4338ca' : '#6b7280', fontSize: 12, fontWeight: selectedYear === y ? 600 : 400, cursor: 'pointer', fontFamily: "'Inter', sans-serif", transition: 'all 0.15s', whiteSpace: 'nowrap' }}>{fyLabel(y)}</button>
-              ))}
-            </div>
-          )}
-
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {[
-              { label: 'Total Due',     value: fmt(totalDue),     color: '#d97706', bg: '#fffbeb', border: '#fde68a' },
-              { label: 'Total Paid',    value: fmt(totalPaid),    color: '#16a34a', bg: '#f0fdf4', border: '#bbf7d0' },
-              { label: 'Total Balance', value: fmt(totalBalance), color: totalBalance > 0 ? '#d97706' : '#16a34a', bg: totalBalance > 0 ? '#fffbeb' : '#f0fdf4', border: totalBalance > 0 ? '#fde68a' : '#bbf7d0' },
-            ].map(p => (
-              <div key={p.label} style={{ flex: '1 1 120px', minWidth: 110, background: p.bg, border: `1px solid ${p.border}`, borderRadius: 10, padding: '8px 14px', display: 'flex', flexDirection: 'column', gap: 2 }}>
-                <span style={{ fontSize: 9, letterSpacing: 0.3, textTransform: 'uppercase', color: '#9ca3af', fontWeight: 500 }}>{p.label}</span>
-                <span style={{ fontSize: 16, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: p.color }}>{p.value}</span>
-              </div>
-            ))}
-          </div>
-
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, alignItems: 'stretch' }}>
-                        {['Home', 'Office'].map(pool => {
-              const c = budgetChain[pool]
-              const accent = pool === 'Home' ? '#16a34a' : '#4338ca'
-              const bg     = pool === 'Home' ? '#f0fdf4' : '#eef2ff'
-              const border = pool === 'Home' ? '#bbf7d0' : '#e0e7ff'
-              const isDeficit = c.surplus < 0
-              return (
-                <div key={pool} style={{ flex: '1 1 320px', minWidth: 300, background: bg, border: `1px solid ${border}`, borderRadius: 12, padding: '12px 14px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-                    <span style={{ fontSize: 12, fontWeight: 700, color: accent }}>{pool === 'Home' ? '🏠 Home Pool' : '🏢 Office Pool'}</span>
-                    <button
-                      onClick={() => setAnalyticsPool(pool)}
-                      title="View detailed analytics"
-                      style={{ width: 26, height: 26, borderRadius: 8, border: '1px solid ' + border, background: '#fff', color: accent, cursor: 'pointer', fontSize: 15, lineHeight: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                    >
-                      ⋯
-                    </button>
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6, marginBottom: 10 }}>
-                    <div>
-                      <div style={{ fontSize: 9, textTransform: 'uppercase', letterSpacing: 0.3, color: '#9ca3af', fontWeight: 600, marginBottom: 2 }}>Available</div>
-                      <div style={{ fontSize: 14, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: '#374151' }}>{fmt(c.available)}</div>
-                    </div>
-                    <div>
-                      <div style={{ fontSize: 9, textTransform: 'uppercase', letterSpacing: 0.3, color: '#9ca3af', fontWeight: 600, marginBottom: 2 }}>Spent</div>
-                      <div style={{ fontSize: 14, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: '#d97706' }}>{fmt(c.spent)}</div>
-                    </div>
-                    <div>
-                      <div style={{ fontSize: 9, textTransform: 'uppercase', letterSpacing: 0.3, color: '#9ca3af', fontWeight: 600, marginBottom: 2 }}>{isDeficit ? 'Deficit' : 'Surplus'}</div>
-                      <div style={{ fontSize: 14, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: isDeficit ? '#dc2626' : '#16a34a' }}>{fmt(Math.abs(c.surplus))}</div>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                    <div style={{ position: 'relative', width: 90, flexShrink: 0 }}>
-                      <span style={{ position: 'absolute', left: 7, top: '50%', transform: 'translateY(-50%)', color: '#9ca3af', fontSize: 12, fontWeight: 600 }}>₹</span>
-                      <input
-                        type="number"
-                        id={`pool-input-${pool}`}
-                        placeholder="0"
-                        style={{ width: '100%', padding: '6px 6px 6px 18px', border: '1px solid ' + border, borderRadius: 8, fontVariantNumeric: 'tabular-nums', fontSize: 13, fontWeight: 700, color: '#18181b', outline: 'none', background: '#fff' }}
-                      />
-                    </div>
-                    <button
-                      onClick={() => {
-                        const el = document.getElementById(`pool-input-${pool}`)
-                        const v = Math.abs(parseInt(el?.value) || 0)
-                        if (v <= 0) return
-                        onAdjustBudget(selectedYear, monthName, calYr, pool, v)
-                        if (el) el.value = ''
-                      }}
-                      style={{ flex: 1, padding: '6px 0', borderRadius: 8, border: 'none', background: accent, color: '#fff', fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: "'Inter', sans-serif" }}
-                    >
-                      + Add
-                    </button>
-                    <button
-                      onClick={() => {
-                        const el = document.getElementById(`pool-input-${pool}`)
-                        const v = Math.abs(parseInt(el?.value) || 0)
-                        if (v <= 0) return
-                        onAdjustBudget(selectedYear, monthName, calYr, pool, -v)
-                        if (el) el.value = ''
-                      }}
-                      style={{ flex: 1, padding: '6px 0', borderRadius: 8, border: '1px solid ' + border, background: '#fff', color: accent, fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: "'Inter', sans-serif" }}
-                    >
-                      − Withdraw
-                    </button>
-                  </div>
-                </div>
-              )
-            })}
-               <select
-                value={expenseFilter}
-                onChange={(e) => setExpenseFilter(e.target.value)}
-                style={{ height: 38, boxSizing: 'border-box', padding: '0 14px', borderRadius: 10, border: '1px solid #ececec', background: '#fff', color: '#4b5563', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: "'Inter', sans-serif", outline: 'none' }}
-              >
-                <option value="all">All Expenses</option>
-                <option value="Home">🏠 Home</option>
-                <option value="Office">🏢 Office</option>
-              </select>
-
-            <div style={{ flex: '0 0 auto', display: 'flex', alignItems: 'center', gap: 8 }}>
-                
-                <button
-                  onClick={() => setShowTransfer(true)}
-                  style={{ padding: '8px 14px', borderRadius: 10, border: '1px solid #ececec', background: '#fff', color: '#4b5563', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: "'Inter', sans-serif", whiteSpace: 'nowrap' }}
-                >
-                  ⇄ Transfer funds
-                </button>
-                <button
-                  onClick={() => setShowHistory(true)}
-                  style={{ padding: '8px 14px', borderRadius: 10, border: '1px solid #ececec', background: '#fff', color: '#4b5563', fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: "'Inter', sans-serif", whiteSpace: 'nowrap' }}
-                >
-                  🕑 History
-                </button>
-            </div>
-          </div>
-        </div>
-      
-            {analyticsPool && (() => {
-        const c = budgetChain[analyticsPool]
-        const bd = poolBreakdown[analyticsPool]
-        return (
-          <div
-            style={{ position: 'fixed', inset: 0, zIndex: 1450, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(17,24,39,0.45)', backdropFilter: 'blur(4px)' }}
-            onClick={() => setAnalyticsPool(null)}
-          >
-            <div onClick={e => e.stopPropagation()} style={{ background: '#fff', border: '1px solid #ececec', borderRadius: 20, boxShadow: '0 24px 60px rgba(16,24,40,0.25)', maxWidth: 640, width: '94vw', maxHeight: '85vh', display: 'flex', flexDirection: 'column', fontFamily: "'Inter', sans-serif", overflow: 'hidden' }}>
-              <div style={{ padding: '18px 24px 14px', borderBottom: '1px solid #ececec', background: '#fafafa', flexShrink: 0, display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
-                <div>
-                  <div style={{ fontSize: 10.5, letterSpacing: 0.4, textTransform: 'uppercase', color: '#9ca3af', marginBottom: 4, fontWeight: 500 }}>{analyticsPool === 'Home' ? '🏠 Home Pool' : '🏢 Office Pool'} · Transactions</div>
-                  <div style={{ fontSize: 18, fontWeight: 600, color: '#18181b' }}>{monthFull} {calYr}</div>
-                </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                  <button onClick={() => setDownloadFor(analyticsPool)} title="Download statement" style={{ height: 30, padding: '0 12px', borderRadius: 8, border: '1px solid #ececec', background: '#fff', cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#4b5563' }}>⬇</button>
-                  <button onClick={() => setAnalyticsPool(null)} style={{ width: 30, height: 30, borderRadius: 8, border: '1px solid #ececec', background: '#fff', cursor: 'pointer', fontSize: 15, color: '#6b7280' }}>✕</button>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: 8, padding: '14px 24px', flexShrink: 0, borderBottom: '1px solid #f4f4f5' }}>
-                <div style={{ flex: 1, background: '#fafafa', border: '1px solid #ececec', borderRadius: 10, padding: '8px 12px' }}>
-                  <div style={{ fontSize: 9, textTransform: 'uppercase', color: '#9ca3af', fontWeight: 600 }}>Available</div>
-                  <div style={{ fontSize: 15, fontWeight: 700, color: '#374151', fontVariantNumeric: 'tabular-nums' }}>{fmt(c.available)}</div>
-                </div>
-                <div style={{ flex: 1, background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 10, padding: '8px 12px' }}>
-                  <div style={{ fontSize: 9, textTransform: 'uppercase', color: '#9ca3af', fontWeight: 600 }}>Spent</div>
-                  <div style={{ fontSize: 15, fontWeight: 700, color: '#d97706', fontVariantNumeric: 'tabular-nums' }}>{fmt(c.spent)}</div>
-                </div>
-                <div style={{ flex: 1, background: c.surplus < 0 ? '#fef2f2' : '#f0fdf4', border: '1px solid ' + (c.surplus < 0 ? '#fecaca' : '#bbf7d0'), borderRadius: 10, padding: '8px 12px' }}>
-                  <div style={{ fontSize: 9, textTransform: 'uppercase', color: '#9ca3af', fontWeight: 600 }}>{c.surplus < 0 ? 'Deficit' : 'Balance'}</div>
-                  <div style={{ fontSize: 15, fontWeight: 700, color: c.surplus < 0 ? '#dc2626' : '#16a34a', fontVariantNumeric: 'tabular-nums' }}>{fmt(Math.abs(c.surplus))}</div>
-                </div>
-              </div>
-
-              <div style={{ overflowY: 'auto', flex: 1, padding: '8px 24px 20px' }}>
-                {bd.rows.length === 0 ? (
-                  <div style={{ fontSize: 12.5, color: '#9ca3af', padding: '24px 0', textAlign: 'center' }}>No transactions for this pool this month.</div>
-                ) : (
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
-                    <thead>
-                      <tr style={{ textAlign: 'left', color: '#9ca3af', fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.3 }}>
-                        <th style={{ padding: '8px 6px', fontWeight: 600 }}>Date</th>
-                        <th style={{ padding: '8px 6px', fontWeight: 600 }}>Description</th>
-                        <th style={{ padding: '8px 6px', fontWeight: 600, textAlign: 'right' }}>Amount</th>
-                        <th style={{ padding: '8px 6px', fontWeight: 600, textAlign: 'right' }}>Balance</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {bd.rows.map((r, i) => {
-                        const isCredit = r.amount >= 0
-                        const icon = r.type === 'deposit' ? '💰' : r.type === 'transfer' ? '⇄' : '🧾'
-                        return (
-                          <tr key={i} style={{ borderTop: '1px solid #f4f4f5' }}>
-                            <td style={{ padding: '9px 6px', color: '#6b7280', whiteSpace: 'nowrap' }}>{r.date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}</td>
-                            <td style={{ padding: '9px 6px', color: '#18181b' }}><span style={{ marginRight: 6 }}>{icon}</span>{r.label}</td>
-                            <td style={{ padding: '9px 6px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 600, color: isCredit ? '#16a34a' : '#dc2626' }}>{isCredit ? '+' : '−'}{fmt(Math.abs(r.amount))}</td>
-                            <td style={{ padding: '9px 6px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: '#374151' }}>{fmt(r.balance)}</td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            </div>
-          </div>
-        )
-      })()}
-
-         {downloadFor && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 1500, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(17,24,39,0.45)', backdropFilter: 'blur(4px)' }} onClick={() => setDownloadFor(null)}>
-          <div onClick={e => e.stopPropagation()} style={{ background: '#fff', borderRadius: 16, padding: 24, width: 340, fontFamily: "'Inter', sans-serif", boxShadow: '0 20px 50px rgba(0,0,0,0.25)' }}>
-            <div style={{ fontSize: 15, fontWeight: 700, color: '#18181b', marginBottom: 4 }}>Download {downloadFor === 'expenses' ? 'Expense Table' : `${downloadFor} Pool Statement`}</div>
-            <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 18 }}>{monthFull} {calYr} — choose a format</div>
-            <div style={{ display: 'flex', gap: 10 }}>
-              <button onClick={() => { downloadPDF(downloadFor); setDownloadFor(null) }} style={{ flex: 1, padding: '12px 0', borderRadius: 10, border: '1px solid #ececec', background: '#fff', cursor: 'pointer', fontSize: 13, fontWeight: 600, color: '#dc2626' }}>📄 PDF</button>
-              <button onClick={() => { downloadCSV(downloadFor); setDownloadFor(null) }} style={{ flex: 1, padding: '12px 0', borderRadius: 10, border: '1px solid #ececec', background: '#fff', cursor: 'pointer', fontSize: 13, fontWeight: 600, color: '#16a34a' }}>📊 Excel (CSV)</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-
-        <div style={{ overflowY: 'auto', flex: 1, padding: '24px 32px 32px', maxWidth: 1400, width: '100%', margin: '0 auto' }}>
-          {combinedRows.length > 0 ? (
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                <div style={{ fontSize: 10.5, fontWeight: 600, letterSpacing: 0.3, color: '#6b7280', background: '#f3f4f6', border: '1px solid #ececec', padding: '3px 12px', borderRadius: 20 }}>
-                  🧾 {monthFull} {calYr} · {fyLabel(selectedYear)} · All Expenses
-                </div>
-              </div>
-              <div style={{ borderRadius: 14, border: '1px solid #ececec', overflowX: 'auto', boxShadow: '0 1px 3px rgba(16,24,40,0.04)' }}>
-                <table style={{ borderCollapse: 'collapse', width: '100%', minWidth: 680, tableLayout: 'auto', whiteSpace: 'nowrap' }}>
-                  <thead>
-                    <tr style={{ background: '#fafafa' }}>
-                      {['#', 'Expense Name', 'Type', 'Kind', 'Amount', 'Paid', 'Balance', 'Pay'].map((h, i) => (
-                        <th key={h} style={{ padding: '10px 14px', fontSize: 10.5, fontWeight: 500, letterSpacing: 0.3, color: '#9ca3af', textAlign: (i >= 4 && i <= 6) ? 'right' : (i === 7 ? 'center' : 'left'), borderBottom: '1px solid #ececec', borderRight: i < 7 ? '1px solid #f4f4f5' : 'none', fontFamily: "'Inter', sans-serif", width: i === 7 ? 60 : undefined }}>{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleRows.map((row, idx) => (
-                      <tr key={row._id} onMouseEnter={e => e.currentTarget.style.background = '#fafafa'} onMouseLeave={e => e.currentTarget.style.background = ''}>
-                        <td style={{ ...tdBase, width: 36, color: '#c5c5c9', fontVariantNumeric: 'tabular-nums', fontSize: 11, borderRight: '1px solid #f4f4f5' }}>{idx + 1}</td>
-                        <td style={{ ...tdBase, borderRight: '1px solid #f4f4f5' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            {row.kind === 'recurring'
-                              ? <Avatar name={row.name || '?'} />
-                              : <span style={{ width: 28, height: 28, borderRadius: 8, background: '#fffbeb', border: '1px solid #fde68a', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, flexShrink: 0 }}>⚡</span>
-                            }
-                            <div>
-                              <div style={{ fontWeight: 500, color: '#18181b', fontSize: 13 }}>{row.name}</div>
-                              <div style={{ fontSize: 10.5, color: '#9ca3af', marginTop: 1 }}>{row.sub}</div>
-                            </div>
-                          </div>
-                        </td>
-                        <td style={{ ...tdBase, fontSize: 11.5, color: '#6b7280', borderRight: '1px solid #f4f4f5' }}>{row.expenseType || '—'}</td>
-                        <td style={{ ...tdBase, fontSize: 11.5, borderRight: '1px solid #f4f4f5' }}>
-                          {row.kind === 'recurring'
-                            ? <span style={{ color: '#4338ca' }}>🔁 Recurring</span>
-                            : <span style={{ color: '#b45309' }}>⚡ One-Time</span>
-                          }
-                        </td>
-                        <td
-                          style={{ ...tdBase, textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 600, color: '#d97706', borderRight: '1px solid #f4f4f5', cursor: (editMode && row.kind === 'recurring') ? 'pointer' : 'default', background: (editMode && row.kind === 'recurring') ? '#fffdf7' : undefined }}
-                          onClick={() => {
-                            if (!editMode || row.kind !== 'recurring') return
-                            setEditCell({ rowId: row._id, field: 'amt' })
-                            setEditVal(String(row.amt))
-                            setTimeout(() => { editInputRef.current?.focus(); editInputRef.current?.select() }, 20)
-                          }}
-                          title={editMode && row.kind === 'recurring' ? 'Click to change amount from this month onwards' : undefined}
-                        >
-                          {editCell?.rowId === row._id && editCell?.field === 'amt' ? (
-                            <input
-                              ref={editInputRef}
-                              value={editVal}
-                              onChange={e => setEditVal(e.target.value)}
-                              onBlur={() => { onAmountEdit(row, editVal); setEditCell(null) }}
-                              onKeyDown={e => {
-                                if (e.key === 'Enter') { onAmountEdit(row, editVal); setEditCell(null) }
-                                if (e.key === 'Escape') setEditCell(null)
-                              }}
-                              style={{ width: 90, textAlign: 'right', border: '1px solid #18181b', borderRadius: 8, padding: '3px 7px', fontVariantNumeric: 'tabular-nums', fontSize: 13, fontWeight: 600, color: '#18181b', outline: 'none', boxShadow: '0 0 0 3px rgba(24,24,27,0.06)' }}
-                            />
-                          ) : (
-                            <>
-                              {editMode && row.kind === 'recurring' && <span style={{ fontSize: 10, color: '#c5c5c9', marginRight: 3 }}>✏️</span>}
-                              {fmt(row.amt)}
-                              {row.overridden && <span title="Amount overridden" style={{ marginLeft: 4, fontSize: 9, color: '#4f46e5' }}>●</span>}
-                            </>
-                          )}
-                        </td>
-                        <td
-                          style={{ ...tdBase, textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: '#16a34a', borderRight: '1px solid #f4f4f5', cursor: (editMode && row.kind === 'recurring') ? 'pointer' : 'default', background: (editMode && row.kind === 'recurring') ? '#f0fdf4' : undefined }}
-                          onClick={() => {
-                            if (!editMode || row.kind !== 'recurring') return
-                            setEditCell({ rowId: row._id, field: 'paid' })
-                            setEditVal(String(row.paid))
-                            setTimeout(() => { editInputRef.current?.focus(); editInputRef.current?.select() }, 20)
-                          }}
-                          title={editMode && row.kind === 'recurring' ? 'Click to edit paid amount' : undefined}
-                        >
-                          {editCell?.rowId === row._id && editCell?.field === 'paid' ? (
-                            <input
-                              ref={editInputRef}
-                              value={editVal}
-                              onChange={e => setEditVal(e.target.value)}
-                              onBlur={() => { onPaidEdit(row, editVal); setEditCell(null) }}
-                              onKeyDown={e => {
-                                if (e.key === 'Enter') { onPaidEdit(row, editVal); setEditCell(null) }
-                                if (e.key === 'Escape') setEditCell(null)
-                              }}
-                              style={{ width: 90, textAlign: 'right', border: '1px solid #18181b', borderRadius: 8, padding: '3px 7px', fontVariantNumeric: 'tabular-nums', fontSize: 13, fontWeight: 600, color: '#16a34a', outline: 'none', boxShadow: '0 0 0 3px rgba(24,24,27,0.06)' }}
-                            />
-                          ) : (
-                            <>
-                              {editMode && row.kind === 'recurring' && <span style={{ fontSize: 10, color: '#c5c5c9', marginRight: 3 }}>✏️</span>}
-                              {fmt(row.paid)}
-                            </>
-                          )}
-                        </td>
-                        <td style={{ ...tdBase, textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 600, color: row.due > 0 ? '#d97706' : '#16a34a', borderRight: '1px solid #f4f4f5' }}>
-                          {row.due > 0 ? fmt(row.due) : <span style={{ color: '#16a34a', fontSize: 11 }}>✓ Paid</span>}
-                        </td>
-                        <td style={{ ...tdBase, textAlign: 'center', width: 110 }}>
-                          {onMarkPaid ? (
-                            savingPaidId === row._id ? (
-                              <span style={{ display: 'inline-block', width: 15, height: 15, border: '2px solid #e0e7ff', borderTopColor: '#4f46e5', borderRadius: '50%', animation: 'spin 0.7s linear infinite' }} />
-                            ) : (
-                                                            <div style={{ display: 'flex', gap: 10, justifyContent: 'center', alignItems: 'center' }}>
-                                {['Home', 'Office'].map(pool => {
-                                  const poolPaid = pool === 'Home' ? (row._paidHome || 0) : (row._paidOffice || 0)
-                                  const checked  = poolPaid > 0
-                                  const accent   = pool === 'Home' ? '#16a34a' : '#4f46e5'
-                                  return (
-                                    <label
-                                      key={pool}
-                                      title={checked ? `${fmt(poolPaid)} paid from ${pool} — untick to remove` : `Pay remaining ${fmt(row.due)} from ${pool}`}
-                                      style={{ display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer', fontSize: 10, fontWeight: 600, color: checked ? accent : '#9ca3af' }}
-                                    >
-                                      <input
-                                        type="checkbox"
-                                        checked={checked}
-                                        onChange={() => onMarkPaid(row, pool)}
-                                        style={{ width: 15, height: 15, cursor: 'pointer', accentColor: accent }}
-                                      />
-                                      {pool === 'Home' ? '🏠' : '🏢'}
-                                    </label>
-                                  )
-                                })}
-                              </div>
-                            )
-                          ) : (
-                            <span style={{ color: '#d1d5db', fontSize: 11 }}>—</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  <tfoot>
-                      <tr style={{ background: '#fafafa' }}>
-                        <td colSpan={4} style={{ background: '#fafafa', padding: '10px 14px', fontSize: 10.5, fontWeight: 600, color: '#6b7280', letterSpacing: 0.3, borderTop: '2px solid #ececec', fontFamily: "'Inter', sans-serif" }}>
-                          Total ({visibleRows.length})
-                        </td>
-                        <td style={{ background: '#fafafa', padding: '10px 14px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: '#d97706', borderTop: '2px solid #ececec', borderRight: '1px solid #f4f4f5' }}>{fmt(filteredTotals.due)}</td>
-                        <td style={{ background: '#fafafa', padding: '10px 14px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: '#16a34a', borderTop: '2px solid #ececec', borderRight: '1px solid #f4f4f5' }}>{fmt(filteredTotals.paid)}</td>
-                        <td style={{ background: '#fafafa', padding: '10px 14px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: filteredTotals.bal > 0 ? '#d97706' : '#16a34a', borderTop: '2px solid #ececec', borderRight: '1px solid #f4f4f5' }}>{fmt(filteredTotals.bal)}</td>
-                        <td style={{ background: '#fafafa', borderTop: '2px solid #ececec' }} />
-                      </tr>
-                    </tfoot>
-                   </table>
-              </div>
-            </div>
-          ) : (
-            <div style={{ textAlign: 'center', padding: '40px 0', color: '#9ca3af' }}>
-              <div style={{ fontSize: 32, marginBottom: 10 }}>📭</div>
-              <div style={{ fontSize: 14, fontWeight: 600, color: '#6b7280' }}>No expenses in {monthFull} {calYr}</div>
-              <div style={{ fontSize: 12, marginTop: 4 }}>Try selecting a different year above.</div>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-})
 
 
 // ─── Global CSS ───────────────────────────────────────────────────────────────
 const GLOBAL_STYLES = `
-  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
   * { box-sizing: border-box; }
-  .emp-table-scroll { overflow-x: auto; border-radius: 14px; border: 1px solid #ececec; background: #ffffff; box-shadow: 0 1px 3px rgba(16,24,40,0.04); }
-  .emp-table { border-collapse: collapse; white-space: nowrap; width: 100%; }
-  .col-name { position: sticky; left: 0; z-index: 3; background: #ffffff; min-width: 220px; max-width: 220px; border-right: 1px solid #ececec; }
-  .col-name.head { background: #fafafa; z-index: 4; }
-  .th-month { background: #fafafa; color: #9ca3af; text-align: center; font-size: 10.5px; font-weight: 500; letter-spacing: 0.3px; padding: 11px 4px; border-right: 1px solid #ececec; border-bottom: 1px solid #ececec; font-family: 'Inter', sans-serif; }
-  .th-month.inactive-head { color: #d1d5db; }
-  .th-sub { text-align: center; font-size: 10px; font-weight: 500; letter-spacing: 0.3px; padding: 6px 6px; border-bottom: 1px solid #ececec; border-right: 1px solid #f4f4f5; min-width: 88px; background: #fafafa; color: #9ca3af; font-family: 'Inter', sans-serif; }
-  .th-sub.amt  { color: #d97706; }
-  .th-sub.paid { color: #16a34a; border-right: 1px solid #ececec; }
-  .th-sub.amt.amt-edit-mode { color: #4f46e5; background: #eef2ff; cursor: pointer; }
-  .th-total { background: #eef2ff; text-align: center; font-size: 10px; font-weight: 500; letter-spacing: 0.3px; padding: 6px 8px; border-bottom: 1px solid #ececec; border-right: 1px solid #f4f4f5; min-width: 100px; font-family: 'Inter', sans-serif; color: #4338ca; }
-  tr.data-row:hover td        { background: #fafafa !important; }
-  tr.data-row:hover .col-name { background: #fafafa !important; }
-  .td-emp { padding: 11px 14px; border-bottom: 1px solid #f4f4f5; vertical-align: middle; }
-  .td-amt { text-align: right; padding: 10px 10px; font-variant-numeric: tabular-nums; font-size: 12px; border-bottom: 1px solid #f4f4f5; border-right: 1px solid #f4f4f5; background: #fafafa; color: #6b7280; }
+
+  /* ── FY ledger matrix ── */
+  .emp-table-scroll { overflow-x: auto; background: #ffffff; }
+  .emp-table-scroll::-webkit-scrollbar { height: 6px; }
+  .emp-table-scroll::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 4px; }
+  .emp-table-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+  .emp-table-scroll::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+  .emp-table { border-collapse: separate; border-spacing: 0; white-space: nowrap; width: 100%; font-family: 'Inter', sans-serif; font-size: 13px; }
+  .emp-table td, .emp-table th { font-variant-numeric: tabular-nums; }
+
+  .col-name { position: sticky; left: 0; z-index: 3; background: #ffffff; min-width: 240px; max-width: 280px; border-right: 1px solid #e2e8f0; }
+  .col-name.head { background: #f8fafc; z-index: 4; padding: 12px 18px; text-align: left; font-size: 13px; font-weight: 600; color: #334155; border-bottom: 1px solid #e2e8f0; }
+
+  .th-month { background: rgba(248,250,252,0.6); color: #334155; text-align: center; font-size: 13px; font-weight: 600; padding: 12px 8px; border-right: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; min-width: 150px; }
+  .th-month.inactive-head { color: #cbd5e1; }
+  .th-month.is-current { background: #eef2ff; color: #3730a3; }
+  .th-month.th-total-head { background: #eef2ff; color: #4338ca; min-width: 200px; border-right: none; }
+
+  .th-sub { text-align: center; font-size: 12px; font-weight: 500; padding: 7px 8px; border-bottom: 1px solid #e2e8f0; background: #ffffff; min-width: 75px; }
+  .th-sub.amt  { color: rgba(180,83,9,0.85); }
+  .th-sub.paid { color: rgba(4,120,87,0.85); border-right: 1px solid #e2e8f0; }
+  .th-sub.is-current { background: rgba(238,242,255,0.55); }
+  .th-sub.amt.amt-edit-mode { color: #4f46e5; background: #eef2ff; }
+  .th-sub.th-total-sub { background: #f8fafc; min-width: 100px; }
+
+  tr.data-row td { transition: background 0.12s; }
+  tr.data-row:hover td        { background: rgba(248,250,252,0.9) !important; }
+  tr.data-row:hover .col-name { background: #f8fafc !important; }
+  .td-emp { padding: 12px 16px 12px 18px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+
+  .td-amt { text-align: center; padding: 11px 8px; font-size: 13px; font-weight: 600; color: #1e293b; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
   .td-amt.td-amt-editable { cursor: pointer; }
   .td-amt.td-amt-editable:hover { background: #eef2ff !important; color: #4338ca !important; outline: 1.5px solid #c7d2fe; outline-offset: -1.5px; }
-  .td-amt.td-amt-overridden { color: #4f46e5 !important; font-weight: 600; }
-  .td-paid { text-align: right; padding: 10px 10px; font-variant-numeric: tabular-nums; font-size: 12px; color: #16a34a; border-bottom: 1px solid #f4f4f5; border-right: 1px solid #ececec; cursor: pointer; position: relative; }
-  .td-paid:hover { background: #f0fdf4 !important; }
+  .td-amt.td-amt-overridden { color: #4338ca; font-weight: 700; }
+  .td-amt.is-current, .td-paid.is-current, .td-inactive.is-current { background: rgba(238,242,255,0.55); }
+
+  .td-paid { text-align: center; padding: 11px 8px; font-size: 13px; font-weight: 500; color: #059669; border-bottom: 1px solid #f1f5f9; border-right: 1px solid #e2e8f0; cursor: pointer; vertical-align: middle; }
+  .td-paid:hover { background: #ecfdf5 !important; }
   .td-paid.has-carry { color: #d97706; }
   .td-paid.saving { opacity: 0.5; cursor: wait; }
-  .td-inactive { background: #fafafa; color: #d1d5db; text-align: center; font-size: 11px; border-bottom: 1px solid #f4f4f5; border-right: 1px solid #ececec; padding: 10px 6px; }
-  .carry-badge  { display: inline-block; background: #fffbeb; border: 1px solid #fde68a; border-radius: 4px; padding: 1px 5px; font-size: 10px; color: #d97706; font-variant-numeric: tabular-nums; }
-  .credit-badge { display: inline-block; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 4px; padding: 1px 5px; font-size: 10px; color: #16a34a; font-variant-numeric: tabular-nums; }
-  .saving-badge { display: inline-block; background: #eef2ff; border: 1px solid #e0e7ff; border-radius: 4px; padding: 1px 5px; font-size: 10px; color: #4338ca; font-variant-numeric: tabular-nums; }
-  .edit-inp { width: 82px; background: #ffffff; border: 1px solid #18181b; border-radius: 8px; padding: 3px 7px; font-variant-numeric: tabular-nums; font-size: 12px; color: #18181b; outline: none; text-align: right; box-shadow: 0 0 0 3px rgba(24,24,27,0.06); }
-  .td-total-paid { text-align: right; padding: 10px 12px; font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 600; color: #16a34a; border-bottom: 1px solid #f4f4f5; border-right: 1px solid #f4f4f5; background: #f0fdf4; }
-  .td-total-amt  { text-align: right; padding: 10px 12px; font-variant-numeric: tabular-nums; font-size: 12px; color: #9ca3af; border-bottom: 1px solid #f4f4f5; background: #fafafa; }
-  tr.footer-row td { background: #fafafa; border-top: 1px solid #ececec; font-variant-numeric: tabular-nums; font-size: 11px; text-align: right; padding: 9px 10px; border-right: 1px solid #f4f4f5; }
-  .add-expense-btn { display: inline-flex; align-items: center; gap: 7px; padding: 9px 20px; border-radius: 10px; border: none; background: #18181b; color: #fff; font-family: 'Inter', sans-serif; font-size: 13px; font-weight: 500; cursor: pointer; transition: background 0.15s, transform 0.12s; white-space: nowrap; flex-shrink: 0; }
+  .td-inactive { background: #ffffff; color: #cbd5e1; text-align: center; font-size: 13px; font-weight: 500; border-bottom: 1px solid #f1f5f9; padding: 12px 8px; }
+  .td-inactive.td-inactive-end { border-right: 1px solid #e2e8f0; }
+
+  .carry-note { font-size: 10.5px; font-weight: 500; color: #d97706; margin-top: 3px; }
+  .carry-note.credit { color: #059669; }
+  .carry-badge  { display: inline-block; margin-top: 3px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 5px; padding: 1px 6px; font-size: 10.5px; font-weight: 600; color: #b45309; }
+  .credit-badge { display: inline-block; margin-top: 3px; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 5px; padding: 1px 6px; font-size: 10.5px; font-weight: 600; color: #047857; }
+  .saving-badge { display: inline-block; margin-top: 3px; background: #eef2ff; border: 1px solid #e0e7ff; border-radius: 5px; padding: 1px 6px; font-size: 10.5px; color: #4338ca; }
+  .edit-inp { width: 92px; background: #ffffff; border: 1px solid #4f46e5; border-radius: 7px; padding: 4px 8px; font-variant-numeric: tabular-nums; font-size: 13px; color: #0f172a; outline: none; text-align: center; box-shadow: 0 0 0 3px rgba(79,70,229,0.12); }
+
+  .td-total-paid { text-align: center; padding: 11px 12px; font-size: 13px; font-weight: 700; color: #059669; border-bottom: 1px solid #f1f5f9; border-right: 1px solid #e2e8f0; background: #f0fdf4; }
+  .td-total-amt  { text-align: center; padding: 11px 12px; font-size: 13px; font-weight: 600; color: #64748b; border-bottom: 1px solid #f1f5f9; background: #f8fafc; }
+
+  tr.footer-row td { background: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 13px; font-weight: 700; text-align: center; padding: 13px 8px; color: #334155; }
+  tr.footer-row td.col-name { padding-left: 18px; }
+  tr.footer-row td.ft-amt  { color: #b45309; }
+  tr.footer-row td.ft-paid { color: #059669; border-right: 1px solid #e2e8f0; }
+  tr.footer-row td.ft-amt.is-current  { background: rgba(238,242,255,0.8); color: #4338ca; }
+  tr.footer-row td.ft-paid.is-current { background: rgba(238,242,255,0.8); border-right-color: #c7d2fe; }
+
+  /* ── Recurring table: line-item look ── */
+  .ry-legend { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: #64748b; margin-right: 4px; }
+  .ry-legend i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .ry-dots { width: 34px; height: 34px; border-radius: 9px; border: 1px solid #e2e8f0; background: #fff; color: #475569; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: all 0.13s; }
+  .ry-dots:hover, .ry-dots.open { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; }
+  .ry-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 120; width: 268px; background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 6px; box-shadow: 0 16px 40px rgba(15,23,42,0.16); font-family: 'Inter', sans-serif; }
+  .ry-menu-head { font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: #94a3b8; padding: 6px 10px 8px; border-bottom: 1px solid #f1f5f9; margin-bottom: 4px; }
+  .ry-menu-item { width: 100%; display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border: none; background: none; border-radius: 10px; cursor: pointer; text-align: left; font-family: inherit; }
+  .ry-menu-item:hover { background: #f8fafc; }
+  .ry-menu-item.on { background: #eef2ff; }
+  .ry-menu-item .ic { width: 20px; text-align: center; font-size: 14px; margin-top: 1px; }
+  .ry-menu-item .txt { flex: 1; font-size: 13.5px; font-weight: 600; color: #0f172a; }
+  .ry-menu-item .txt small { display: block; font-size: 11.5px; font-weight: 500; color: #64748b; margin-top: 2px; }
+  .ry-menu-item .chk { color: #4338ca; font-weight: 700; }
+
+  .emp-table .col-name.ry-head { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #6366f1; background: #f5f6ff; }
+  .emp-table .th-month { font-size: 11.5px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #6366f1; background: #f8faff; min-width: 140px; }
+  .emp-table .th-month.inactive-head { color: #cbd5e1; }
+  .emp-table .th-month.is-current { background: #eef2ff; color: #3730a3; }
+  .emp-table .th-sub { font-size: 10px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; padding: 5px 8px; background: #f8faff; }
+  .emp-table .th-sub.amt { color: #d97706; }
+  .emp-table .th-sub.paid { color: #4338ca; }
+  .emp-table tr.data-row td { padding-top: 16px; padding-bottom: 16px; }
+  .emp-table .td-amt { color: #d97706; font-weight: 600; font-size: 12.5px; }
+  .emp-table .td-amt.td-amt-overridden { color: #b45309; }
+  .emp-table .td-paid { color: #4338ca; font-weight: 700; font-size: 13px; }
+  .emp-table .td-paid:hover { background: #eef2ff !important; box-shadow: inset 0 0 0 1.5px #c7d2fe; }
+  .emp-table .td-paid.has-carry { color: #b45309; }
+  .emp-table .edit-inp { border: 1.5px solid #4338ca; border-radius: 9px; font-weight: 700; color: #3730a3; box-shadow: 0 0 0 4px rgba(67,56,202,0.12); }
+  .emp-table tr.footer-row td.ft-amt { color: #d97706; }
+  .emp-table tr.footer-row td.ft-paid { color: #4338ca; }
+
+  .ry-summary {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px 0; padding: 20px 10px; color: #fff;
+    background: linear-gradient(100deg, #3730a3 0%, #4338ca 55%, #4f46e5 100%);
+  }
+  .ry-sum-item { flex: 0 1 auto; padding: 2px 26px; border-right: 1px solid rgba(255,255,255,0.18); }
+  .ry-sum-item:nth-of-type(3) { border-right: none; }
+  .ry-sum-lbl { font-size: 10.5px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #c7d2fe; }
+  .ry-sum-val { font-size: 22px; font-weight: 800; letter-spacing: -0.4px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .ry-sum-val.green { color: #a7f3d0; } .ry-sum-val.amber { color: #fcd34d; }
+  .ry-sum-pills { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px; justify-content: flex-end; }
+  .ry-sum-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.22); color: #e0e7ff; white-space: nowrap; }
+  .ry-sum-pill i { width: 7px; height: 7px; border-radius: 50%; background: #6ee7b7; display: inline-block; }
+  .ry-sum-pill.on { background: rgba(252,211,77,0.18); border-color: rgba(252,211,77,0.45); color: #fde68a; }
+  @media (max-width: 720px) { .ry-sum-item { flex-basis: 100%; border-right: none; padding: 6px 18px; } .ry-sum-pills { margin-left: 0; justify-content: flex-start; } .ry-legend { display: none; } }
+
+  tr.lg-row:hover td { background: rgba(248,250,252,0.9); }
+
+  .add-expense-btn { display: inline-flex; align-items: center; gap: 7px; padding: 8px 16px; border-radius: 10px; border: none; background: #0f172a; color: #fff; font-family: 'Inter', sans-serif; font-size: 13.5px; font-weight: 600; cursor: pointer; transition: background 0.15s, transform 0.12s; white-space: nowrap; flex-shrink: 0; box-shadow: 0 1px 2px rgba(15,23,42,0.15); }
   .add-expense-btn:hover  { background: #000; transform: translateY(-1px); }
   .add-expense-btn:active { transform: translateY(0); }
-  .add-expense-btn-icon { width: 18px; height: 18px; border-radius: 50%; background: rgba(255,255,255,0.18); display: flex; align-items: center; justify-content: center; font-size: 15px; line-height: 1; font-weight: 300; }
+  .add-expense-btn-icon { font-size: 16px; line-height: 1; font-weight: 500; }
   ::-webkit-scrollbar { height: 6px; }
-  ::-webkit-scrollbar-track { background: #f1f1f1; }
-  ::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
+  ::-webkit-scrollbar-track { background: #f1f5f9; }
+  ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes mvFade { from { opacity: 0 } to { opacity: 1 } }
+  @keyframes mvPop { from { opacity: 0; transform: translateY(8px) scale(0.98) } to { opacity: 1; transform: none } }
 `
 
-if (typeof document !== 'undefined' && !document.getElementById('employee-table-styles')) {
-  const style = document.createElement('style')
-  style.id = 'employee-table-styles'
+if (typeof document !== 'undefined') {
+  // Always refresh the text so style changes apply without a hard reload.
+  let style = document.getElementById('employee-table-styles')
+  if (!style) {
+    style = document.createElement('style')
+    style.id = 'employee-table-styles'
+    document.head.appendChild(style)
+  }
   style.textContent = GLOBAL_STYLES
-  document.head.appendChild(style)
 }
 
 // ─── Main component ───────────────────────────────────────────────────────────
@@ -3292,6 +2196,33 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
     }
   }, [visibleExpenses, mergedRecurring])
 
+  // KPI ribbon figures for the current financial year
+  const fyKpis = useMemo(() => {
+    const today    = new Date()
+    const fy       = toFYStartYear(today)
+    const curMonth = MONTHS[today.getMonth()]
+    let commitment = 0, paid = 0, balance = 0, activeRecurring = 0
+    mergedRecurring.forEach(emp => {
+      const data = monthData[`${emp._id}_${fy}`]
+      if (!data) return
+      FY_MONTHS.forEach(m => {
+        const c = data[m]
+        if (c?.active) { commitment += c.amt || 0; paid += c.paid || 0 }
+      })
+      const last = [...FY_MONTHS].reverse().find(m => data[m]?.active)
+      if (last) balance += Math.max(0, data[last].carry || 0)
+      if (data[curMonth]?.active) activeRecurring++
+    })
+    visibleExpenses.forEach(e => {
+      if (e.type !== 'one-time' || !e.date) return
+      if (toFYStartYear(parseUTCDate(e.date)) !== fy) return
+      commitment += e.amount || 0
+      if (e.otPaid) paid += e.amount || 0
+      else balance += e.amount || 0
+    })
+    return { fy, commitment, paid, balance, activeRecurring }
+  }, [mergedRecurring, monthData, visibleExpenses])
+
   if (loading) return (
     <div style={{ padding: 40, display: 'flex', alignItems: 'center', gap: 12, fontFamily: "'Inter', sans-serif", color: '#6b7280', background: '#f7f7f8', minHeight: '100vh' }}>
       <div style={{ width: 22, height: 22, border: '2.5px solid #ececec', borderTopColor: '#18181b', borderRadius: '50%', animation: 'spin 0.7s linear infinite' }} />
@@ -3304,7 +2235,7 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
   )
 
   return (
-    <div style={{ padding: '32px 24px 60px', background: '#f7f7f8', minHeight: '100vh', fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif" }}>
+    <div style={{ padding: 'clamp(16px, 2vw, 28px) clamp(14px, 2.2vw, 32px) 60px', background: '#f8fafc', minHeight: '100vh', width: '100%', color: '#1e293b', fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif" }}>
       {deleteTarget && (
         <DeleteModal expense={deleteTarget} onConfirm={handleDeleteConfirm} onCancel={handleDeleteCancel} deleting={deleting} />
       )}
@@ -3328,6 +2259,7 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
           onTransfer={handleTransfer}
           ledger={ledger}
           onAddExpense={() => { setMonthViewIndex(null); navigate('/employee') }}
+          onAddAmount={handleAddAmount}
           onDeleteTransfer={handleDeleteTransfer}
           onCategory={() => { setMonthViewIndex(null); navigate('/employeetable') }}
         />
@@ -3382,19 +2314,18 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
       )}
 
       
-      <div style={{ marginBottom: 28, display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+      {/* ── Page header ──────────────────────────────────────────────────── */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap', marginBottom: 22 }}>
         <div>
-          <div style={{ fontSize: 11, fontWeight: 500, letterSpacing: 0.4, textTransform: 'uppercase', color: '#9ca3af', marginBottom: 5 }}>Expense Tracker</div>
-          <h2 style={{ fontSize: 26, fontWeight: 600, color: '#18181b', margin: '0 0 4px', letterSpacing: '-0.4px' }}>All Expenses</h2>
-          <p style={{ fontSize: 13, color: '#6b7280', margin: 0 }}>
-            {groupNames.length} group{groupNames.length !== 1 ? 's' : ''} &nbsp;·&nbsp;
-            {totalRecurring} recurring &nbsp;·&nbsp;
-            {totalOneTime} one-time &nbsp;·&nbsp;
-            Financial year (Apr–Mar) &nbsp;·&nbsp;
-            Click <span style={{ color: '#16a34a', fontWeight: 500 }}>Paid</span> to edit &nbsp;·&nbsp;
-            <span style={{ color: '#4f46e5' }}>✏️ Edit amounts</span> to change monthly rates &nbsp;·&nbsp;
-            <span style={{ color: '#4f46e5' }}>●</span> = overridden month &nbsp;·&nbsp;
-            <span style={{ color: '#4338ca' }}>CF</span> checkbox = carry-forward on/off
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, fontWeight: 700, letterSpacing: 1.1, textTransform: 'uppercase', color: '#4f46e5' }}>
+            <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#4f46e5', display: 'inline-block' }} />
+            Expense Tracker / Annual Ledger
+          </div>
+          <h1 style={{ fontSize: 'clamp(24px, 2.2vw, 30px)', fontWeight: 700, color: '#0f172a', margin: '4px 0 0', letterSpacing: '-0.6px' }}>Expenditure</h1>
+          <p style={{ fontSize: 13.5, color: '#64748b', margin: '5px 0 0' }}>
+            {groupNames.length} group{groupNames.length !== 1 ? 's' : ''}
+            {totalRecurring > 0 && <> · {totalRecurring} recurring</>}
+            {totalOneTime > 0 && <> · {totalOneTime} one-time</>}
           </p>
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -3407,10 +2338,39 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
         </div>
       </div>
 
+      {/* ── KPI ribbon (current FY) ─────────────────────────────────────── */}
+      <div style={{
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 24, flexWrap: 'wrap',
+        background: '#4f46e5', borderRadius: 14, padding: 'clamp(18px, 1.8vw, 26px) clamp(18px, 2vw, 30px)',
+        color: '#ffffff', boxShadow: '0 6px 20px rgba(79,70,229,0.22)', marginBottom: 24,
+      }}>
+        <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 24 }}>
+          {[
+            { label: 'Category Budget / Annual Commitment', value: fyKpis.commitment, color: '#ffffff' },
+            { label: 'Spent YTD (Paid)',                     value: fyKpis.paid,       color: '#ffffff' },
+            { label: 'Carry-Forward Balance (CF)',           value: fyKpis.balance,    color: fyKpis.balance > 0 ? '#fcd34d' : '#86efac' },
+          ].map(k => (
+            <div key={k.label}>
+              <div style={{ fontSize: 12, fontWeight: 600, letterSpacing: 0.9, textTransform: 'uppercase', color: '#c7d2fe', lineHeight: 1.4 }}>{k.label}</div>
+              <div style={{ fontSize: 'clamp(22px, 2vw, 30px)', fontWeight: 700, letterSpacing: '-0.5px', marginTop: 6, fontVariantNumeric: 'tabular-nums', color: k.color }}>{fmt(k.value)}</div>
+            </div>
+          ))}
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, flexShrink: 0 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, padding: '5px 13px', borderRadius: 999, fontSize: 11.5, fontWeight: 700, letterSpacing: 0.8, textTransform: 'uppercase', background: 'rgba(99,102,241,0.5)', border: '1px solid rgba(129,140,248,0.45)' }}>
+            <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#34d399', display: 'inline-block' }} />
+            {fyKpis.activeRecurring} Recurring Active
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', padding: '5px 13px', borderRadius: 999, fontSize: 11.5, fontWeight: 700, letterSpacing: 0.8, textTransform: 'uppercase', background: 'rgba(99,102,241,0.3)', border: '1px solid rgba(129,140,248,0.35)', color: '#e0e7ff' }}>
+            {fyLabel(fyKpis.fy)} • {groupNames.length} Group{groupNames.length !== 1 ? 's' : ''}
+          </span>
+        </div>
+      </div>
+
       {groupNames.length === 0 && (
-        <div style={{ textAlign: 'center', padding: '60px 0', color: '#9ca3af' }}>
+        <div style={{ textAlign: 'center', padding: '60px 0', color: '#94a3b8', background: '#ffffff', border: '1px dashed #e2e8f0', borderRadius: 14 }}>
           <div style={{ fontSize: 40, marginBottom: 12 }}>📭</div>
-          <div style={{ fontSize: 16, fontWeight: 600, color: '#6b7280' }}>No expenses yet</div>
+          <div style={{ fontSize: 16, fontWeight: 600, color: '#475569' }}>No expenses yet</div>
           <div style={{ fontSize: 13, marginTop: 4 }}>Add your first expense to see it here.</div>
         </div>
       )}
@@ -3441,14 +2401,6 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
         )
       })}
 
-      <p style={{ marginTop: 16, fontSize: 11.5, color: '#9ca3af', textAlign: 'center' }}>
-        Financial year runs Apr–Mar &nbsp;·&nbsp;
-        Scroll right to see all months &nbsp;·&nbsp;
-        Click any <span style={{ color: '#16a34a' }}>Paid</span> cell to edit &nbsp;·&nbsp;
-        Use <span style={{ color: '#4f46e5' }}>✏️ Edit amounts</span> to change rates mid-year &nbsp;·&nbsp;
-        <span style={{ color: '#4f46e5' }}>●</span> = overridden month &nbsp;·&nbsp;
-        <span style={{ color: '#4338ca' }}>CF</span> checkbox = carry-forward on/off
-      </p>
     </div>
   )
 }

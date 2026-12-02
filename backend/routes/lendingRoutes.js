@@ -3,9 +3,30 @@ const router = express.Router()
 const Lending = require('../models/lending')
 const { getAuth } = require('@clerk/express')
 
+// Lending is a personal account — it is NOT linked to the Home / Office pools.
+// Any pool values sent by the frontend are ignored.
+
+// One-time clean-up: remove the old pool fields from records saved before this change.
+// Uses the raw collection so Mongoose doesn't strip the unknown paths. Safe to run on every start.
+let cleaned = false
+const cleanOldPoolFields = async () => {
+  if (cleaned) return
+  cleaned = true
+  try {
+    await Lending.collection.updateMany(
+      { $or: [{ lentPool: { $exists: true } }, { receivedPool: { $exists: true } }] },
+      { $unset: { lentPool: '', receivedPool: '' } }
+    )
+  } catch (err) {
+    cleaned = false
+    console.error('Lending pool clean-up failed:', err.message)
+  }
+}
+
 // GET all lending records (newest first) — scoped to the signed-in user
 router.get('/', async (req, res) => {
   try {
+    await cleanOldPoolFields()
     const { userId } = getAuth(req)
     const records = await Lending.find({ userId }).sort({ date: -1, createdAt: -1 })
     res.json(records)
@@ -30,17 +51,15 @@ router.get('/:id', async (req, res) => {
 router.post('/', async (req, res) => {
   try {
     const { userId } = getAuth(req)
-    const { name, amount, date, receivedAmount, receivedPool, lentPool } = req.body
+    const { name, amount, date, receivedAmount } = req.body
 
     const record = new Lending({
       userId,
       name,
       amount: Number(amount),
       date: date ? new Date(date) : new Date(),
-      lentPool: ['Home', 'Office'].includes(lentPool) ? lentPool : 'Home',
       receivedAmount: receivedAmount !== undefined ? Number(receivedAmount) : 0,
       receivedDate: receivedAmount && Number(receivedAmount) > 0 ? new Date() : null,
-      receivedPool: ['Home', 'Office'].includes(receivedPool) ? receivedPool : 'Home',
     })
 
     const saved = await record.save()
@@ -50,19 +69,17 @@ router.post('/', async (req, res) => {
   }
 })
 
-// PATCH update a lending record (name/amount/date/pools)
+// PATCH update a lending record (name / amount / date / received)
 router.patch('/:id', async (req, res) => {
   try {
     const { userId } = getAuth(req)
-    const { name, amount, date, receivedAmount, receivedDate, receivedPool, lentPool } = req.body
+    const { name, amount, date, receivedAmount, receivedDate } = req.body
     const update = {}
     if (name !== undefined) update.name = name
     if (amount !== undefined) update.amount = Number(amount)
     if (date !== undefined) update.date = new Date(date)
     if (receivedAmount !== undefined) update.receivedAmount = Number(receivedAmount)
     if (receivedDate !== undefined) update.receivedDate = receivedDate ? new Date(receivedDate) : null
-    if (receivedPool !== undefined && ['Home', 'Office'].includes(receivedPool)) update.receivedPool = receivedPool
-    if (lentPool !== undefined && ['Home', 'Office'].includes(lentPool)) update.lentPool = lentPool
 
     const updated = await Lending.findOneAndUpdate(
       { _id: req.params.id, userId },
@@ -80,7 +97,7 @@ router.patch('/:id', async (req, res) => {
 router.patch('/:id/receive', async (req, res) => {
   try {
     const { userId } = getAuth(req)
-    const { received, pool } = req.body
+    const { received } = req.body
     const value = Number(received)
     if (isNaN(value) || value < 0) {
       return res.status(400).json({ error: 'received must be a non-negative number' })
@@ -93,7 +110,6 @@ router.patch('/:id/receive', async (req, res) => {
     const newTotal = Number(record.receivedAmount || 0) + value
     record.receivedAmount = Math.min(newTotal, record.amount)
     record.receivedDate = record.receivedAmount > 0 ? new Date() : null
-    if (pool && ['Home', 'Office'].includes(pool)) record.receivedPool = pool
 
     const saved = await record.save()
     res.json(saved)

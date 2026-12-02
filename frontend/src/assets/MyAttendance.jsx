@@ -24,7 +24,7 @@ const PROJECT_STATUS_META = {
   late:    { name: 'Late',    color: '#ea580c', bg: '#fff7ed', border: '#fed7aa' },
   absent:  { name: 'Absent',  color: '#dc2626', bg: '#fef2f2', border: '#fecaca' },
   leave:   { name: 'Leave',   color: '#7c3aed', bg: '#f5f3ff', border: '#ddd6fe' },
-  halfday: { name: 'Half Day', color: '#d97706', bg: '#fffbeb', border: '#fde68a' },
+  halfday: { name: 'Half Day', color: '#d97706', bg: '#fffbeb', border: '#fde68a'},
 }
 
 // "09:00" → 540

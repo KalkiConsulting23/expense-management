@@ -302,30 +302,35 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
   return (
     <div className="epm-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) close() }}>
       <style>{`
-        .epm-overlay { position: fixed; inset: 0; background: rgba(17,24,39,0.45); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; padding: 24px 16px; z-index: 1000; font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
-        .epm-box { background: #fff; border-radius: 18px; width: 100%; max-width: 620px; max-height: calc(100vh - 48px); display: flex; flex-direction: column; box-shadow: 0 24px 60px rgba(16,24,40,0.22); border: 1px solid #ececec; overflow: hidden; }
-        .epm-head { padding: 20px 24px 14px; border-bottom: 1px solid #f4f4f5; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-shrink: 0; }
-        .epm-title { font-size: 16px; font-weight: 600; color: #18181b; letter-spacing: -0.2px; }
-        .epm-sub { font-size: 12px; color: #6b7280; margin-top: 3px; }
-        .epm-x { border: none; background: transparent; font-size: 22px; line-height: 1; color: #9ca3af; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
-        .epm-x:hover { background: #f4f4f5; color: #18181b; }
-        .epm-body { padding: 4px 24px 18px; overflow-y: auto; flex: 1; min-height: 0; }
-        .epm-section { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: #6b7280; margin: 18px 0 10px; }
-        .epm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
+        @keyframes epmFade { from { opacity: 0 } to { opacity: 1 } }
+        @keyframes epmPop { from { opacity: 0; transform: translateY(8px) scale(0.98) } to { opacity: 1; transform: none } }
+        .epm-overlay { position: fixed; inset: 0; background: rgba(15,23,42,0.45); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: clamp(10px, 3vw, 28px); z-index: 1000; font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; animation: epmFade 0.15s ease-out; }
+        .epm-overlay * { box-sizing: border-box; }
+        .epm-box { background: #fff; border-radius: 20px; width: 100%; max-width: 680px; max-height: min(92vh, 940px); display: flex; flex-direction: column; box-shadow: 0 30px 80px rgba(15,23,42,0.28); border: 1px solid #e2e8f0; overflow: hidden; animation: epmPop 0.18s ease-out; }
+        .epm-head { padding: 20px 26px; border-bottom: 1px solid #e2e8f0; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; background: linear-gradient(135deg, #f8fafc 0%, #eef2ff 100%); }
+        .epm-eyebrow { font-size: 11.5px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; color: #4f46e5; margin-bottom: 3px; }
+        .epm-title { font-size: 19px; font-weight: 700; color: #0f172a; letter-spacing: -0.3px; }
+        .epm-sub { font-size: 13px; color: #64748b; margin-top: 2px; }
+        .epm-x { width: 36px; height: 36px; flex-shrink: 0; border: 1px solid #e2e8f0; background: #fff; font-size: 20px; line-height: 1; color: #64748b; cursor: pointer; border-radius: 10px; }
+        .epm-x:hover { background: #f8fafc; color: #0f172a; }
+        .epm-body { padding: 4px 26px 20px; overflow-y: auto; flex: 1; min-height: 0; }
+        .epm-section { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #4338ca; margin: 22px 0 12px; }
+        .epm-section::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #4f46e5; }
+        .epm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 16px; }
         .epm-field { display: flex; flex-direction: column; min-width: 0; }
         .epm-field.wide { grid-column: 1 / -1; }
-        .epm-field label { font-size: 12px; font-weight: 500; color: #4b5563; margin-bottom: 5px; }
-        .epm-req { color: #dc2626; }
-        .epm-input { font-family: inherit; font-size: 13.5px; color: #18181b; border: 1px solid #e5e7eb; border-radius: 9px; padding: 8px 10px; background: #fff; outline: none; width: 100%; box-sizing: border-box; transition: border-color 0.13s, box-shadow 0.13s; }
-        .epm-input:focus { border-color: #18181b; box-shadow: 0 0 0 3px rgba(24,24,27,0.07); }
+        .epm-field label { font-size: 12.5px; font-weight: 600; color: #475569; margin-bottom: 6px; }
+        .epm-req { color: #e11d48; }
+        .epm-input { font-family: inherit; font-size: 14px; color: #0f172a; border: 1px solid #e2e8f0; border-radius: 10px; height: 42px; padding: 0 12px; background: #f8fafc; outline: none; width: 100%; transition: border-color 0.13s, box-shadow 0.13s, background 0.13s; }
+        .epm-input:focus { border-color: #4f46e5; background: #fff; box-shadow: 0 0 0 3px rgba(79,70,229,0.14); }
         .epm-input.changed { border-color: #f59e0b; background: #fffbeb; }
-        .epm-input.err { border-color: #dc2626; background: #fef2f2; }
-        .epm-err { font-size: 11.5px; color: #dc2626; margin-top: 4px; }
+        .epm-input.err { border-color: #e11d48; background: #fff1f2; }
+        .epm-err { font-size: 12px; color: #e11d48; margin-top: 5px; }
         .epm-pills { display: flex; gap: 8px; flex-wrap: wrap; }
-        .epm-pill { padding: 8px 13px; border-radius: 9px; border: 1px solid #e5e7eb; background: #fafafa; color: #6b7280; font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; }
-        .epm-pill:hover { border-color: #d1d5db; color: #18181b; }
-        .epm-pill.active { border-color: #18181b; background: #f3f4f6; color: #18181b; }
-        .epm-pill.changed { box-shadow: 0 0 0 2px #fde68a; }
+        .epm-pill { height: 40px; padding: 0 15px; border-radius: 10px; border: 1.5px solid #e2e8f0; background: #fff; color: #64748b; font: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer; transition: all 0.13s; }
+        .epm-pill:hover { border-color: #c7d2fe; color: #3730a3; }
+        .epm-pill.active { border-color: #a5b4fc; background: #eef2ff; color: #3730a3; font-weight: 600; }
+        .epm-pill.changed { box-shadow: 0 0 0 3px #fde68a; }
         .epm-prefix { position: relative; }
         .epm-prefix span { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: #9ca3af; font-size: 13.5px; pointer-events: none; }
         .epm-prefix .epm-input { padding-left: 26px; }
@@ -351,19 +356,19 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
         .epm-rate-x:hover { color: #dc2626; background: #fef2f2; }
         .epm-item { display: flex; align-items: center; gap: 10px; padding: 8px 12px; cursor: pointer; border-bottom: 1px solid #f4f4f5; font-size: 12.5px; color: #18181b; }
         .epm-item:last-child { border-bottom: none; }
-        .epm-item:hover { background: #fafafa; }
-        .epm-item input { width: 15px; height: 15px; accent-color: #18181b; cursor: pointer; flex-shrink: 0; }
-        .epm-meta { font-size: 10.5px; color: #9ca3af; }
-        .epm-empty { padding: 12px; font-size: 12px; color: #9ca3af; text-align: center; }
-        .epm-save-err { margin-top: 14px; padding: 9px 12px; border-radius: 9px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 12.5px; }
-        .epm-foot { padding: 14px 24px; border-top: 1px solid #f4f4f5; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; background: #fff; }
-        .epm-changes { font-size: 12px; color: #6b7280; }
+        .epm-item:hover { background: #f8fafc; }
+        .epm-item input { width: 16px; height: 16px; accent-color: #4f46e5; cursor: pointer; flex-shrink: 0; }
+        .epm-meta { font-size: 11.5px; color: #94a3b8; }
+        .epm-empty { padding: 14px; font-size: 13px; color: #94a3b8; text-align: center; }
+        .epm-save-err { margin-top: 16px; padding: 11px 14px; border-radius: 11px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 13px; }
+        .epm-foot { padding: 16px 26px; border-top: 1px solid #f1f5f9; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; background: #f8fafc; }
+        .epm-changes { font-size: 13px; color: #64748b; }
         .epm-changes b { color: #b45309; }
-        .epm-btn { font-family: inherit; font-size: 13px; font-weight: 600; border-radius: 10px; padding: 9px 16px; cursor: pointer; }
-        .epm-btn.ghost { background: #fff; border: 1px solid #e5e7eb; color: #374151; }
-        .epm-btn.ghost:hover { background: #f4f4f5; }
-        .epm-btn.primary { background: #18181b; border: 1px solid #18181b; color: #fff; }
-        .epm-btn.primary:hover { background: #000; }
+        .epm-btn { font-family: inherit; font-size: 14px; font-weight: 600; border-radius: 10px; height: 42px; padding: 0 18px; cursor: pointer; }
+        .epm-btn.ghost { background: #fff; border: 1px solid #e2e8f0; color: #334155; }
+        .epm-btn.ghost:hover { background: #f8fafc; }
+        .epm-btn.primary { background: #0f172a; border: 1px solid #0f172a; color: #fff; box-shadow: 0 2px 6px rgba(15,23,42,0.18); }
+        .epm-btn.primary:hover:not(:disabled) { background: #000; }
         .epm-btn:disabled { opacity: 0.55; cursor: not-allowed; }
         @media (max-width: 560px) {
           .epm-grid { grid-template-columns: 1fr; }
@@ -376,8 +381,9 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
       <form className="epm-box" onSubmit={handleSave} role="dialog" aria-modal="true" aria-labelledby="epm-title">
         <div className="epm-head">
           <div>
-            <div className="epm-title" id="epm-title">Edit Project</div>
-            <div className="epm-sub">{project.projectName}</div>
+            <div className="epm-eyebrow">Edit Project</div>
+            <div className="epm-title" id="epm-title">{project.projectName}</div>
+            <div className="epm-sub">{(project.projectType || 'monthly').replace(/^./, c => c.toUpperCase())} billing · {(project.projectScope || 'domestic') === 'international' ? 'International' : 'Domestic'}</div>
           </div>
           <button type="button" className="epm-x" aria-label="Close" onClick={close}>×</button>
         </div>
@@ -510,7 +516,7 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
             {foreignForm
               ? <>Amounts are in {form.currency}; each month's exchange rate is set in the Project Tracker (the starting rate fills new months).</>
               : <>Amounts are saved in ₹{form.projectScope === 'international' ? ' (converted when the project was added)' : ''}.</>}
-            Months you've already configured or marked as received in the Project Tracker keep their saved values.
+            {' '}Months you've already configured or marked as received in the Project Tracker keep their saved values.
             {(changedKeys.includes('projectType') || changedKeys.includes('gstApplicable') || changedKeys.includes('tdsPercent')) && <> Changing the billing type, GST or TDS only affects months you haven't configured yet (or configure them again).</>}
           </div>
 
@@ -660,6 +666,18 @@ const Projectmaster = () => {
     setTimeout(() => setToast(''), 2500)
   }
 
+  // Month the invoice is for: the month picked in the filter, otherwise this month
+  const now = new Date()
+  const invoiceMonth = month !== null ? month : now.getMonth()
+  const invoiceYear = month !== null ? Number(year) : now.getFullYear()
+
+  // After an invoice is saved: remember its customer on the project (pre-fills next time)
+  const handleInvoiceSaved = (inv) => {
+    setProjects(prev => prev.map(p => (String(p._id) === String(inv.projectId)
+      ? { ...p, customerId: inv.customerId, billingCompanyId: inv.companyId } : p)))
+    try { sessionStorage.removeItem(PROJECT_CACHE_KEY) } catch (e) { /* ignore */ }
+  }
+
   useEffect(() => {
     fetch(`${API_BASE}/project/all`)
       .then(r => { if (!r.ok) throw new Error('Failed'); return r.json() })
@@ -719,14 +737,19 @@ const Projectmaster = () => {
     view !== 'all' ? `${view} \u2014 ${vis.map(i => MONTHS[i]).join(', ')}` :
     'Full year'
 
+  const activeNow = projects.filter(isProjectActive).length
+  const Caret = (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 9l-7 7-7-7" /></svg>
+  )
+
   if (loading) return (
-    <div style={{ minHeight: '100vh', background: '#f7f7f8', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#9ca3af', fontFamily: 'Inter, sans-serif' }}>
+    <div style={{ minHeight: '100vh', background: '#f8fafc', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#9ca3af', fontFamily: 'Inter, sans-serif' }}>
       Loading…
     </div>
   )
 
   if (error) return (
-    <div style={{ minHeight: '100vh', background: '#f7f7f8', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#dc2626', fontFamily: 'Inter, sans-serif' }}>
+    <div style={{ minHeight: '100vh', background: '#f8fafc', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#dc2626', fontFamily: 'Inter, sans-serif' }}>
       {error}
     </div>
   )
@@ -734,93 +757,117 @@ const Projectmaster = () => {
   return (
     <>
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
         *, *::before, *::after { box-sizing: border-box; }
 
-        .pm-page { min-height: 100vh; background: #f7f7f8; padding: 32px; font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
+        .pm-page { width: 100%; min-height: 100vh; background: #f8fafc; color: #0f172a; padding: clamp(16px, 2.2vw, 32px) clamp(14px, 2.4vw, 36px) 60px; font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
 
-        .pm-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
-        .pm-title { font-size: 22px; font-weight: 600; color: #18181b; letter-spacing: -0.3px; }
+        .pm-header { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; }
+        .pm-crumb { font-size: 12px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; color: #4f46e5; margin-bottom: 6px; }
+        .pm-title { font-size: clamp(26px, 2.4vw, 32px); font-weight: 700; color: #0f172a; letter-spacing: -0.7px; margin: 0; }
 
-        .pm-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+        .pm-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+        .pm-select-wrap { position: relative; display: inline-flex; }
+        .pm-select-wrap svg { position: absolute; right: 13px; top: 50%; transform: translateY(-50%); pointer-events: none; color: #64748b; }
         .pm-select {
-          font-family: inherit; font-size: 13px; padding: 8px 11px;
-          border-radius: 9px; border: 1px solid #ececec; background: #ffffff;
-          color: #18181b; cursor: pointer; outline: none; transition: border-color 0.15s, box-shadow 0.15s;
+          appearance: none; -webkit-appearance: none;
+          font-family: inherit; font-size: 15px; font-weight: 500; height: 46px; padding: 0 40px 0 16px;
+          border-radius: 11px; border: 1px solid #e2e8f0; background: #ffffff;
+          color: #334155; cursor: pointer; outline: none; box-shadow: 0 1px 2px rgba(15,23,42,0.05);
+          transition: border-color 0.15s, box-shadow 0.15s;
         }
-        .pm-select:hover { border-color: #d1d5db; }
-        .pm-select:focus { border-color: #18181b; box-shadow: 0 0 0 3px rgba(24,24,27,0.06); }
+        .pm-select:hover { border-color: #cbd5e1; }
+        .pm-select:focus { border-color: #4f46e5; box-shadow: 0 0 0 3px rgba(79,70,229,0.14); }
         .pm-select:disabled { opacity: 0.5; cursor: not-allowed; }
-        .pm-select.month-select.active { border-color: #18181b; background: #f3f4f6; color: #18181b; font-weight: 500; }
+        .pm-select.month-select.active { border-color: #c7d2fe; background: #eef2ff; color: #3730a3; font-weight: 600; }
 
-        .half-tabs { display: flex; gap: 3px; background: #f3f4f6; border-radius: 9px; padding: 3px; border: 1px solid #ececec; }
+        .half-tabs { display: flex; gap: 2px; background: #f1f5f9; border-radius: 11px; padding: 4px; border: 1px solid #e2e8f0; height: 46px; align-items: center; }
         .half-tab {
-          font-family: inherit; font-size: 12px; font-weight: 500;
-          padding: 5px 13px; border-radius: 6px; border: none; cursor: pointer;
-          background: transparent; color: #6b7280; transition: all 0.15s;
+          font-family: inherit; font-size: 14px; font-weight: 500; height: 100%;
+          padding: 0 16px; border-radius: 8px; border: none; cursor: pointer;
+          background: transparent; color: #64748b; transition: all 0.15s;
         }
-        .half-tab.active { background: #ffffff; color: #18181b; box-shadow: 0 1px 2px rgba(16,24,40,0.06); }
+        .half-tab:hover:not(:disabled):not(.active) { color: #0f172a; }
+        .half-tab.active { background: #ffffff; color: #0f172a; font-weight: 700; box-shadow: 0 1px 2px rgba(15,23,42,0.08); }
         .half-tab:disabled { opacity: 0.5; cursor: not-allowed; }
 
-        .summary-bar { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px; margin-bottom: 28px; }
-        .sum-card { background: #ffffff; border: 1px solid #ececec; border-radius: 12px; padding: 16px 18px; box-shadow: 0 1px 2px rgba(16,24,40,0.03); }
-        .sum-label { font-size: 11px; font-weight: 500; color: #9ca3af; letter-spacing: 0.2px; margin-bottom: 6px; }
-        .sum-val { font-size: 20px; font-weight: 600; color: #18181b; letter-spacing: -0.4px; }
-        .sum-val.muted { color: #6b7280; }
-
-        .pm-section-label { font-size: 12px; font-weight: 600; color: #6b7280; margin-bottom: 12px; padding-left: 2px; }
-
-        /* Generic table styling shared by both tables */
-        .pm-projects-wrap {
-          background: #ffffff; border: 1px solid #ececec; border-radius: 14px;
-          overflow: hidden; box-shadow: 0 1px 3px rgba(16,24,40,0.04); margin-bottom: 28px;
+        /* KPI banner */
+        .pm-kpi {
+          display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap;
+          border-radius: 18px; padding: clamp(20px, 2vw, 30px) clamp(20px, 2.2vw, 32px); margin-bottom: 28px; color: #fff;
+          background: linear-gradient(90deg, #1e1b4b 0%, #312e81 55%, #3730a3 100%);
+          box-shadow: 0 12px 28px rgba(30,27,75,0.2); border: 1px solid rgba(67,56,202,0.4);
         }
+        .pm-kpi-grid { flex: 1 1 600px; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: clamp(18px, 2.6vw, 40px); }
+        .pm-kpi-label { font-size: 13px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; color: rgba(199,210,254,0.85); }
+        .pm-kpi-val { font-size: clamp(24px, 2.3vw, 32px); font-weight: 700; letter-spacing: -0.6px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+        .pm-kpi-val.small { font-size: clamp(19px, 1.7vw, 24px); font-weight: 600; letter-spacing: -0.3px; }
+        .pm-kpi-val.green { color: #6ee7b7; }
+        .pm-kpi-pill { display: inline-flex; align-items: center; gap: 9px; padding: 8px 17px; border-radius: 999px; font-size: 14px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.16); color: #e0e7ff; white-space: nowrap; }
+        .pm-kpi-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: #34d399; }
+
+        .pm-section-label { font-size: 16px; font-weight: 600; color: #0f172a; }
+
+        /* Tables */
+        .pm-projects-wrap {
+          background: #ffffff; border: 1px solid #e2e8f0; border-radius: 18px;
+          overflow: hidden; box-shadow: 0 1px 3px rgba(15,23,42,0.04); margin-bottom: 26px;
+        }
+        .pm-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 20px 26px; border-bottom: 1px solid #e2e8f0; }
+        .pm-card-meta { font-size: 13.5px; color: #64748b; }
+        .pm-table-scroll { overflow-x: auto; }
         .pm-projects-table { border-collapse: collapse; width: 100%; }
         .pm-projects-table th {
-          background: #fafafa; color: #9ca3af; font-size: 11px; font-weight: 500;
-          letter-spacing: 0.3px; text-align: left;
-          padding: 12px 18px; border-bottom: 1px solid #f1f1f1; white-space: nowrap;
+          background: rgba(248,250,252,0.85); color: #64748b; font-size: 13px; font-weight: 700;
+          letter-spacing: 1px; text-transform: uppercase; text-align: left;
+          padding: 18px 26px; border-bottom: 1px solid #e2e8f0; white-space: nowrap;
         }
         .pm-projects-table th.center { text-align: center; }
         .pm-projects-table th.right { text-align: right; }
         .pm-projects-table td {
-          padding: 14px 18px; border-bottom: 1px solid #f4f4f5; font-size: 13.5px;
-          color: #18181b; vertical-align: middle;
+          padding: 22px 26px; border-bottom: 1px solid #f1f5f9; font-size: 15.5px;
+          color: #1e293b; vertical-align: middle;
         }
         .pm-projects-table td.right { text-align: right; font-variant-numeric: tabular-nums; }
         .pm-projects-table tr:last-child td { border-bottom: none; }
-        .pm-projects-table tbody tr:hover td { background: #fafafa; }
-        .pj-name { font-weight: 500; color: #18181b; }
-        .pj-date { font-size: 13px; color: #6b7280; white-space: nowrap; }
+        .pm-projects-table tbody tr { transition: background 0.12s; }
+        .pm-projects-table tbody tr:hover td { background: #f8fafc; }
+        .pj-name { font-weight: 600; color: #0f172a; font-size: 16px; }
+        .pj-date { font-size: 15.5px; color: #334155; white-space: nowrap; }
+        .pj-date.ongoing { color: #059669; font-weight: 500; }
 
         .pm-total-row td {
-          background: #fafafa; font-weight: 600; border-top: 1px solid #ececec;
-          border-bottom: none; color: #18181b;
+          background: #f8fafc; font-weight: 700; border-top: 1px solid #e2e8f0;
+          border-bottom: none; color: #0f172a;
         }
-        .pm-total-row td.right { color: #18181b; }
 
         .status-pill {
-          display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
-          font-weight: 500; padding: 4px 11px; border-radius: 20px; white-space: nowrap;
+          display: inline-flex; align-items: center; gap: 7px; font-size: 14px;
+          font-weight: 500; padding: 5px 13px; border-radius: 999px; white-space: nowrap;
         }
-        .status-pill.active   { background: #f0fdf4; color: #16834a; border: 1px solid #bbf7d0; }
-        .status-pill.inactive { background: #f9fafb; color: #6b7280; border: 1px solid #e5e7eb; }
+        .status-pill.active   { background: #ecfdf5; color: #059669; border: 1px solid #a7f3d0; }
+        .status-pill.inactive { background: #f8fafc; color: #64748b; border: 1px solid #e2e8f0; }
         .status-dot { width: 6px; height: 6px; border-radius: 50%; }
-        .status-pill.active   .status-dot { background: #22c55e; }
-        .status-pill.inactive .status-dot { background: #9ca3af; }
+        .status-pill.active   .status-dot { background: #10b981; }
+        .status-pill.inactive .status-dot { background: #94a3b8; }
 
         .pj-type {
-          display: inline-block; margin-top: 3px; background: #eef2ff; border: 1px solid #e0e7ff;
-          color: #4338ca; border-radius: 4px; padding: 1px 5px; font-size: 9px; font-weight: 600; text-transform: uppercase;
+          display: inline-block; margin-top: 8px; background: #eff6ff; border: 1px solid #bfdbfe;
+          color: #1d4ed8; border-radius: 6px; padding: 3px 9px; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
         }
-        .pj-billing { font-size: 13px; color: #18181b; white-space: nowrap; font-variant-numeric: tabular-nums; }
-        .pj-team { font-size: 12.5px; color: #374151; white-space: nowrap; }
-        .pj-team-sub { display: block; font-size: 11px; color: #9ca3af; margin-top: 2px; }
+        .pj-type.intl { background: #f0f9ff; border-color: #bae6fd; color: #0369a1; margin-left: 6px; }
+        .pj-billing { font-size: 15.5px; color: #0f172a; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .pj-team { font-size: 15.5px; color: #1e293b; white-space: nowrap; }
+        .pj-team-main { display: inline-flex; align-items: center; gap: 7px; }
+        .pj-team-main svg { color: #6366f1; }
+        .pj-team-sub { display: block; font-size: 13.5px; color: #94a3b8; margin-top: 4px; }
+        .pj-actions { display: inline-flex; gap: 10px; justify-content: flex-end; }
         .pj-edit-btn {
-          display: inline-flex; align-items: center; gap: 6px;
-          border: 1px solid #e5e7eb; background: #fff; color: #374151;
-          border-radius: 8px; padding: 6px 11px; font-size: 12px; font-weight: 500;
+          display: inline-flex; align-items: center; gap: 8px; height: 40px;
+          border: 1px solid #e2e8f0; background: #fff; color: #334155;
+          border-radius: 10px; padding: 0 15px; font-size: 14px; font-weight: 500;
           cursor: pointer; font-family: inherit; transition: all 0.13s; white-space: nowrap;
+          box-shadow: 0 1px 2px rgba(15,23,42,0.04);
         }
         .pj-edit-btn:hover { background: #f4f4f5; border-color: #d4d4d8; color: #18181b; }
         .pm-add-btn {
@@ -862,59 +909,72 @@ const Projectmaster = () => {
         .pm-del-confirm:disabled { opacity: 0.6; cursor: not-allowed; }
         .pm-toast {
           position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-          background: #18181b; color: #fff; font-size: 13px; font-weight: 500;
-          padding: 10px 16px; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.18); z-index: 1100;
+          background: #0f172a; color: #fff; font-size: 13.5px; font-weight: 500;
+          padding: 11px 18px; border-radius: 11px; box-shadow: 0 10px 30px rgba(15,23,42,0.25); z-index: 1100;
         }
 
-        .amt-neg { color: #dc2626; }
-        .amt-pos { color: #16834a; }
+        .amt-neg { color: #ea580c; }
+        .amt-pos { color: #059669; }
 
-        @media (max-width: 700px) {
-          .summary-bar { grid-template-columns: repeat(2, minmax(0,1fr)); }
-          .pm-page { padding: 20px 16px; }
-          .pm-projects-wrap { overflow-x: auto; }
+        @media (max-width: 760px) {
+          .pm-controls { width: 100%; }
+          .pm-select-wrap { flex: 1 1 140px; }
+          .pm-select { width: 100%; }
         }
       `}</style>
 
       <div className="pm-page">
         {/* Header */}
         <div className="pm-header">
-          <span className="pm-title">Project master</span>
+          <div>
+            <div className="pm-crumb">Project Tracker / Project Master</div>
+            <h1 className="pm-title">Project Master</h1>
+          </div>
           <div className="pm-controls">
-            <select className="pm-select" value={year} onChange={e => setYear(Number(e.target.value))}>
-              {years.map(y => <option key={y} value={y}>{y}</option>)}
-            </select>
+            <div className="pm-select-wrap">
+              <select className="pm-select" value={year} onChange={e => setYear(Number(e.target.value))} aria-label="Year">
+                {years.map(y => <option key={y} value={y}>{y}</option>)}
+              </select>
+              {Caret}
+            </div>
 
-            {/* New single-month dropdown */}
-            <select
-              className={`pm-select month-select${month !== null ? ' active' : ''}`}
-              value={month === null ? '' : month}
-              onChange={e => {
-                const v = e.target.value
-                if (v === '') { setMonth(null) }
-                else { setMonth(Number(v)); setView('all'); setHalf('all') }
-              }}
-            >
-              <option value="">All months</option>
-              {MONTHS.map((m, mi) => (
-                <option key={m} value={mi}>{MONTH_FULL[mi]}</option>
-              ))}
-            </select>
+            <div className="pm-select-wrap">
+              <select
+                className={`pm-select month-select${month !== null ? ' active' : ''}`}
+                value={month === null ? '' : month}
+                aria-label="Month"
+                onChange={e => {
+                  const v = e.target.value
+                  if (v === '') { setMonth(null) }
+                  else { setMonth(Number(v)); setView('all'); setHalf('all') }
+                }}
+              >
+                <option value="">All months</option>
+                {MONTHS.map((m, mi) => (
+                  <option key={m} value={mi}>{MONTH_FULL[mi]}</option>
+                ))}
+              </select>
+              {Caret}
+            </div>
 
-            <select
-              className="pm-select"
-              value={view}
-              onChange={e => { setView(e.target.value); setHalf('all'); setMonth(null) }}
-              disabled={half !== 'all' || month !== null}
-            >
-              <option value="all">All quarters</option>
-              <option value="Q1">Q1 — Jan Feb Mar</option>
-              <option value="Q2">Q2 — Apr May Jun</option>
-              <option value="Q3">Q3 — Jul Aug Sep</option>
-              <option value="Q4">Q4 — Oct Nov Dec</option>
-            </select>
+            <div className="pm-select-wrap">
+              <select
+                className="pm-select"
+                value={view}
+                aria-label="Quarter"
+                onChange={e => { setView(e.target.value); setHalf('all'); setMonth(null) }}
+                disabled={half !== 'all' || month !== null}
+              >
+                <option value="all">All quarters</option>
+                <option value="Q1">Q1 — Jan Feb Mar</option>
+                <option value="Q2">Q2 — Apr May Jun</option>
+                <option value="Q3">Q3 — Jul Aug Sep</option>
+                <option value="Q4">Q4 — Oct Nov Dec</option>
+              </select>
+              {Caret}
+            </div>
 
-            <div className="half-tabs">
+            <div className="half-tabs" role="group" aria-label="Half-year filter">
               {['all','H1','H2'].map(h => (
                 <button
                   key={h}
@@ -936,33 +996,37 @@ const Projectmaster = () => {
           </div>
         </div>
 
-        {/* Summary bar */}
-        <div className="summary-bar">
-          <div className="sum-card">
-            <div className="sum-label">Period</div>
-            <div className="sum-val muted" style={{ fontSize: 14 }}>{sectionLabel} · {year}</div>
+        {/* Summary banner */}
+        <div className="pm-kpi">
+          <div className="pm-kpi-grid">
+            <div>
+              <div className="pm-kpi-label">Period</div>
+              <div className="pm-kpi-val small">{sectionLabel} · {year}</div>
+            </div>
+            <div>
+              <div className="pm-kpi-label">Total Amount</div>
+              <div className="pm-kpi-val">{fmt(totalAmt)}</div>
+            </div>
+            <div>
+              <div className="pm-kpi-label">Total Received</div>
+              <div className="pm-kpi-val green">{fmt(totalPaid)}</div>
+            </div>
+            <div>
+              <div className="pm-kpi-label">Months / Projects</div>
+              <div className="pm-kpi-val">{activeMonths} / {activeProjs}</div>
+            </div>
           </div>
-          <div className="sum-card">
-            <div className="sum-label">Total amount</div>
-            <div className="sum-val">{fmt(totalAmt)}</div>
-          </div>
-          <div className="sum-card">
-            <div className="sum-label">Total Received</div>
-            <div className="sum-val">{fmt(totalPaid)}</div>
-          </div>
-          <div className="sum-card">
-            <div className="sum-label">Months / projects</div>
-            <div className="sum-val">{activeMonths} / {activeProjs}</div>
-          </div>
+          <span className="pm-kpi-pill"><span className="dot" />{activeNow} Active Project{activeNow !== 1 ? 's' : ''}</span>
         </div>
 
         {/* Single-month project detail table (only when a month is selected) */}
         {month !== null && (
-          <>
-            <div className="pm-section-label">
-              {MONTH_FULL[month]} {year} · Projects this month
+          <div className="pm-projects-wrap">
+            <div className="pm-card-head">
+              <span className="pm-section-label">{MONTH_FULL[month]} {year} · Projects this month</span>
+              <button type="button" className="pj-edit-btn" onClick={() => setMonth(null)}>Show all months</button>
             </div>
-            <div className="pm-projects-wrap">
+            <div className="pm-table-scroll">
               <table className="pm-projects-table">
                 <thead>
                   <tr>
@@ -973,7 +1037,7 @@ const Projectmaster = () => {
                 </thead>
                 <tbody>
                   {singleMonthRows.length === 0 && (
-                    <tr><td colSpan={3} style={{ textAlign: 'center', color: '#c5c5c9' }}>No project data for {MONTH_FULL[month]} {year}</td></tr>
+                    <tr><td colSpan={3} className="pm-empty">No project data for {MONTH_FULL[month]} {year}</td></tr>
                   )}
                   {singleMonthRows.map((r, i) => (
                     <tr key={i}>
@@ -986,17 +1050,16 @@ const Projectmaster = () => {
                     <tr className="pm-total-row">
                       <td>Total ({singleMonthRows.length})</td>
                       <td className="right">{fmt(singleMonthAmt)}</td>
-                      <td className="right">{fmt(singleMonthPaid)}</td>
+                      <td className="right amt-pos">{fmt(singleMonthPaid)}</td>
                     </tr>
                   )}
                 </tbody>
               </table>
             </div>
-          </>
+          </div>
         )}
 
         {/* Project summary table */}
-        <div className="pm-section-label">Projects · {projects.length}</div>
         <div className="pm-projects-wrap">
           <table className="pm-projects-table">
             <thead>

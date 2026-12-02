@@ -76,40 +76,53 @@ const calcExperience = (doj) => {
   return { text, years }
 }
 
-const Field = ({ label, name, type = 'text', options, value, error, onChange, readOnly, placeholder }) => (
-  <div className="sf-field">
-    <label className="sf-label">
+const Field = ({ label, name, type = 'text', options, value, error, onChange, readOnly, placeholder, prefix, mono, computed, hint, full }) => (
+  <div className={`sf-field${full ? ' full' : ''}`}>
+    <label className="sf-label" htmlFor={`sf-${name}`}>
       {label}
       {REQUIRED_FIELDS.includes(name) && <span className="sf-required"> *</span>}
+      {hint && <span className="sf-label-hint"> {hint}</span>}
     </label>
     {type === 'select' ? (
-      <select
-        className={`sf-input${error ? ' err' : ''}`}
-        name={name}
-        value={value}
-        onChange={onChange}
-      >
-        <option value="">Select…</option>
-        {options.map((o) => <option key={o} value={o}>{o}</option>)}
-      </select>
+      <div className="sf-select-wrap">
+        <select
+          id={`sf-${name}`}
+          className={`sf-input sf-select${error ? ' err' : ''}${value ? '' : ' empty'}`}
+          name={name}
+          value={value}
+          onChange={onChange}
+        >
+          <option value="">Select…</option>
+          {options.map((o) => <option key={o} value={o}>{o}</option>)}
+        </select>
+        <svg className="sf-caret" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+      </div>
     ) : type === 'textarea' ? (
       <textarea
+        id={`sf-${name}`}
         className={`sf-input sf-textarea${error ? ' err' : ''}`}
         name={name}
         value={value}
         onChange={onChange}
+        placeholder={placeholder}
         rows={3}
       />
     ) : (
-      <input
-        className={`sf-input${error ? ' err' : ''}${readOnly ? ' sf-readonly' : ''}`}
-        type={type}
-        name={name}
-        value={value}
-        onChange={onChange}
-        readOnly={readOnly}
-        placeholder={placeholder}
-      />
+      <div className="sf-input-wrap">
+        {prefix && <span className="sf-prefix">{prefix}</span>}
+        <input
+          id={`sf-${name}`}
+          className={`sf-input${error ? ' err' : ''}${readOnly ? ' sf-readonly' : ''}${prefix ? (String(prefix).length > 1 ? ' has-prefix' : ' has-prefix short') : ''}${mono ? ' mono' : ''}`}
+          type={type}
+          name={name}
+          value={value}
+          onChange={onChange}
+          readOnly={readOnly}
+          tabIndex={readOnly ? -1 : undefined}
+          placeholder={placeholder}
+        />
+        {computed && <span className="sf-computed">Computed</span>}
+      </div>
     )}
     {error && <div className="sf-err">⚠ {error}</div>}
   </div>
@@ -197,108 +210,142 @@ const Staffform = () => {
     />
   )
 
+  const Section = ({ n, title, right, children }) => (
+    <section className="sf-card">
+      <div className="sf-card-head">
+        <div className="sf-card-title"><span className="sf-num">{n}</span>{title}</div>
+        {right && <span className="sf-card-right">{right}</span>}
+      </div>
+      <div className="sf-grid">{children}</div>
+    </section>
+  )
+
   return (
     <div className="sf-page">
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500&display=swap');
+        .sf-page, .sf-page * { box-sizing: border-box; }
         .sf-page {
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-          max-width: 780px; margin: 0 auto; padding: 24px 20px 60px;
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; color: #0f172a;
+          width: 100%; min-height: 100vh; background: #f8fafc;
+          padding: clamp(18px, 2.6vw, 40px) clamp(14px, 2.6vw, 40px) 64px;
         }
-        .sf-title { font-size: 22px; font-weight: 700; color: #18181b; letter-spacing: -0.4px; margin-bottom: 4px; }
-        .sf-sub { font-size: 13px; color: #6b7280; margin-bottom: 22px; }
-        .sf-card {
-          background: #fff; border: 1px solid #ececec; border-radius: 14px;
-          padding: 24px; box-shadow: 0 1px 3px rgba(16,24,40,0.04); margin-bottom: 18px;
-        }
-        .sf-section-title {
-          font-size: 13px; font-weight: 700; color: #18181b; margin-bottom: 16px;
-          display: flex; align-items: center; gap: 10px;
-        }
-        .sf-section-title::after { content: ''; flex: 1; height: 1px; background: #f1f1f1; }
-        .sf-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-        .sf-field { display: flex; flex-direction: column; }
-        .sf-field.full { grid-column: 1 / -1; }
-        .sf-label { font-size: 12.5px; font-weight: 600; color: #374151; margin-bottom: 6px; }
-        .sf-required { color: #dc2626; }
-        .sf-input {
-          width: 100%; padding: 10px 12px; border: 1px solid #e5e7eb; border-radius: 9px;
-          font-family: inherit; font-size: 13.5px; color: #18181b; background: #fff;
-          transition: border 0.15s, box-shadow 0.15s; outline: none;
-        }
-        .sf-input:focus { border-color: #18181b; box-shadow: 0 0 0 3px rgba(24,24,27,0.06); }
-        .sf-input.err { border-color: #dc2626; background: #fef2f2; }
-        .sf-input.sf-readonly { background: #f7f7f8; color: #6b7280; cursor: default; }
-        .sf-input.sf-readonly:focus { border-color: #e5e7eb; box-shadow: none; }
-        .sf-textarea { resize: vertical; font-family: inherit; }
-        .sf-err { font-size: 11.5px; color: #dc2626; font-weight: 500; margin-top: 5px; }
-        .sf-hint { font-size: 11.5px; color: #9ca3af; font-weight: 500; margin-top: 5px; }
+        .sf-wrap { max-width: 1120px; margin: 0 auto; }
+        .sf-topline { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+        .sf-crumb { display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; color: #4f46e5; }
+        .sf-crumb .sep { color: #cbd5e1; }
+        .sf-crumb .muted { color: #64748b; }
+        .sf-auto { display: inline-flex; align-items: center; gap: 7px; padding: 5px 13px; border-radius: 999px; background: #ecfdf5; border: 1px solid #a7f3d0; color: #047857; font-size: 13px; font-weight: 500; }
+        .sf-auto .dot { width: 7px; height: 7px; border-radius: 50%; background: #10b981; animation: sfPulse 1.8s ease-in-out infinite; }
+        @keyframes sfPulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+        .sf-header { padding-bottom: 22px; margin-bottom: 26px; border-bottom: 1px solid #e2e8f0; }
+        .sf-title { font-size: clamp(26px, 2.6vw, 34px); font-weight: 800; color: #0f172a; letter-spacing: -0.8px; }
+        .sf-sub { font-size: 15px; color: #64748b; margin-top: 6px; }
 
-        .sf-actions { display: flex; gap: 10px; justify-content: flex-end; }
-        .sf-btn {
-          padding: 11px 22px; border-radius: 9px; font-family: inherit;
-          font-size: 13.5px; font-weight: 600; cursor: pointer; transition: all 0.15s;
+        .sf-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 18px; box-shadow: 0 1px 2px rgba(15,23,42,0.04); margin-bottom: 26px; overflow: hidden; }
+        .sf-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 28px; background: rgba(248,250,252,0.6); border-bottom: 1px solid #e2e8f0; }
+        .sf-card-title { display: flex; align-items: center; gap: 13px; font-size: 18px; font-weight: 700; color: #0f172a; }
+        .sf-num { width: 30px; height: 30px; border-radius: 8px; background: #eef2ff; color: #4f46e5; font-size: 14px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+        .sf-card-right { font-size: 14px; color: #94a3b8; font-weight: 500; }
+        .sf-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px 22px; padding: 28px; }
+        .sf-field { display: flex; flex-direction: column; min-width: 0; }
+        .sf-field.full { grid-column: 1 / -1; }
+        .sf-label { font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 8px; }
+        .sf-label-hint { font-weight: 400; color: #94a3b8; }
+        .sf-required { color: #f43f5e; }
+        .sf-input-wrap, .sf-select-wrap { position: relative; }
+        .sf-input {
+          width: 100%; height: 46px; padding: 0 15px; border: 1px solid #cbd5e1; border-radius: 10px;
+          font-family: inherit; font-size: 15px; color: #0f172a; background: #fff;
+          box-shadow: 0 1px 2px rgba(15,23,42,0.04); transition: border-color 0.15s, box-shadow 0.15s; outline: none;
         }
-        .sf-save { border: none; background: #18181b; color: #fff; }
-        .sf-save:hover { background: #000; }
+        .sf-input::placeholder { color: #94a3b8; }
+        .sf-input:hover:not(:focus):not(.sf-readonly) { border-color: #94a3b8; }
+        .sf-input:focus { border-color: #6366f1; box-shadow: 0 0 0 4px rgba(99,102,241,0.12); }
+        .sf-input.err { border-color: #fb7185; background: #fff1f2; }
+        .sf-input.has-prefix { padding-left: 50px; }
+        .sf-input.has-prefix.short { padding-left: 34px; }
+        .sf-input.mono { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 14px; letter-spacing: 0.5px; }
+        .sf-input.mono::placeholder { letter-spacing: 1px; }
+        .sf-prefix { position: absolute; left: 15px; top: 50%; transform: translateY(-50%); font-size: 14px; color: #94a3b8; pointer-events: none; }
+        .sf-input.sf-readonly { background: #f1f5f9; border-color: #e2e8f0; color: #475569; cursor: default; box-shadow: none; padding-right: 100px; }
+        .sf-input.sf-readonly:focus { border-color: #e2e8f0; box-shadow: none; }
+        .sf-computed { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; letter-spacing: 0.6px; text-transform: uppercase; color: #94a3b8; pointer-events: none; }
+        .sf-select { appearance: none; -webkit-appearance: none; padding-right: 40px; cursor: pointer; }
+        .sf-select.empty { color: #334155; }
+        .sf-caret { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); color: #475569; pointer-events: none; }
+        .sf-textarea { height: auto; min-height: 96px; padding: 13px 15px; resize: vertical; line-height: 1.5; }
+        .sf-err { font-size: 13px; color: #e11d48; font-weight: 500; margin-top: 6px; }
+
+        .sf-actions { display: flex; gap: 14px; justify-content: flex-end; padding-top: 4px; }
+        .sf-btn { height: 48px; padding: 0 26px; border-radius: 11px; font-family: inherit; font-size: 16px; font-weight: 600; cursor: pointer; transition: all 0.15s; display: inline-flex; align-items: center; justify-content: center; gap: 9px; }
+        .sf-save { border: none; background: #4f46e5; color: #fff; box-shadow: 0 4px 12px rgba(79,70,229,0.28); }
+        .sf-save:hover:not(:disabled) { background: #4338ca; transform: translateY(-1px); }
         .sf-save:disabled { opacity: 0.6; cursor: not-allowed; }
-        .sf-cancel { border: 1px solid #e5e7eb; background: #fff; color: #4b5563; }
-        .sf-cancel:hover { background: #f7f7f7; color: #18181b; }
+        .sf-cancel { border: 1px solid #cbd5e1; background: #fff; color: #334155; font-weight: 500; }
+        .sf-cancel:hover:not(:disabled) { background: #f8fafc; color: #0f172a; }
+        .sf-spin { width: 15px; height: 15px; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; border-radius: 50%; animation: sfSpin .7s linear infinite; }
+        @keyframes sfSpin { to { transform: rotate(360deg); } }
 
         .sf-toast {
-          position: fixed; bottom: 28px; right: 28px; padding: 13px 18px; border-radius: 12px;
-          font-family: inherit; font-size: 13px; font-weight: 500; display: flex; align-items: center;
-          gap: 10px; z-index: 9999; box-shadow: 0 8px 28px rgba(16,24,40,0.16); background: #fff;
-          animation: sfToastIn 0.28s cubic-bezier(0.18,0.89,0.32,1.28); max-width: 340px;
+          position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%); padding: 13px 18px; border-radius: 12px;
+          font-family: inherit; font-size: 14px; font-weight: 500; display: flex; align-items: center;
+          gap: 10px; z-index: 9999; box-shadow: 0 10px 30px rgba(15,23,42,0.18); background: #fff;
+          animation: sfToastIn 0.28s cubic-bezier(0.18,0.89,0.32,1.28); max-width: 380px;
         }
-        .sf-toast.success { color: #16a34a; border: 1px solid #bbf7d0; }
-        .sf-toast.error { color: #dc2626; border: 1px solid #fecaca; }
-        .sf-toast-ic {
-          width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center;
-          justify-content: center; font-size: 12px; font-weight: 700; color: #fff; flex-shrink: 0;
-        }
-        .sf-toast-ic.success { background: #22c55e; }
-        .sf-toast-ic.error { background: #ef4444; }
-        @keyframes sfToastIn { from { opacity: 0; transform: translateY(16px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
-        @media (max-width: 640px) {
-          .sf-grid { grid-template-columns: 1fr; }
-          .sf-toast { left: 16px; right: 16px; bottom: 16px; max-width: none; }
+        .sf-toast.success { color: #059669; border: 1px solid #a7f3d0; }
+        .sf-toast.error { color: #e11d48; border: 1px solid #fecdd3; }
+        .sf-toast-ic { width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: #fff; flex-shrink: 0; }
+        .sf-toast-ic.success { background: #10b981; }
+        .sf-toast-ic.error { background: #f43f5e; }
+        @keyframes sfToastIn { from { opacity: 0; transform: translate(-50%, 16px) scale(0.96); } to { opacity: 1; transform: translate(-50%, 0) scale(1); } }
+        @media (max-width: 680px) {
+          .sf-grid { grid-template-columns: 1fr; padding: 20px; }
+          .sf-card-head { padding: 16px 20px; }
+          .sf-actions { flex-direction: column-reverse; }
+          .sf-btn { width: 100%; }
+          .sf-toast { left: 16px; right: 16px; transform: none; max-width: none; animation: none; }
         }
       `}</style>
 
-      <div className="sf-title">Add Staff</div>
-      <div className="sf-sub">Fill in the staff member's details below. An Employee ID is generated automatically on save.</div>
+      <div className="sf-wrap">
+        <div className="sf-topline">
+          <div className="sf-crumb">
+            <span>Staff Directory</span>
+            <span className="sep">/</span>
+            <span className="muted">Add Staff</span>
+          </div>
+          <span className="sf-auto"><span className="dot" />Employee ID generated on save</span>
+        </div>
 
-      <div className="sf-card">
-        <div className="sf-section-title">Personal Details</div>
-        <div className="sf-grid">
-          {field('First Name', 'firstName')}
-          {field('Last Name', 'lastName')}
-          {field('Father Name', 'fatherName')}
+        <div className="sf-header">
+          <h1 className="sf-title">Add Staff</h1>
+          <div className="sf-sub">Fill in the staff member's details below. An Employee ID is generated automatically on save.</div>
+        </div>
+
+        {Section({ n: 1, title: 'Personal Details', right: '* Required fields', children: <>
+          {field('First Name', 'firstName', { placeholder: 'Enter first name' })}
+          {field('Last Name', 'lastName', { placeholder: 'Enter last name' })}
+          {field('Father Name', 'fatherName', { placeholder: "Enter father's full name" })}
           {field('Date of Birth', 'dateOfBirth', { type: 'date' })}
           {field('Gender', 'gender', { type: 'select', options: ['Male', 'Female', 'Other'] })}
           {field('Marital Status', 'maritalStatus', { type: 'select', options: ['Single', 'Married', 'Other'] })}
-          {field('Age', 'age', { type: 'number', readOnly: true, placeholder: 'Auto from DOB' })}
-          {field('Aadhaar', 'aadhaar')}
-          {field('PAN', 'pan')}
-          <div className="sf-field full">
-            {field('Permanent Address', 'permanentAddress', { type: 'textarea' })}
-          </div>
-        </div>
-      </div>
+          {field('Age', 'age', { type: 'number', readOnly: true, placeholder: 'Auto from DOB', computed: true })}
+          {field('Aadhaar Number', 'aadhaar', { placeholder: 'XXXX - XXXX - XXXX', mono: true })}
+          {field('PAN', 'pan', { placeholder: 'ABCDE1234F', mono: true })}
+          {field('Permanent Address', 'permanentAddress', { type: 'textarea', full: true, placeholder: 'Enter complete residential address with PIN code…' })}
+        </> })}
 
-      <div className="sf-card">
-        <div className="sf-section-title">Employment Details</div>
-        <div className="sf-grid">
-          {field('Department', 'department')}
-          {field('Designation', 'designation')}
-          {field('Salary (₹ / month)', 'salary', { type: 'number' })}
-          {field('Reporting Manager', 'reportingManager')}
+        {Section({ n: 2, title: 'Employment Details', right: 'Role, pay & tenure', children: <>
+          {field('Department', 'department', { placeholder: 'e.g. Consulting' })}
+          {field('Designation', 'designation', { placeholder: 'e.g. Senior Consultant' })}
+          {field('Salary (₹ / month)', 'salary', { type: 'number', prefix: '₹', placeholder: '50,000' })}
+          {field('Reporting Manager', 'reportingManager', { placeholder: 'Manager name' })}
           {field('Date of Joining', 'dateOfJoining', { type: 'date' })}
-          {field('Date of Exit', 'dateOfExit', { type: 'date' })}
+          {field('Date of Exit', 'dateOfExit', { type: 'date', hint: '(leave blank if active)' })}
           {field('Employee Status', 'employeeStatus', { type: 'select', options: ['Active', 'Inactive'] })}
           {field('Employment Type', 'employmentType', { type: 'select', options: ['Full-time', 'Part-time', 'Contract', 'Intern'] })}
-          {field('Source of Hire', 'sourceOfHire')}
+          {field('Source of Hire', 'sourceOfHire', { placeholder: 'e.g. Referral, LinkedIn' })}
           <Field
             label="Current Experience"
             name="currentExperience"
@@ -307,41 +354,39 @@ const Staffform = () => {
             error={errors.currentExperience}
             onChange={() => {}}
             readOnly
+            computed
             placeholder="Auto from joining date"
           />
-          {field('Total Experience (yrs)', 'totalExperience', { type: 'number' })}
-        </div>
-      </div>
+          {field('Total Experience (yrs)', 'totalExperience', { type: 'number', placeholder: 'e.g. 5' })}
+        </> })}
 
-      <div className="sf-card">
-        <div className="sf-section-title">Contact Details</div>
-        <div className="sf-grid">
-          {field('Work Email Address', 'email', { type: 'email' })}
-          {field('Work Phone Number', 'workPhoneNumber', { type: 'tel' })}
-          {field('Personal Mobile Number', 'personalMobileNumber', { type: 'tel' })}
-          {field('Personal Email Address', 'personalEmailAddress', { type: 'email' })}
-        </div>
-      </div>
+        {Section({ n: 3, title: 'Contact Details', right: 'Work & personal', children: <>
+          {field('Work Email Address', 'email', { type: 'email', placeholder: 'name@company.com' })}
+          {field('Work Phone Number', 'workPhoneNumber', { type: 'tel', prefix: '+91', placeholder: '98765 43210' })}
+          {field('Personal Mobile Number', 'personalMobileNumber', { type: 'tel', prefix: '+91', placeholder: '98765 43210' })}
+          {field('Personal Email Address', 'personalEmailAddress', { type: 'email', placeholder: 'name@gmail.com' })}
+        </> })}
 
-      <div className="sf-card">
-        <div className="sf-section-title">Bank Details</div>
-        <div className="sf-grid">
+        {Section({ n: 4, title: 'Bank Details', right: 'For salary payouts', children: <>
           {field('Payment Mode', 'paymentMode', { type: 'select', options: ['Bank Transfer', 'Cash', 'Cheque'] })}
           {field('Bank Account Type', 'bankAccountType', { type: 'select', options: ['Savings', 'Current'] })}
-          {field('Bank Holder Name', 'bankHolderName')}
-          {field('Bank Name', 'bankName')}
-          {field('Account Number', 'accountNumber')}
-          {field('IFSC Code', 'ifscCode')}
-        </div>
-      </div>
+          {field('Bank Holder Name', 'bankHolderName', { placeholder: 'Name as on bank account' })}
+          {field('Bank Name', 'bankName', { placeholder: 'e.g. HDFC Bank' })}
+          {field('Account Number', 'accountNumber', { placeholder: 'Account number', mono: true })}
+          {field('IFSC Code', 'ifscCode', { placeholder: 'HDFC0001234', mono: true })}
+        </> })}
 
-      <div className="sf-actions">
-        <button className="sf-btn sf-cancel" onClick={() => navigate('/staff')} disabled={submitting}>
-          Cancel
-        </button>
-        <button className="sf-btn sf-save" onClick={handleSubmit} disabled={submitting}>
-          {submitting ? 'Saving…' : 'Save Staff'}
-        </button>
+        <div className="sf-actions">
+          <button type="button" className="sf-btn sf-cancel" onClick={() => navigate('/staff')} disabled={submitting}>
+            Cancel
+          </button>
+          <button type="button" className="sf-btn sf-save" onClick={handleSubmit} disabled={submitting}>
+            {submitting
+              ? <span className="sf-spin" />
+              : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>}
+            {submitting ? 'Saving…' : 'Save Staff Member'}
+          </button>
+        </div>
       </div>
 
       {toast && (

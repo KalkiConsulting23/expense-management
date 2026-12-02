@@ -24,6 +24,11 @@ const Lendingform   = lazy(() => import('./assets/lendingform'))
 const Staff         = lazy(() => import('./assets/staff'))
 const Staffform     = lazy(() => import('./assets/staffform'))
 const Attendance    = lazy(() => import('./assets/Attendance'))
+const Customers     = lazy(() => import('./assets/customer'))
+const Companies     = lazy(() => import('./assets/companies'))
+const Invoices      = lazy(() => import('./assets/invoices'))
+const Support       = lazy(() => import('./assets/Support'))
+const Home          = lazy(() => import('./assets/Home'))
 
 const PageLoader = () => (
   <div style={{
@@ -225,7 +230,8 @@ function SignedInApp() {
             <Navbar />
             <div style={{ minHeight: '100vh', background: '#f7f7f8' }}>
               <Routes>
-                <Route path="/"               element={<Projectanl />} />
+                <Route path="/"               element={<Home />} />
+                <Route path="/home"           element={<Navigate to="/" replace />} />
                 <Route path="/employeetable"  element={<EmployeeTable />} />
                 <Route path="/employee"       element={<Employee />} />
 
@@ -252,6 +258,12 @@ function SignedInApp() {
                 <Route path="/staffform"      element={<Staffform />} />
 
                 <Route path="/attendance"     element={<Attendance />} />
+
+                <Route path="/customers"      element={<Customers />} />
+                <Route path="/companies"      element={<Companies />} />
+                <Route path="/invoices"       element={<Invoices />} />
+
+                <Route path="/support"        element={<Support />} />
 
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>

@@ -16,13 +16,24 @@ const INTL_CURRENCIES = [
 
 const API_BASE = import.meta.env.VITE_API_BASE;
 const GST_RATE = 0.18;
-const PROJECT_CACHE_KEY = 'local_project_data_cache';
+const PROJECT_CACHE_KEY = "local_project_data_cache";
 
 const typeConfig = {
-  hourly:  { icon: "⏱", label: "Hourly" },
-  daily:   { icon: "☀️", label: "Daily" },
-  monthly: { icon: "📅", label: "Monthly" },
+  hourly:  { icon: "⏱️", label: "Hourly",  sub: "Per-hour basis" },
+  daily:   { icon: "🪙", label: "Daily",   sub: "Daily rate" },
+  monthly: { icon: "📅", label: "Monthly", sub: "Monthly retainer" },
 };
+
+const SCOPES = [
+  { value: "domestic",      icon: "🏠", label: "Domestic",      badge: "INR (₹)" },
+  { value: "international", icon: "🌐", label: "International", badge: "Multi-fx" },
+];
+
+// Avatar palette for the staff picker (bg / text)
+const AVATAR_TONES = [
+  ["#d1fae5", "#065f46"], ["#dbeafe", "#1e40af"], ["#f3e8ff", "#6b21a8"],
+  ["#fef3c7", "#92400e"], ["#ffe4e6", "#9f1239"], ["#cffafe", "#155e75"],
+];
 
 // Shared blank-form shape so every reset stays consistent
 const BLANK_FORM = {
@@ -31,7 +42,7 @@ const BLANK_FORM = {
   startDate: "", endDate: "", expectedAmount: "",
   defaultHourlyRate: "", defaultDailyRate: "",
   daysCycle: "30",
-  // Tax (domestic only): amount entered is before GST
+  // Tax: amount entered is before GST
   gstApplicable: true,
   tdsPercent: "",
   // International: ₹ per 1 unit of the currency — the starting rate for each month
@@ -60,6 +71,10 @@ const addMinutes = (hhmm, mins) => {
   return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
 };
 const staffName = (s) => `${s.firstName || ""} ${s.lastName || ""}`.trim() || s.employeeId || "Staff";
+const staffInitials = (s) => {
+  const parts = staffName(s).split(/\s+/).filter(Boolean);
+  return ((parts[0]?.[0] || "") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase() || "S";
+};
 
 // Preview helper: how many months forward this cycle pushes earned income
 const monthsForwardPreview = (cycle) => {
@@ -67,6 +82,17 @@ const monthsForwardPreview = (cycle) => {
   if (!c || c <= 15) return 0;
   return Math.floor(c / 30);
 };
+
+const PlusIcon = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+    <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
+  </svg>
+);
+const InfoIcon = () => (
+  <svg className="ap-hint-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="9" /><path d="M12 16v-4M12 8h.01" />
+  </svg>
+);
 
 const AddProject = () => {
   const navigate = useNavigate();
@@ -199,7 +225,7 @@ const AddProject = () => {
     const errs = validate();
     if (Object.keys(errs).length) {
       setErrors(errs);
-      showToast('error', 'Please fix the highlighted fields.');
+      showToast("error", "Please fix the highlighted fields.");
       return;
     }
 
@@ -241,15 +267,14 @@ const AddProject = () => {
 
     setLoading(true);
     try {
-      // Replaced old custom apiFetch hook layer with clean native fetch code
-       const res = await fetch(`${API_BASE}/project/add`, {
+      const res = await fetch(`${API_BASE}/project/add`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       if (!res.ok) {
         const errData = await res.json();
-        showToast('error', errData.message || 'Server error. Please try again.');
+        showToast("error", errData.message || "Server error. Please try again.");
         return;
       }
       await res.json();
@@ -265,7 +290,7 @@ const AddProject = () => {
         navigate("/projecttable");
       }, 2800);
     } catch (err) {
-      showToast('error', 'Network error — is the server running?');
+      showToast("error", "Network error — is the server running?");
     } finally {
       setLoading(false);
     }
@@ -301,26 +326,31 @@ const AddProject = () => {
   const taxInvoice = taxBase + taxGst;
   const taxReceivable = taxInvoice - taxTds;
 
+  // Small helper so every field renders label / error the same way
+  const ErrorLine = ({ msg }) => (msg ? <div className="ap-err" role="alert">{msg}</div> : null);
+
   const taxBlock = (
-    <div className="ap-gst-wrap">
-      <label className="ap-gst-row">
+    <div className="ap-stack-sm">
+      <label className="ap-check">
         <input
           type="checkbox"
           name="gstApplicable"
           checked={formData.gstApplicable}
           onChange={(e) => setFormData((p) => ({ ...p, gstApplicable: e.target.checked }))}
-          style={{ display: "none" }}
         />
-        <span className={`ap-gst-box${formData.gstApplicable ? " checked" : ""}`}>
-          {formData.gstApplicable && "✓"}
+        <span className="ap-check-box" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
         </span>
-        <span className="ap-gst-label">Add GST (18%) on the invoice</span>
+        <span className="ap-check-label">Add GST (18%) on the invoice</span>
       </label>
 
       <div className="ap-field" style={{ maxWidth: 220 }}>
-        <div className="ap-label">TDS <span style={{ color: "#9ca3af", fontWeight: 400 }}>(deducted by client)</span></div>
-        <div className="ap-prefix-wrap">
+        <label className="ap-label" htmlFor="tds-percent">
+          TDS <span className="ap-muted">(deducted by client)</span>
+        </label>
+        <div className="ap-affix">
           <input
+            id="tds-percent"
             className={`ap-input${errors.tdsPercent ? " err" : ""}`}
             name="tdsPercent"
             type="number"
@@ -330,24 +360,27 @@ const AddProject = () => {
             value={formData.tdsPercent}
             onChange={handleChange}
             placeholder="e.g. 2 or 10"
-            style={{ paddingRight: 34 }}
+            style={{ paddingRight: 36 }}
           />
           <span className="ap-suffix">%</span>
         </div>
-        {errors.tdsPercent && <div className="ap-err">⚠ {errors.tdsPercent}</div>}
+        <ErrorLine msg={errors.tdsPercent} />
       </div>
 
       {isIntl && Number(baseVal) > 0 && !(startRate > 0) && (formData.gstApplicable || Number(formData.tdsPercent) > 0) && (
-        <div className="ap-gst-hint">GST and TDS are worked out in ₹ once you set the month's exchange rate.</div>
+        <div className="ap-hint"><InfoIcon /><span>GST and TDS are worked out in ₹ once you set the month's exchange rate.</span></div>
       )}
       {taxBase > 0 && (formData.gstApplicable || Number(formData.tdsPercent) > 0) && (
-        <div className="ap-gst-hint">
-          For <strong>₹{fmt(taxBase)}{unit}</strong>
-          {isIntl && <> ({sym}{fmt(Number(baseVal))} × ₹{fmt(startRate)})</>}:
-          {formData.gstApplicable && <> + GST ₹{fmt(taxGst)}</>}
-          {" "}= Invoice <strong>₹{fmt(taxInvoice)}</strong>
-          {Number(formData.tdsPercent) > 0 && <> · − TDS {formData.tdsPercent}% ₹{fmt(taxTds)}</>}
-          {" "}→ To be received <strong>₹{fmt(taxReceivable)}</strong>
+        <div className="ap-hint">
+          <InfoIcon />
+          <span>
+            For <strong>₹{fmt(taxBase)}{unit}</strong>
+            {isIntl && <> ({sym}{fmt(Number(baseVal))} × ₹{fmt(startRate)})</>}:
+            {formData.gstApplicable && <> + GST ₹{fmt(taxGst)}</>}
+            {" "}= Invoice <strong>₹{fmt(taxInvoice)}</strong>
+            {Number(formData.tdsPercent) > 0 && <> · − TDS {formData.tdsPercent}% ₹{fmt(taxTds)}</>}
+            {" "}→ To be received <strong>₹{fmt(taxReceivable)}</strong>
+          </span>
         </div>
       )}
     </div>
@@ -450,30 +483,33 @@ const AddProject = () => {
 
   // ─── International: currency + your own exchange rate ───
   const currencyPicker = (
-    <div className="ap-field">
-      <div className="ap-label">
-        Billing Currency <span className="ap-required">*</span>
-      </div>
-      <div className="ap-cur-group">
-        {INTL_CURRENCIES.map((c) => (
-          <button
-            key={c.value}
-            className={`ap-cur-btn${formData.currency === c.value ? " active" : ""}`}
-            onClick={() => setFormData((p) => ({ ...p, currency: c.value }))}
-            type="button"
-          >
-            <strong>{c.symbol}</strong> {c.label}
-          </button>
-        ))}
+    <div className="ap-stack-sm">
+      <div className="ap-field">
+        <div className="ap-label" id="cur-label">Billing Currency <span className="ap-required">*</span></div>
+        <div className="ap-pills" role="radiogroup" aria-labelledby="cur-label">
+          {INTL_CURRENCIES.map((c) => (
+            <button
+              key={c.value}
+              role="radio"
+              aria-checked={formData.currency === c.value}
+              className={`ap-pill${formData.currency === c.value ? " active" : ""}`}
+              onClick={() => setFormData((p) => ({ ...p, currency: c.value }))}
+              type="button"
+            >
+              <strong>{c.symbol}</strong> {c.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      <div className="ap-field" style={{ maxWidth: 260, marginTop: 14 }}>
-        <div className="ap-label">
-          Exchange Rate <span style={{ color: "#9ca3af", fontWeight: 400 }}>(₹ for 1 {formData.currency})</span>
-        </div>
-        <div className="ap-prefix-wrap">
+      <div className="ap-field" style={{ maxWidth: 260 }}>
+        <label className="ap-label" htmlFor="fx-rate">
+          Exchange Rate <span className="ap-muted">(₹ for 1 {formData.currency})</span>
+        </label>
+        <div className="ap-affix">
           <span className="ap-prefix">₹</span>
           <input
+            id="fx-rate"
             className={`ap-input has-prefix${errors.defaultFxRate ? " err" : ""}`}
             name="defaultFxRate"
             type="number"
@@ -484,40 +520,73 @@ const AddProject = () => {
             placeholder="e.g. 83.50"
           />
         </div>
-        {errors.defaultFxRate && <div className="ap-err">⚠ {errors.defaultFxRate}</div>}
+        <ErrorLine msg={errors.defaultFxRate} />
       </div>
-      <div className="ap-usd-hint">
-        Starting rate for each month — you can change the rate for every month in the Project Tracker.
-        {Number(baseVal) > 0 && startRate > 0 && (
-          <> Now: {sym}{fmt(Number(baseVal))}{unit} × ₹{fmt(startRate)} = <strong>₹{fmt(Number(baseVal) * startRate)}</strong>{unit}</>
-        )}
+      <div className="ap-hint">
+        <InfoIcon />
+        <span>
+          Starting rate for each month — you can change the rate for every month in the Project Tracker.
+          {Number(baseVal) > 0 && startRate > 0 && (
+            <> Now: {sym}{fmt(Number(baseVal))}{unit} × ₹{fmt(startRate)} = <strong>₹{fmt(Number(baseVal) * startRate)}</strong>{unit}</>
+          )}
+        </span>
       </div>
     </div>
   );
+
 
   return (
     <>
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-        input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; }
-        input[type=number] { -moz-appearance: textfield; }
-        .ap-page { min-height: 100vh; background: #f7f7f8; display: flex; align-items: flex-start; justify-content: center; padding: 32px 16px 60px; font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
-        .ap-card { width: 100%; max-width: 560px; background: #ffffff; border: 1px solid #ececec; border-radius: 16px; padding: 32px 36px; box-shadow: 0 1px 3px rgba(16,24,40,0.04); }
-        .ap-eyebrow { font-size: 11px; font-weight: 500; letter-spacing: 0.4px; text-transform: uppercase; color: #9ca3af; margin-bottom: 6px; }
-        .ap-heading { font-size: 26px; font-weight: 600; color: #18181b; margin: 0 0 4px; line-height: 1.2; letter-spacing: -0.4px; }
-        .ap-sub { font-size: 13.5px; color: #6b7280; margin-bottom: 24px; }
-        .ap-divider-top { height: 1px; background: #f1f1f1; margin-bottom: 24px; }
-        .ap-label { font-size: 12px; font-weight: 500; color: #4b5563; letter-spacing: 0.2px; margin-bottom: 7px; display: flex; align-items: center; gap: 8px; }
-        .ap-required { color: #dc2626; }
-        .ap-fx-badge { font-size: 10px; font-weight: 600; letter-spacing: 0.3px; padding: 2px 8px; border-radius: 20px; text-transform: none; }
-        .ap-fx-live { color: #16834a; background: #f0fdf4; }
-        .ap-fx-loading { color: #6b7280; background: #f3f4f6; }
-        .ap-fx-fallback { color: #b45309; background: #fffbeb; }
-        .ap-input { width: 100%; padding: 11px 14px; border-radius: 10px; border: 1px solid #ececec; background: #fafafa; color: #18181b; font-size: 14px; font-family: 'Inter', sans-serif; outline: none; transition: border-color 0.18s, background 0.18s, box-shadow 0.18s; }
-        .ap-input::placeholder { color: #b0b0b5; }
-        .ap-input:focus { border-color: #18181b; background: #fff; box-shadow: 0 0 0 3px rgba(24,24,27,0.06); }
-        .ap-input.err { border-color: #dc2626; background: #fef2f2; }
+
+        .ap-page {
+          --brand-50: #eef2ff; --brand-100: #e0e7ff; --brand-500: #6366f1; --brand-600: #4f46e5; --brand-700: #4338ca;
+          --s-50: #f8fafc; --s-100: #f1f5f9; --s-200: #e2e8f0; --s-300: #cbd5e1; --s-400: #94a3b8;
+          --s-500: #64748b; --s-600: #475569; --s-700: #334155; --s-900: #0f172a;
+          --danger: #e11d48; --danger-bg: #fff1f2;
+          min-height: 100vh; background: var(--s-50); color: var(--s-700);
+          padding: 40px 24px 72px; font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+          -webkit-font-smoothing: antialiased;
+        }
+        .ap-page *, .ap-page *::before, .ap-page *::after { box-sizing: border-box; }
+        .ap-page input[type=number]::-webkit-inner-spin-button,
+        .ap-page input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+        .ap-page input[type=number] { -moz-appearance: textfield; }
+        .ap-wrap { max-width: 672px; margin: 0 auto; }
+
+        /* breadcrumb */
+        .ap-crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--brand-600); }
+        .ap-crumbs button { all: unset; cursor: pointer; color: var(--brand-700); }
+        .ap-crumbs button:hover { text-decoration: underline; }
+        .ap-crumbs button:focus-visible { outline: 2px solid var(--brand-500); outline-offset: 3px; border-radius: 3px; }
+        .ap-crumbs .sep { color: var(--s-300); }
+        .ap-crumbs .cur { color: var(--s-500); font-weight: 500; }
+
+        /* card */
+        .ap-card { background: #fff; border: 1px solid var(--s-200); border-radius: 16px; box-shadow: 0 1px 2px rgba(15,23,42,.05); overflow: hidden; }
+        .ap-card-head { padding: 32px 32px 24px; border-bottom: 1px solid var(--s-100); }
+        .ap-eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--s-400); margin-bottom: 6px; }
+        .ap-heading { font-size: 24px; font-weight: 700; letter-spacing: -.02em; color: var(--s-900); line-height: 1.2; margin: 0; }
+        .ap-sub { font-size: 14px; color: var(--s-500); margin: 4px 0 0; }
+        .ap-body { padding: 32px; display: flex; flex-direction: column; gap: 28px; }
+
+        /* fields */
+        .ap-field { display: flex; flex-direction: column; min-width: 0; }
+        .ap-label { display: block; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--s-700); margin-bottom: 8px; }
+        .ap-label.sm { font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; margin-bottom: 6px; }
+        .ap-required { color: var(--danger); font-weight: 600; }
+        .ap-muted { color: var(--s-400); font-weight: 400; letter-spacing: 0; text-transform: none; }
+        .ap-input {
+          width: 100%; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--s-200); background: #fff;
+          color: var(--s-900); font: inherit; font-size: 14px; outline: none;
+          transition: border-color .15s, box-shadow .15s;
+        }
+        .ap-input::placeholder { color: var(--s-400); }
+        .ap-input:hover:not(:focus) { border-color: var(--s-300); }
+        .ap-input:focus { border-color: var(--brand-500); box-shadow: 0 0 0 3px rgba(99,102,241,.18); }
+        .ap-input.err { border-color: var(--danger); background: var(--danger-bg); }
+        .ap-input.err:focus { box-shadow: 0 0 0 3px rgba(225,29,72,.14); }
         .ap-input.has-prefix { padding-left: 34px; }
         .ap-prefix-wrap { position: relative; display: flex; align-items: center; }
         .ap-prefix { position: absolute; left: 13px; font-size: 14px; color: #9ca3af; pointer-events: none; z-index: 1; }
@@ -588,86 +657,151 @@ const AddProject = () => {
         .ap-spinner { width: 13px; height: 13px; border: 2px solid rgba(255,255,255,0.35); border-top-color: #fff; border-radius: 50%; display: inline-block; animation: spin 0.7s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
 
-        /* ── Interactive polish ── */
-        .ap-type-btn:active, .ap-cur-btn:active, .ap-scope-btn:active { transform: scale(0.97); }
-        .ap-type-btn.active, .ap-cur-btn.active, .ap-scope-btn.active { box-shadow: 0 0 0 3px rgba(24,24,27,0.05); }
-        .ap-input:hover:not(:focus) { border-color: #d1d5db; }
-        .ap-gst-box:active { transform: scale(0.9); }
-        @keyframes pop { 0% { transform: scale(0); } 60% { transform: scale(1.25); } 100% { transform: scale(1); } }
-        .ap-gst-box.checked { animation: pop 0.22s ease; }
+        /* small stacks + input with a prefix / suffix */
+        .ap-stack-sm { display: flex; flex-direction: column; gap: 14px; }
+        .ap-affix { position: relative; display: flex; align-items: center; }
 
-        /* ── Toast (errors — bottom right) ── */
-        .ap-toast { position: fixed; bottom: 28px; right: 28px; padding: 13px 18px; border-radius: 12px; font-family: 'Inter', sans-serif; font-size: 13px; font-weight: 500; display: flex; align-items: center; gap: 10px; z-index: 9999; box-shadow: 0 8px 28px rgba(16,24,40,0.16); animation: toastIn 0.28s cubic-bezier(0.18,0.89,0.32,1.28); max-width: 340px; }
-        .ap-toast.error   { background: #ffffff; color: #dc2626; border: 1px solid #fecaca; }
-        .ap-toast-ic { width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: #fff; flex-shrink: 0; background: #ef4444; }
-        @keyframes toastIn { from { opacity: 0; transform: translateY(16px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
+        /* hint strip */
+        .ap-hint { display: flex; align-items: flex-start; gap: 9px; margin-top: 0; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--s-100); background: var(--s-50); font-size: 12px; line-height: 1.55; color: var(--s-500); }
+        .ap-hint strong { color: var(--s-900); font-weight: 600; }
+        .ap-hint-ic { color: var(--brand-500); flex-shrink: 0; margin-top: 2px; }
+        .ap-field > .ap-hint { margin-top: 8px; }
 
-        /* ── Full-screen success overlay ── */
-        .ap-overlay {
-          position: fixed; inset: 0; z-index: 10000;
-          display: flex; align-items: center; justify-content: center;
-          background: rgba(247,247,248,0.72);
-          backdrop-filter: blur(10px) saturate(1.1);
-          -webkit-backdrop-filter: blur(10px) saturate(1.1);
-          animation: ovFade 0.4s ease forwards;
-          font-family: 'Inter', sans-serif;
-        }
-        @keyframes ovFade { from { opacity: 0; } to { opacity: 1; } }
+        /* option cards (scope + billing type) */
+        .ap-opts { display: grid; gap: 12px; }
+        .ap-opts.two { grid-template-columns: 1fr 1fr; }
+        .ap-opts.three { grid-template-columns: repeat(3, 1fr); }
+        .ap-opt { position: relative; display: flex; cursor: pointer; background: #fff; border: 1px solid var(--s-200); border-radius: 12px; transition: border-color .15s, background .15s, box-shadow .15s; }
+        .ap-opt:hover { border-color: var(--s-300); background: var(--s-50); }
+        .ap-opt input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+        .ap-opt.active { border-color: var(--brand-600); background: rgba(238,242,255,.55); box-shadow: inset 0 0 0 1px var(--brand-600); }
+        .ap-opt:has(input:focus-visible) { box-shadow: 0 0 0 3px rgba(99,102,241,.3); }
+        .ap-opt.active:has(input:focus-visible) { box-shadow: inset 0 0 0 1px var(--brand-600), 0 0 0 3px rgba(99,102,241,.3); }
+        .ap-scope { align-items: center; justify-content: space-between; gap: 10px; padding: 14px; }
+        .ap-scope-l { display: flex; align-items: center; gap: 12px; font-size: 14px; font-weight: 600; color: var(--s-700); }
+        .ap-opt.active .ap-scope-l { color: var(--s-900); }
+        .ap-radio { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--s-300); background: #fff; flex-shrink: 0; position: relative; transition: border-color .15s; }
+        .ap-opt.active .ap-radio { border-color: var(--brand-600); }
+        .ap-opt.active .ap-radio::after { content: ''; position: absolute; inset: 3px; border-radius: 50%; background: var(--brand-600); }
+        .ap-badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 6px; color: var(--s-500); background: var(--s-100); white-space: nowrap; }
+        .ap-opt.active .ap-badge { color: var(--brand-700); background: rgba(224,231,255,.8); }
+        .ap-type { flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 14px 10px; gap: 2px; }
+        .ap-type-ic { font-size: 18px; line-height: 1; margin-bottom: 4px; }
+        .ap-type-t { font-size: 12.5px; font-weight: 700; color: var(--s-700); }
+        .ap-type-s { font-size: 11px; color: var(--s-400); }
+        .ap-opt.active .ap-type-t { color: var(--brand-700); }
+        .ap-opt.active .ap-type-s { color: var(--brand-600); font-weight: 500; }
 
-        .ap-ov-panel {
-          position: relative;
-          width: 100%; max-width: 380px; margin: 0 20px;
-          background: rgba(255,255,255,0.85);
-          border: 1px solid rgba(255,255,255,0.9);
-          border-radius: 24px;
-          padding: 40px 36px 32px;
-          text-align: center;
-          box-shadow: 0 24px 80px rgba(16,24,40,0.18), 0 2px 8px rgba(16,24,40,0.06);
-          animation: panelIn 0.5s cubic-bezier(0.18,0.89,0.32,1.28) forwards;
-          overflow: hidden;
-        }
-        @keyframes panelIn { from { opacity: 0; transform: translateY(18px) scale(0.95); } to { opacity: 1; transform: translateY(0) scale(1); } }
+        /* currency pills */
+        .ap-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+        .ap-pill { display: inline-flex; align-items: center; gap: 5px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--s-200); background: #fff; color: var(--s-600); font: inherit; font-size: 13px; cursor: pointer; transition: border-color .15s, background .15s, color .15s; }
+        .ap-pill:hover { border-color: var(--s-300); background: var(--s-50); }
+        .ap-pill.active { border-color: var(--brand-600); background: var(--brand-50); color: var(--brand-700); font-weight: 600; }
+        .ap-pill:focus-visible { outline: 2px solid var(--brand-500); outline-offset: 2px; }
 
-        /* soft radial glow behind the tick */
-        .ap-ov-glow {
-          position: absolute; top: -40px; left: 50%; transform: translateX(-50%);
-          width: 260px; height: 260px; border-radius: 50%;
-          background: radial-gradient(circle, rgba(34,197,94,0.16) 0%, rgba(34,197,94,0) 70%);
-          pointer-events: none;
-        }
+        /* section header (billing settings / team) */
+        .ap-section { display: flex; flex-direction: column; gap: 18px; }
+        .ap-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+        .ap-sec-title { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--s-900); }
+        .ap-optional { font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--s-500); background: var(--s-100); padding: 2px 8px; border-radius: 999px; }
+        .ap-sec-aside { font-size: 12px; color: var(--s-400); }
+        .ap-divided { padding-top: 24px; border-top: 1px solid var(--s-100); }
+        .ap-panel { background: rgba(248,250,252,.9); border: 1px solid var(--s-200); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+        .ap-panel-note { font-size: 11.5px; line-height: 1.55; color: var(--s-500); margin: 0; }
+        .ap-panel .ap-input { background: #fff; }
 
-        /* check badge */
+        /* GST checkbox */
+        .ap-check { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; width: fit-content; position: relative; user-select: none; }
+        .ap-check input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+        .ap-check-box { width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid var(--s-300); background: #fff; display: flex; align-items: center; justify-content: center; color: #fff; flex-shrink: 0; transition: background .15s, border-color .15s; }
+        .ap-check-box svg { opacity: 0; transform: scale(.6); transition: opacity .15s, transform .15s; }
+        .ap-check input:checked + .ap-check-box { background: var(--brand-600); border-color: var(--brand-600); }
+        .ap-check input:checked + .ap-check-box svg { opacity: 1; transform: scale(1); }
+        .ap-check input:focus-visible + .ap-check-box { box-shadow: 0 0 0 3px rgba(99,102,241,.3); }
+        .ap-check-label { font-size: 13px; font-weight: 500; color: var(--s-600); }
+
+        /* staff */
+        .ap-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+        .ap-chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px 4px 11px; border-radius: 999px; background: var(--brand-50); border: 1px solid var(--brand-100); color: var(--brand-700); font-size: 12.5px; font-weight: 500; }
+        .ap-chip button { border: none; background: transparent; color: var(--brand-600); cursor: pointer; font-size: 16px; line-height: 1; padding: 0 4px; border-radius: 50%; }
+        .ap-chip button:hover { color: var(--danger); }
+        .ap-chip button:focus-visible { outline: 2px solid var(--brand-500); }
+        .ap-staff-list { border: 1px solid var(--s-200); border-radius: 12px; max-height: 248px; overflow-y: auto; background: #fff; }
+        .ap-staff { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; cursor: pointer; border-bottom: 1px solid var(--s-100); transition: background .12s; }
+        .ap-staff:last-child { border-bottom: none; }
+        .ap-staff:hover { background: var(--s-50); }
+        .ap-staff-l { display: flex; align-items: center; gap: 12px; min-width: 0; }
+        .ap-staff .ap-check-box { border-radius: 4px; width: 16px; height: 16px; }
+        .ap-staff input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+        .ap-staff input:checked + .ap-check-box { background: var(--brand-600); border-color: var(--brand-600); }
+        .ap-staff input:checked + .ap-check-box svg { opacity: 1; transform: scale(1); }
+        .ap-staff input:focus-visible + .ap-check-box { box-shadow: 0 0 0 3px rgba(99,102,241,.3); }
+        .ap-avatar { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; }
+        .ap-staff-name { font-size: 14px; font-weight: 500; color: var(--s-700); line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .ap-staff.on .ap-staff-name { font-weight: 600; color: var(--s-900); }
+        .ap-staff-meta { font-size: 11px; color: var(--s-400); margin-top: 1px; }
+        .ap-staff-rate { font-size: 12px; font-weight: 500; color: var(--s-400); white-space: nowrap; }
+        .ap-staff.on .ap-staff-rate { color: var(--s-500); }
+        .ap-staff-empty { padding: 18px 14px; font-size: 12.5px; color: var(--s-400); text-align: center; }
+
+        /* actions */
+        .ap-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 24px; border-top: 1px solid var(--s-100); }
+        .ap-note { font-size: 12px; color: var(--s-400); }
+        .ap-btns { display: flex; gap: 10px; }
+        .ap-btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 22px; border-radius: 8px; border: none; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; transition: background .15s, box-shadow .15s; }
+        .ap-btn:focus-visible { outline: 2px solid var(--brand-500); outline-offset: 2px; }
+        .ap-btn.ghost { background: transparent; color: var(--s-600); }
+        .ap-btn.ghost:hover { background: var(--s-100); color: var(--s-900); }
+        .ap-btn.primary { background: var(--brand-600); color: #fff; box-shadow: 0 1px 2px rgba(79,70,229,.35); padding: 10px 24px; }
+        .ap-btn.primary:hover:not(:disabled) { background: var(--brand-700); }
+        .ap-btn.primary:active:not(:disabled) { background: #3730a3; }
+        .ap-btn.primary:disabled { opacity: .6; cursor: not-allowed; }
+        .ap-spinner { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; border-radius: 50%; display: inline-block; animation: ap-spin .7s linear infinite; }
+        @keyframes ap-spin { to { transform: rotate(360deg); } }
+
+        /* error toast */
+        .ap-toast { position: fixed; bottom: 28px; right: 28px; z-index: 9999; max-width: 340px; display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 12px; background: #fff; color: var(--danger); border: 1px solid #fecdd3; font-family: 'Inter', sans-serif; font-size: 13px; font-weight: 500; box-shadow: 0 8px 28px rgba(15,23,42,.16); animation: ap-toast-in .25s ease-out; }
+        .ap-toast-ic { width: 20px; height: 20px; border-radius: 50%; background: var(--danger); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex-shrink: 0; }
+        @keyframes ap-toast-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+
+        /* success overlay */
+        .ap-overlay { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center; background: rgba(248,250,252,.75); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); animation: ap-fade .35s ease forwards; font-family: 'Inter', sans-serif; }
+        @keyframes ap-fade { from { opacity: 0; } to { opacity: 1; } }
+        .ap-ov-panel { position: relative; width: 100%; max-width: 380px; margin: 0 20px; background: rgba(255,255,255,.92); border: 1px solid #fff; border-radius: 24px; padding: 40px 36px 32px; text-align: center; box-shadow: 0 24px 80px rgba(15,23,42,.18), 0 2px 8px rgba(15,23,42,.06); animation: ap-panel .45s cubic-bezier(.18,.89,.32,1.28) forwards; overflow: hidden; }
+        @keyframes ap-panel { from { opacity: 0; transform: translateY(18px) scale(.95); } to { opacity: 1; transform: none; } }
+        .ap-ov-glow { position: absolute; top: -40px; left: 50%; transform: translateX(-50%); width: 260px; height: 260px; border-radius: 50%; background: radial-gradient(circle, rgba(79,70,229,.14) 0%, rgba(79,70,229,0) 70%); pointer-events: none; }
         .ap-ov-check { position: relative; width: 76px; height: 76px; margin: 0 auto 22px; }
         .ap-ov-check > svg { width: 100%; height: 100%; transform: rotate(-90deg); }
-        .ap-ov-ring {
-          fill: none; stroke: #22c55e; stroke-width: 4; stroke-linecap: round;
-          stroke-dasharray: 226; stroke-dashoffset: 226;
-          animation: ringDraw 0.7s ease forwards 0.15s;
-        }
-        @keyframes ringDraw { to { stroke-dashoffset: 0; } }
-        .ap-ov-disc {
-          position: absolute; inset: 12px; border-radius: 50%;
-          background: linear-gradient(135deg, #22c55e, #16a34a);
-          display: flex; align-items: center; justify-content: center;
-          transform: scale(0); animation: discPop 0.45s cubic-bezier(0.18,0.89,0.32,1.28) forwards 0.45s;
-          box-shadow: 0 6px 18px rgba(34,197,94,0.35);
-        }
-        @keyframes discPop { from { transform: scale(0); } 60% { transform: scale(1.12); } to { transform: scale(1); } }
-        .ap-ov-tick { width: 30px; height: 30px; transform: none !important; }
-        .ap-ov-tick path {
-          fill: none; stroke: #fff; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
-          stroke-dasharray: 40; stroke-dashoffset: 40;
-          animation: tickDraw 0.4s ease forwards 0.7s;
-        }
-        @keyframes tickDraw { to { stroke-dashoffset: 0; } }
+        .ap-ov-ring { fill: none; stroke: var(--brand-600); stroke-width: 4; stroke-linecap: round; stroke-dasharray: 226; stroke-dashoffset: 226; animation: ap-ring .7s ease forwards .15s; }
+        @keyframes ap-ring { to { stroke-dashoffset: 0; } }
+        .ap-ov-disc { position: absolute; inset: 12px; border-radius: 50%; background: linear-gradient(135deg, #6366f1, #4338ca); display: flex; align-items: center; justify-content: center; transform: scale(0); animation: ap-disc .45s cubic-bezier(.18,.89,.32,1.28) forwards .45s; box-shadow: 0 6px 18px rgba(79,70,229,.35); }
+        @keyframes ap-disc { from { transform: scale(0); } 60% { transform: scale(1.12); } to { transform: scale(1); } }
+        .ap-ov-tick { width: 30px; height: 30px; }
+        .ap-ov-tick path { fill: none; stroke: #fff; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 40; stroke-dashoffset: 40; animation: ap-tick .4s ease forwards .7s; }
+        @keyframes ap-tick { to { stroke-dashoffset: 0; } }
+        .ap-ov-title { font-size: 21px; font-weight: 700; color: var(--s-900); letter-spacing: -.02em; margin-bottom: 7px; opacity: 0; animation: ap-up .45s ease forwards .7s; }
+        .ap-ov-sub { font-size: 14px; color: var(--s-500); line-height: 1.5; opacity: 0; animation: ap-up .45s ease forwards .82s; }
+        @keyframes ap-up { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+        .ap-ov-progress { margin-top: 24px; height: 4px; background: var(--s-100); border-radius: 99px; overflow: hidden; opacity: 0; animation: ap-up .4s ease forwards .95s; }
+        .ap-ov-bar { height: 100%; background: linear-gradient(90deg, #6366f1, #4338ca); border-radius: 99px; transform-origin: left; transform: scaleX(0); animation: ap-bar 1.8s linear forwards 1s; }
+        @keyframes ap-bar { to { transform: scaleX(1); } }
+        .ap-ov-foot { margin-top: 12px; font-size: 12px; color: var(--s-400); display: flex; align-items: center; justify-content: center; gap: 6px; opacity: 0; animation: ap-up .4s ease forwards 1s; }
+        .ap-ov-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--brand-600); animation: ap-pulse 1s ease-in-out infinite; }
+        @keyframes ap-pulse { 0%,100% { opacity: .3; } 50% { opacity: 1; } }
 
-        .ap-ov-title {
-          font-size: 21px; font-weight: 600; color: #18181b; letter-spacing: -0.3px;
-          margin-bottom: 7px; opacity: 0; animation: fadeUp 0.45s ease forwards 0.7s;
+        @media (max-width: 560px) {
+          .ap-page { padding: 20px 12px 56px; }
+          .ap-card-head, .ap-body { padding: 22px 18px; }
+          .ap-row2, .ap-opts.two { grid-template-columns: 1fr; }
+          .ap-opts.three { grid-template-columns: 1fr; }
+          .ap-type { flex-direction: row; justify-content: flex-start; gap: 10px; text-align: left; padding: 12px 14px; }
+          .ap-type-ic { margin: 0; }
+          .ap-actions { flex-direction: column-reverse; align-items: stretch; }
+          .ap-btns { justify-content: flex-end; }
+          .ap-toast { left: 16px; right: 16px; bottom: 16px; max-width: none; }
         }
-        .ap-ov-sub {
-          font-size: 13.5px; color: #6b7280; line-height: 1.5;
-          opacity: 0; animation: fadeUp 0.45s ease forwards 0.82s;
+        @media (prefers-reduced-motion: reduce) {
+          .ap-page *, .ap-overlay, .ap-overlay *, .ap-toast { animation-duration: .01ms !important; animation-delay: 0s !important; transition-duration: .01ms !important; }
         }
         @keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 
@@ -699,54 +833,57 @@ const AddProject = () => {
       `}</style>
 
       <div className="ap-page">
-        <div className="ap-card">
-          <div className="ap-eyebrow">Project Setup</div>
-          <div className="ap-heading">Add New Project</div>
-          <div className="ap-sub">Fill in the details below to initialise this project</div>
-          <div className="ap-divider-top" />
+        <div className="ap-wrap">
+          <nav className="ap-crumbs" aria-label="Breadcrumb">
+            <button type="button" onClick={() => navigate("/projecttable")}>Project Tracker</button>
+            <span className="sep">/</span>
+            <button type="button" onClick={() => navigate("/projecttable")}>Project Master</button>
+            <span className="sep">/</span>
+            <span className="cur" aria-current="page">Add New Project</span>
+          </nav>
 
-          <div className="ap-field" style={{ marginBottom: 20 }}>
-            <div className="ap-label">Project Scope <span className="ap-required">*</span></div>
-            <div className="ap-scope-group">
-              {[
-                { value: "domestic", icon: "🏠", label: "Domestic" },
-                { value: "international", icon: "🌍", label: "International" },
-              ].map((s) => (
-                <label key={s.value} className={`ap-scope-btn${formData.projectScope === s.value ? " active" : ""}`}>
-                  <input
-                    type="radio"
-                    name="projectScope"
-                    value={s.value}
-                    checked={formData.projectScope === s.value}
-                    onChange={() => handleScopeChange(s.value)}
-                    style={{ display: "none" }}
-                  />
-                  <span className="ap-radio-dot" />
-                  {s.icon} {s.label}
-                </label>
-              ))}
-            </div>
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-            <div className="ap-field">
-              <div className="ap-label">Project Name <span className="ap-required">*</span></div>
-              <input className={`ap-input${errors.projectName ? " err" : ""}`} name="projectName" value={formData.projectName} onChange={handleChange} placeholder="e.g. Website Redesign Pipeline" autoFocus />
-              {errors.projectName && <div className="ap-err">⚠ {errors.projectName}</div>}
+          <section className="ap-card">
+            <div className="ap-card-head">
+              <div className="ap-eyebrow">Project Setup</div>
+              <h1 className="ap-heading">Add New Project</h1>
+              <p className="ap-sub">Fill in the details below to initialise this project in your tracking ledger.</p>
             </div>
 
-            <div className="ap-date-row">
+            <div className="ap-body">
+              {/* Scope */}
               <div className="ap-field">
-                <div className="ap-label">Start Date <span className="ap-required">*</span></div>
-                <input className={`ap-input${errors.startDate ? " err" : ""}`} name="startDate" value={formData.startDate} onChange={handleChange} type="date" />
-                {errors.startDate && <div className="ap-err">⚠ {errors.startDate}</div>}
+                <div className="ap-label">Project Scope <span className="ap-required">*</span></div>
+                <div className="ap-opts two">
+                  {SCOPES.map((s) => (
+                    <label key={s.value} className={`ap-opt ap-scope${formData.projectScope === s.value ? " active" : ""}`}>
+                      <input type="radio" name="projectScope" value={s.value} checked={formData.projectScope === s.value} onChange={() => handleScopeChange(s.value)} />
+                      <span className="ap-scope-l"><span className="ap-radio" />{s.icon} {s.label}</span>
+                      <span className="ap-badge">{s.badge}</span>
+                    </label>
+                  ))}
+                </div>
               </div>
+
+              {/* Project name */}
               <div className="ap-field">
-                <div className="ap-label">End Date <span className="ap-required">*</span></div>
-                <input className={`ap-input${errors.endDate ? " err" : ""}`} name="endDate" value={formData.endDate} onChange={handleChange} type="date" min={formData.startDate} />
-                {errors.endDate && <div className="ap-err">⚠ {errors.endDate}</div>}
+                <label className="ap-label" htmlFor="project-name">Project Name <span className="ap-required">*</span></label>
+                <input id="project-name" className={`ap-input${errors.projectName ? " err" : ""}`} name="projectName" value={formData.projectName} onChange={handleChange} placeholder="e.g. SAC Implementation" />
+                {errors.projectName && <div className="ap-err">⚠ {errors.projectName}</div>}
               </div>
-            </div>
+
+              {/* Dates */}
+              <div className="ap-date-row">
+                <div className="ap-field">
+                  <div className="ap-label">Start Date <span className="ap-required">*</span></div>
+                  <input className={`ap-input${errors.startDate ? " err" : ""}`} name="startDate" value={formData.startDate} onChange={handleChange} type="date" />
+                  {errors.startDate && <div className="ap-err">⚠ {errors.startDate}</div>}
+                </div>
+                <div className="ap-field">
+                  <div className="ap-label">End Date <span className="ap-required">*</span></div>
+                  <input className={`ap-input${errors.endDate ? " err" : ""}`} name="endDate" value={formData.endDate} onChange={handleChange} type="date" min={formData.startDate} />
+                  {errors.endDate && <div className="ap-err">⚠ {errors.endDate}</div>}
+                </div>
+              </div>
 
             <div className="ap-field">
               <div className="ap-label">Payment Days Cycle <span className="ap-required">*</span></div>
@@ -857,23 +994,24 @@ const AddProject = () => {
                 )}
               </div>
             </div>
-          </div>
 
-          <div className="ap-actions">
-            <span className="ap-required-note"><span style={{ color: "#dc2626" }}>*</span> Required fields</span>
-            <div style={{ display: "flex", gap: 10 }}>
-              <button className="ap-btn-cancel" onClick={handleCancel} type="button">Cancel</button>
-              <button className="ap-btn-submit" onClick={handleSubmit} disabled={loading} type="button">
-                {loading ? <><span className="ap-spinner" /> Saving...</> : <><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>Add Project</>}
-              </button>
+              <div className="ap-actions">
+                <span className="ap-note"><span className="ap-required">*</span> Required fields</span>
+                <div className="ap-btns">
+                  <button type="button" className="ap-btn ghost" onClick={handleCancel} disabled={loading}>Cancel</button>
+                  <button type="button" className="ap-btn primary" onClick={handleSubmit} disabled={loading}>
+                    {loading ? <><span className="ap-spinner" /> Saving…</> : <><PlusIcon /> Add Project</>}
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
+          </section>
         </div>
       </div>
 
       {/* Error toast (bottom-right) */}
-      {toast && toast.type === 'error' && (
-        <div className={`ap-toast ${toast.type}`}>
+      {toast && toast.type === "error" && (
+        <div className="ap-toast" role="alert">
           <span className="ap-toast-ic">!</span>
           {toast.msg}
         </div>
@@ -881,25 +1019,19 @@ const AddProject = () => {
 
       {/* Full-screen success overlay */}
       {success && (
-        <div className="ap-overlay">
+        <div className="ap-overlay" role="status">
           <div className="ap-ov-panel">
             <div className="ap-ov-glow" />
             <div className="ap-ov-check">
-              <svg viewBox="0 0 80 80">
-                <circle className="ap-ov-ring" cx="40" cy="40" r="36" />
-              </svg>
+              <svg viewBox="0 0 80 80"><circle className="ap-ov-ring" cx="40" cy="40" r="36" /></svg>
               <div className="ap-ov-disc">
-                <svg className="ap-ov-tick" viewBox="0 0 24 24">
-                  <path d="M5 12.5l4.5 4.5L19 7.5" />
-                </svg>
+                <svg className="ap-ov-tick" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
               </div>
             </div>
             <div className="ap-ov-title">Project added</div>
             <div className="ap-ov-sub">Your project has been saved successfully.</div>
             <div className="ap-ov-progress"><div className="ap-ov-bar" /></div>
-            <div className="ap-ov-foot">
-              <span className="ap-ov-dot" /> Redirecting to projects…
-            </div>
+            <div className="ap-ov-foot"><span className="ap-ov-dot" /> Redirecting to projects…</div>
           </div>
         </div>
       )}

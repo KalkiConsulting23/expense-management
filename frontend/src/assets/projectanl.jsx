@@ -21,25 +21,25 @@ const MONTH_ORDER = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct'
 
 // ─── Light SaaS theme tokens ───
 const COLORS = {
-  bg:        '#f7f7f8',
+  bg:        '#f8fafc',
   card:      '#ffffff',
-  cardAlt:   '#fafafa',
-  border:    '#ececec',
-  borderSoft:'#f1f1f1',
-  grid:      '#eef0f2',
-  text:      '#18181b',
-  sub:       '#6b7280',
-  muted:     '#9ca3af',
+  cardAlt:   '#f8fafc',
+  border:    '#e2e8f0',
+  borderSoft:'#f1f5f9',
+  grid:      '#eef2f7',
+  text:      '#0f172a',
+  sub:       '#64748b',
+  muted:     '#94a3b8',
 };
 
 const PALETTE = {
-  expected: '#94a3b8',   // slate (neutral baseline)
-  billed:   '#d97706',   // amber
-  collected:'#16a34a',   // emerald
+  expected: '#cbd5e1',   // slate (neutral baseline)
+  billed:   '#4f46e5',   // indigo
+  collected:'#059669',   // emerald
   outstanding: '#dc2626',// rose
-  accent1: '#d97706',    // amber  (billed)
-  accent2: '#16a34a',    // emerald (collected)
-  accent3: '#2563eb',    // blue   (trend / billed)
+  accent1: '#4f46e5',    // indigo (billed)
+  accent2: '#059669',    // emerald (collected)
+  accent3: '#4f46e5',    // indigo (trend / billed)
   accent4: '#7c3aed',    // purple (comparison)
 };
 
@@ -286,39 +286,99 @@ function HBarChart({ data, height = 220 }) {
   return <svg ref={svgRef} style={{ width:'100%', height, display:'block' }} />;
 }
 
-const StatCard = ({ label, value, sub, color }) => (
-  <div style={{
-    background: COLORS.card,
-    border: `1px solid ${COLORS.border}`,
-    borderTop: `3px solid ${color}`,
-    borderRadius: 14,
-    padding: '18px 20px',
-    position: 'relative',
-    overflow: 'hidden',
-    boxShadow: '0 1px 3px rgba(16,24,40,0.04)',
-  }}>
-    <div style={{ position:'absolute', bottom:-20, right:-20, width:70, height:70, borderRadius:'50%', background:`${color}10` }} />
-    <p style={{ color: COLORS.muted, fontSize:11, letterSpacing:'0.2px', marginBottom:8, margin:'0 0 8px' }}>{label}</p>
-    <p style={{ color: COLORS.text, fontSize:24, fontWeight:700, fontVariantNumeric:'tabular-nums', letterSpacing:'-0.5px', margin:0 }}>{value}</p>
-    {sub && <p style={{ color, fontSize:11.5, marginTop:5, margin:'5px 0 0' }}>{sub}</p>}
-  </div>
-);
-
-const Panel = ({ title, accent = '#4f46e5', children, style = {} }) => (
-  <div style={{ background: COLORS.card, border:`1px solid ${COLORS.border}`, borderRadius:16, padding:'20px 18px', boxShadow:'0 1px 3px rgba(16,24,40,0.04)', ...style }}>
-    <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:16 }}>
-      <div style={{ width:3, height:18, background:accent, borderRadius:2 }} />
-      <h3 style={{ color: COLORS.text, fontSize:13, fontWeight:600, letterSpacing:'-0.1px', margin:0 }}>{title}</h3>
+const Panel = ({ title, sub, accent = '#4f46e5', right = null, children }) => (
+  <div className="an-card" style={{ '--accent': accent }}>
+    <div className="an-card-head">
+      <div className="an-card-title">
+        <div>
+          <h3>{title}</h3>
+          {sub && <p>{sub}</p>}
+        </div>
+      </div>
+      {right}
     </div>
     {children}
   </div>
 );
 
 const LegendDot = ({ color, label }) => (
-  <div style={{ display:'flex', alignItems:'center', gap:5 }}>
-    <div style={{ width:8, height:8, borderRadius:'50%', background:color }} />
-    <span style={{ color: COLORS.sub, fontSize:11.5 }}>{label}</span>
-  </div>
+  <span><i style={{ background: color }} />{label}</span>
+);
+
+const STYLES = `
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+        .an-page, .an-page * { box-sizing: border-box; }
+        .an-page {
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; color: #0f172a;
+          width: 100%; min-height: 100vh; background: #f8fafc;
+          padding: clamp(16px,2.2vw,32px) clamp(14px,2.4vw,36px) 60px;
+        }
+        .an-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 22px; }
+        .an-eyebrow { font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: #4f46e5; margin-bottom: 6px; }
+        .an-eyebrow span { color: #94a3b8; margin: 0 6px; }
+        .an-title { font-size: clamp(24px,2.4vw,32px); font-weight: 800; letter-spacing: -.6px; margin: 0 0 6px; }
+        .an-sub { font-size: 13.5px; color: #64748b; margin: 0; }
+        .an-select-wrap { position: relative; display: inline-flex; }
+        .an-select {
+          appearance: none; -webkit-appearance: none; height: 44px; min-width: 220px; max-width: 320px; padding: 0 40px 0 14px;
+          border: 1px solid #cbd5e1; border-radius: 12px; background: #fff; color: #0f172a; font: inherit; font-size: 13.5px; font-weight: 600;
+          cursor: pointer; outline: none; box-shadow: 0 1px 2px rgba(15,23,42,.05);
+        }
+        .an-select:focus { border-color: #6366f1; box-shadow: 0 0 0 4px rgba(99,102,241,.12); }
+        .an-select-wrap svg { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; color: #64748b; }
+
+        .an-kpi {
+          position: relative; overflow: hidden; display: flex; align-items: stretch; flex-wrap: wrap; gap: 8px 0;
+          border-radius: 20px; padding: 22px 8px; margin-bottom: 22px; color: #fff;
+          background: linear-gradient(100deg,#1e1b4b 0%,#312e81 50%,#3730a3 100%); box-shadow: 0 14px 32px -12px rgba(49,46,129,.45);
+        }
+        .an-kpi::after { content: ''; position: absolute; right: -50px; top: -70px; width: 280px; height: 280px; border-radius: 50%; background: rgba(129,140,248,.16); filter: blur(36px); pointer-events: none; }
+        .an-kpi-item { position: relative; flex: 1 1 160px; padding: 4px 22px; border-right: 1px solid rgba(255,255,255,.12); min-width: 0; }
+        .an-kpi-item:last-of-type { border-right: none; }
+        .an-kpi-lbl { font-size: 10.5px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: #c7d2fe; }
+        .an-kpi-val { font-size: clamp(20px,2vw,27px); font-weight: 800; letter-spacing: -.5px; margin-top: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .an-kpi-val.green { color: #6ee7b7; } .an-kpi-val.amber { color: #fcd34d; } .an-kpi-val.rose { color: #fda4af; } .an-kpi-val.violet { color: #c4b5fd; }
+        .an-kpi-note { font-size: 11.5px; color: #a5b4fc; margin-top: 3px; }
+
+        .an-grid { display: grid; gap: 20px; margin-bottom: 20px; }
+        .an-grid.wide { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+        .an-grid.half { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+        .an-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 20px; padding: 20px 22px; box-shadow: 0 1px 3px rgba(15,23,42,.04); min-width: 0; margin-bottom: 0; }
+        .an-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+        .an-card-title { display: flex; gap: 10px; }
+        .an-card-title::before { content: ''; width: 4px; border-radius: 4px; background: var(--accent, #4f46e5); flex-shrink: 0; }
+        .an-card-title h3 { margin: 0; font-size: 15.5px; font-weight: 700; letter-spacing: -.2px; color: #0f172a; }
+        .an-card-title p { margin: 3px 0 0; font-size: 12.5px; color: #64748b; }
+        .an-legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: #475569; }
+        .an-legend span { display: inline-flex; align-items: center; gap: 6px; }
+        .an-legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+
+        .an-seg { display: inline-flex; gap: 3px; padding: 4px; border-radius: 12px; background: #fff; border: 1px solid #e2e8f0; margin-bottom: 20px; box-shadow: 0 1px 2px rgba(15,23,42,.04); }
+        .an-seg button { border: none; background: none; padding: 7px 14px; border-radius: 9px; font-family: inherit; font-size: 13px; font-weight: 600; color: #64748b; cursor: pointer; text-transform: capitalize; }
+        .an-seg button:hover { color: #0f172a; }
+        .an-seg button.on { background: #4f46e5; color: #fff; box-shadow: 0 4px 10px -4px rgba(79,70,229,.6); }
+
+        .an-table { width: 100%; border-collapse: collapse; }
+        .an-table th { text-align: left; font-size: 10.5px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: #64748b; padding: 11px 14px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; white-space: nowrap; }
+        .an-table td { padding: 13px 14px; border-bottom: 1px solid #f1f5f9; font-size: 13px; vertical-align: middle; font-variant-numeric: tabular-nums; }
+        .an-table tbody tr:last-child td { border-bottom: none; }
+        .an-scroll { overflow-x: auto; }
+        .an-hint { font-size: 12px; color: #94a3b8; margin: 12px 0 0; }
+
+        .an-state { min-height: 100vh; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; background: #f8fafc; color: #64748b; font-family: 'Inter', sans-serif; font-size: 14px; }
+        .an-state.err { color: #dc2626; }
+        .an-spin { width: 30px; height: 30px; border: 2.5px solid #e2e8f0; border-top-color: #4f46e5; border-radius: 50%; animation: anSpin .7s linear infinite; }
+        @keyframes anSpin { to { transform: rotate(360deg); } }
+
+        @media (max-width: 1100px) { .an-grid.wide, .an-grid.half { grid-template-columns: 1fr; } }
+        @media (max-width: 640px) {
+          .an-kpi-item { flex-basis: 100%; border-right: none; padding: 8px 18px; }
+          .an-select { min-width: 0; width: 100%; } .an-select-wrap { width: 100%; }
+        }
+`;
+
+const Caret = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
 );
 
 const Projectanl = () => {
@@ -326,25 +386,15 @@ const Projectanl = () => {
   const [selected, setSelected] = useState('all');
 
   if (loading) return (
-    <div style={{ display:'flex', alignItems:'center', justifyContent:'center', height:'100vh', background: COLORS.bg, color: COLORS.sub, fontFamily:"'Inter', sans-serif", fontSize:14 }}>
-      <div style={{ textAlign:'center' }}>
-        <div style={{ width:32, height:32, border:`2.5px solid ${COLORS.border}`, borderTopColor:'#18181b', borderRadius:'50%', margin:'0 auto 12px', animation:'spin 0.8s linear infinite' }} />
-        Loading project data…
-        <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-      </div>
-    </div>
+    <div className="an-state"><style>{STYLES}</style><div className="an-spin" />Loading project data…</div>
   );
 
   if (error) return (
-    <div style={{ display:'flex', alignItems:'center', justifyContent:'center', height:'100vh', background: COLORS.bg, color:'#dc2626', fontFamily:"'Inter', sans-serif", fontSize:14 }}>
-      Failed to load: {error}
-    </div>
+    <div className="an-state err"><style>{STYLES}</style>Failed to load: {error}</div>
   );
 
   if (!projects.length) return (
-    <div style={{ display:'flex', alignItems:'center', justifyContent:'center', height:'100vh', background: COLORS.bg, color: COLORS.muted, fontFamily:"'Inter', sans-serif" }}>
-      No projects found.
-    </div>
+    <div className="an-state"><style>{STYLES}</style>No projects found.</div>
   );
 
   const active = selected === 'all' ? projects : projects.filter(p => (p._id || p.id) === selected);
@@ -389,87 +439,104 @@ const Projectanl = () => {
     color: PROJECT_COLORS[i % PROJECT_COLORS.length],
   }));
 
+  const selectedName = selected === 'all' ? null : (projects.find(p => (p._id || p.id) === selected) || {}).projectName;
+
   return (
-    <div style={{
-      minHeight: '100vh',
-      background: COLORS.bg,
-      fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
-      color: COLORS.text,
-      padding: '32px 24px',
-    }}>
-      <style>{`@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');`}</style>
-      <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start', marginBottom:28, flexWrap:'wrap', gap:12 }}>
+    <div className="an-page">
+      <style>{STYLES}</style>
+
+      {/* ── Header ── */}
+      <div className="an-head">
         <div>
-          <p style={{ color: COLORS.muted, fontSize:11, letterSpacing:'0.4px', textTransform:'uppercase', margin:'0 0 6px', fontWeight:500 }}>Project Intelligence</p>
-          <h1 style={{ fontSize:24, fontWeight:600, color: COLORS.text, letterSpacing:'-0.5px', margin:0 }}>Revenue Analytics</h1>
+          <div className="an-eyebrow">Analytics<span>/</span>Projects</div>
+          <h1 className="an-title">Project Analytics</h1>
+          <p className="an-sub">
+            {selectedName ? <>Showing <b style={{ color: '#0f172a' }}>{selectedName}</b> · click its row again to see all</> : `Revenue across ${projects.length} project${projects.length !== 1 ? 's' : ''} · all time`}
+          </p>
         </div>
-        <select
-          value={selected}
-          onChange={e => setSelected(e.target.value)}
-          style={{ background: COLORS.card, border:`1px solid ${COLORS.border}`, borderRadius:9, color: COLORS.text, padding:'9px 12px', fontSize:13, cursor:'pointer', outline:'none', fontFamily:'inherit' }}
+        <div className="an-select-wrap">
+          <select className="an-select" value={selected} onChange={e => setSelected(e.target.value)} aria-label="Project">
+            <option value="all">All Projects</option>
+            {projects.map(p => <option key={p._id || p.id} value={p._id || p.id}>{p.projectName}</option>)}
+          </select>
+          <Caret />
+        </div>
+      </div>
+
+      {/* ── KPI banner ── */}
+      <div className="an-kpi">
+        <div className="an-kpi-item">
+          <div className="an-kpi-lbl">Contract Value</div>
+          <div className="an-kpi-val">{fmt(totalExpected)}</div>
+          <div className="an-kpi-note">{active.length} project{active.length !== 1 ? 's' : ''}</div>
+        </div>
+        <div className="an-kpi-item">
+          <div className="an-kpi-lbl">Total Billed</div>
+          <div className="an-kpi-val violet">{fmt(totalBilled)}</div>
+          <div className="an-kpi-note">{pct(totalBilled, totalExpected)}% of contract</div>
+        </div>
+        <div className="an-kpi-item">
+          <div className="an-kpi-lbl">Total Collected</div>
+          <div className="an-kpi-val green">{fmt(totalCollected)}</div>
+          <div className="an-kpi-note">{pct(totalCollected, totalBilled)}% collection rate</div>
+        </div>
+        <div className="an-kpi-item">
+          <div className="an-kpi-lbl">Outstanding</div>
+          <div className={`an-kpi-val ${totalOutstanding > 0 ? 'rose' : 'green'}`}>{fmt(totalOutstanding)}</div>
+          <div className="an-kpi-note">{totalOutstanding > 0 ? 'Pending recovery' : 'Fully cleared'}</div>
+        </div>
+      </div>
+
+      <div className="an-grid wide">
+        <Panel
+          title="Monthly Revenue Trend"
+          sub="Billed vs collected, month by month"
+          accent={PALETTE.accent3}
+          right={<div className="an-legend"><LegendDot color={PALETTE.accent3} label="Billed" /><LegendDot color={PALETTE.accent2} label="Collected" /></div>}
         >
-          <option value="all">All Projects</option>
-          {projects.map(p => <option key={p._id || p.id} value={p._id || p.id}>{p.projectName}</option>)}
-        </select>
-      </div>
-
-      <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))', gap:14, marginBottom:24 }}>
-        <StatCard label="Contract Value"   value={fmt(totalExpected)}   sub={`${active.length} project${active.length !== 1 ? 's' : ''}`} color={PALETTE.accent3} />
-        <StatCard label="Total Billed"     value={fmt(totalBilled)}     sub={`${pct(totalBilled, totalExpected)}% of contract`}           color={PALETTE.accent1} />
-        <StatCard label="Total Collected"  value={fmt(totalCollected)}  sub={`${pct(totalCollected, totalBilled)}% collection rate`}       color={PALETTE.accent2} />
-        <StatCard label="Outstanding"      value={fmt(totalOutstanding)} sub={totalOutstanding > 0 ? 'Pending recovery' : 'Fully cleared'} color={PALETTE.outstanding} />
-      </div>
-
-      <div style={{ display:'grid', gridTemplateColumns:'2fr 1fr', gap:16, marginBottom:16 }}>
-        <Panel title="Monthly Revenue Trend" accent={PALETTE.accent3}>
-          <div style={{ display:'flex', gap:16, marginBottom:10 }}>
-            <LegendDot color={PALETTE.accent3} label="Billed" />
-            <LegendDot color={PALETTE.accent2} label="Collected" />
-          </div>
-          <TrendAreaChart data={trendData} height={200} />
+          <TrendAreaChart data={trendData} height={230} />
         </Panel>
 
-        <Panel title="By Project Type" accent={PALETTE.accent4}>
+        <Panel title="By Project Type" sub="Contract value by type" accent={PALETTE.accent4}>
           <DonutChart data={donutData} colors={PROJECT_COLORS} height={180} />
-          <div style={{ display:'flex', flexDirection:'column', gap:5, marginTop:10 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 14 }}>
             {donutData.map((d, i) => (
-              <div key={d.name} style={{ display:'flex', justifyContent:'space-between' }}>
-                <LegendDot color={PROJECT_COLORS[i % PROJECT_COLORS.length]} label={d.name} />
-                <span style={{ color: COLORS.sub, fontSize:11.5, fontVariantNumeric:'tabular-nums' }}>{fmt(d.value)}</span>
+              <div key={d.name} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px', borderRadius: 11, background: '#f8fafc', border: '1px solid #f1f5f9' }}>
+                <span style={{ width: 10, height: 10, borderRadius: 3, background: PROJECT_COLORS[i % PROJECT_COLORS.length], flexShrink: 0 }} />
+                <span style={{ fontSize: 13, color: '#334155', textTransform: 'capitalize' }}>{d.name}</span>
+                <span style={{ marginLeft: 'auto', fontSize: 13, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{fmt(d.value)}</span>
               </div>
             ))}
           </div>
         </Panel>
       </div>
 
-      <div style={{ display:'grid', gridTemplateColumns:'2fr 1fr', gap:16, marginBottom:16 }}>
-        <Panel title="Project Revenue Comparison" accent={PALETTE.accent4}>
-          <div style={{ display:'flex', gap:16, marginBottom:10 }}>
-            <LegendDot color={PALETTE.expected}   label="Expected" />
-            <LegendDot color={PALETTE.billed}     label="Billed" />
-            <LegendDot color={PALETTE.collected}  label="Collected" />
-          </div>
+      <div className="an-grid wide">
+        <Panel
+          title="Project Revenue Comparison"
+          sub="Expected, billed & collected by project"
+          accent={PALETTE.accent4}
+          right={<div className="an-legend"><LegendDot color={PALETTE.expected} label="Expected" /><LegendDot color={PALETTE.billed} label="Billed" /><LegendDot color={PALETTE.collected} label="Collected" /></div>}
+        >
           <GroupedBarChart
             data={barData}
             keys={['Expected','Billed','Collected']}
             colors={[PALETTE.expected, PALETTE.billed, PALETTE.collected]}
-            height={220}
+            height={240}
           />
         </Panel>
 
-        <Panel title="Collection Efficiency" accent={PALETTE.accent2}>
+        <Panel title="Collection Efficiency" sub="Collected ÷ billed per project" accent={PALETTE.accent2}>
           <HBarChart data={effData} height={Math.max(160, effData.length * 52)} />
         </Panel>
       </div>
 
-      <Panel title="Project Summary" accent={PALETTE.accent4}>
-        <div style={{ overflowX:'auto' }}>
-          <table style={{ width:'100%', borderCollapse:'collapse', fontSize:12.5 }}>
+      <Panel title="Project Summary" sub="Click a row to filter every chart to that project" accent={PALETTE.accent4}>
+        <div className="an-scroll">
+          <table className="an-table">
             <thead>
-              <tr style={{ borderBottom:`1px solid ${COLORS.border}` }}>
-                {['Project','Type','Contract','Billed','Collected','Outstanding','Progress'].map(h => (
-                  <th key={h} style={{ textAlign:'left', padding:'10px 12px', color: COLORS.muted, fontWeight:500, letterSpacing:'0.3px', fontSize:10.5, whiteSpace:'nowrap' }}>{h}</th>
-                ))}
+              <tr>
+                {['Project','Type','Contract','Billed','Collected','Outstanding','Progress'].map(h => <th key={h}>{h}</th>)}
               </tr>
             </thead>
             <tbody>
@@ -479,27 +546,35 @@ const Projectanl = () => {
                 const progress  = pct(collected, p.expectedAmount);
                 const color     = PROJECT_COLORS[i % PROJECT_COLORS.length];
                 const pid       = p._id || p.id;
+                const isSel     = selected === pid;
                 return (
                   <tr key={pid}
-                    onClick={() => setSelected(selected === pid ? 'all' : pid)}
-                    style={{ borderBottom:`1px solid ${COLORS.borderSoft}`, cursor:'pointer', background: selected === pid ? '#f3f4f6' : 'transparent', transition:'background 0.15s' }}
-                    onMouseEnter={e => { if (selected !== pid) e.currentTarget.style.background = COLORS.cardAlt; }}
-                    onMouseLeave={e => { if (selected !== pid) e.currentTarget.style.background = 'transparent'; }}
+                    onClick={() => setSelected(isSel ? 'all' : pid)}
+                    style={{ cursor: 'pointer', background: isSel ? '#eef2ff' : 'transparent', transition: 'background 0.15s' }}
+                    onMouseEnter={e => { if (!isSel) e.currentTarget.style.background = '#fafbff'; }}
+                    onMouseLeave={e => { if (!isSel) e.currentTarget.style.background = 'transparent'; }}
                   >
-                    <td style={{ padding:'11px 12px', color: COLORS.text, fontWeight:600 }}>{p.projectName}</td>
-                    <td style={{ padding:'11px 12px' }}>
-                      <span style={{ background:`${color}18`, color, borderRadius:5, padding:'2px 8px', fontSize:10.5, fontWeight:600 }}>{p.projectType}</span>
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <span style={{ width: 34, height: 34, borderRadius: 10, display: 'flex', alignItems: 'center', justifyContent: 'center', background: `${color}14`, color, fontSize: 12, fontWeight: 800, flexShrink: 0 }}>
+                          {(p.projectName || '?').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase()}
+                        </span>
+                        <span style={{ fontWeight: 700, color: '#0f172a' }}>{p.projectName}</span>
+                      </div>
                     </td>
-                    <td style={{ padding:'11px 12px', color: COLORS.text, fontVariantNumeric:'tabular-nums' }}>{fmt(p.expectedAmount)}</td>
-                    <td style={{ padding:'11px 12px', color: PALETTE.billed, fontVariantNumeric:'tabular-nums' }}>{fmt(billed)}</td>
-                    <td style={{ padding:'11px 12px', color: PALETTE.collected, fontVariantNumeric:'tabular-nums' }}>{fmt(collected)}</td>
-                    <td style={{ padding:'11px 12px', color: PALETTE.outstanding, fontVariantNumeric:'tabular-nums' }}>{fmt(billed - collected)}</td>
-                    <td style={{ padding:'11px 12px', minWidth:110 }}>
-                      <div style={{ display:'flex', alignItems:'center', gap:7 }}>
-                        <div style={{ flex:1, height:5, background: COLORS.grid, borderRadius:3, overflow:'hidden' }}>
-                          <div style={{ width:`${progress}%`, height:'100%', background:color, borderRadius:3, transition:'width 0.5s' }} />
+                    <td>
+                      <span style={{ background: `${color}14`, color, borderRadius: 999, padding: '3px 10px', fontSize: 11, fontWeight: 700, textTransform: 'capitalize' }}>{p.projectType}</span>
+                    </td>
+                    <td style={{ fontWeight: 600 }}>{fmt(p.expectedAmount)}</td>
+                    <td style={{ color: PALETTE.billed, fontWeight: 600 }}>{fmt(billed)}</td>
+                    <td style={{ color: PALETTE.collected, fontWeight: 600 }}>{fmt(collected)}</td>
+                    <td style={{ color: PALETTE.outstanding, fontWeight: 600 }}>{fmt(billed - collected)}</td>
+                    <td style={{ minWidth: 140 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <div style={{ flex: 1, height: 7, background: COLORS.grid, borderRadius: 99, overflow: 'hidden' }}>
+                          <div style={{ width: `${Math.min(100, progress)}%`, height: '100%', background: color, borderRadius: 99, transition: 'width 0.5s' }} />
                         </div>
-                        <span style={{ color, fontSize:11, fontWeight:700, minWidth:28, fontVariantNumeric:'tabular-nums' }}>{progress}%</span>
+                        <span style={{ color, fontSize: 12, fontWeight: 800, minWidth: 34, textAlign: 'right' }}>{progress}%</span>
                       </div>
                     </td>
                   </tr>
@@ -508,7 +583,6 @@ const Projectanl = () => {
             </tbody>
           </table>
         </div>
-        <p style={{ color: COLORS.muted, fontSize:11, marginTop:12 }}>↑ Click a row to filter all charts to that project.</p>
       </Panel>
     </div>
   );

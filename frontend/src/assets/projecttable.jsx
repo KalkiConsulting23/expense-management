@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { RaiseInvoiceModal } from './invoices';
 
 // ─────────────────────────────────────────────────────────────
 //  PROJECT TRACKER — one table per month
@@ -186,6 +187,265 @@ function computeRow(p, monthIndex, year, att, over = {}) {
   };
 }
 
+// ─── Page styles ──────────────────────────────────────────────────────────────
+const PT_STYLES = `
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+  * { box-sizing: border-box; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .pt-page {
+    width: 100%; min-height: 100vh; background: #f8fafc; color: #1e293b;
+    padding: clamp(16px, 2.2vw, 32px) clamp(14px, 2.4vw, 36px) 60px;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  /* Header */
+  .pt-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 22px; }
+  .pt-crumb { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; color: #3730a3; }
+  .pt-crumb .dot { width: 8px; height: 8px; border-radius: 50%; background: #4338ca; display: inline-block; }
+  .pt-crumb .sep { color: #cbd5e1; }
+  .pt-crumb .muted { color: #64748b; }
+  .pt-title { font-size: clamp(24px, 2.2vw, 30px); font-weight: 700; color: #0f172a; margin: 6px 0 0; letter-spacing: -0.6px; }
+  .pt-subtitle { font-size: 13.5px; color: #64748b; margin: 4px 0 0; }
+  .pt-head-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .pt-btn {
+    display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 15px; border-radius: 12px;
+    border: 1px solid #e2e8f0; background: #fff; color: #334155; font: inherit; font-size: 13.5px; font-weight: 500;
+    cursor: pointer; box-shadow: 0 1px 2px rgba(15,23,42,0.05); transition: background 0.15s, transform 0.1s;
+  }
+  .pt-btn svg { color: #94a3b8; }
+  .pt-btn:hover:not(:disabled) { background: #f8fafc; }
+  .pt-btn:disabled { opacity: 0.5; cursor: default; }
+  .pt-btn.dark { background: #0f172a; border-color: #0f172a; color: #fff; font-weight: 600; }
+  .pt-btn.dark svg { color: #fff; }
+  .pt-btn.dark:hover { background: #000; transform: translateY(-1px); }
+
+  /* Month bar */
+  .pt-monthbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    background: #fff; border: 1px solid rgba(226,232,240,0.9); border-radius: 16px; padding: 12px 16px;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.04); margin-bottom: 22px;
+  }
+  .pt-monthbar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pt-monthbar-meta { font-size: 13px; font-weight: 500; color: #64748b; margin-left: 6px; }
+  .pt-nav-btn {
+    width: 34px; height: 34px; border-radius: 9px; border: 1px solid #e2e8f0; background: #fff; color: #475569;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: background 0.15s;
+  }
+  .pt-nav-btn:hover:not(:disabled) { background: #f1f5f9; }
+  .pt-nav-btn:disabled { opacity: 0.35; cursor: default; }
+  .pt-select-wrap { position: relative; display: inline-flex; }
+  .pt-select {
+    appearance: none; -webkit-appearance: none; height: 34px; border-radius: 9px; border: 1px solid #e2e8f0;
+    background: #f8fafc; color: #1e293b; font: inherit; font-size: 13.5px; font-weight: 600;
+    padding: 0 34px 0 13px; cursor: pointer; min-width: 190px;
+  }
+  .pt-select:hover { background: #f1f5f9; }
+  .pt-select:focus { outline: none; border-color: #4338ca; box-shadow: 0 0 0 3px rgba(67,56,202,0.12); }
+  .pt-select.small { min-width: 150px; height: 32px; background: #fff; font-weight: 500; color: #334155; font-size: 13px; }
+  .pt-select-caret { position: absolute; right: 11px; top: 50%; transform: translateY(-50%); pointer-events: none; color: #64748b; display: flex; }
+  .pt-fy-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .pt-fy {
+    padding: 6px 13px; border-radius: 9px; border: 1px solid transparent; background: transparent;
+    font: inherit; font-size: 13px; font-weight: 500; color: #64748b; cursor: pointer; transition: all 0.15s;
+  }
+  .pt-fy:hover { background: #f1f5f9; color: #1e293b; }
+  .pt-fy.on { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; font-weight: 600; }
+
+  /* KPI banner */
+  .pt-kpi {
+    position: relative; overflow: hidden; display: flex; align-items: center; justify-content: space-between; gap: 24px; flex-wrap: wrap;
+    border-radius: 18px; padding: clamp(20px, 2vw, 28px) clamp(20px, 2.2vw, 32px); margin-bottom: 24px; color: #fff;
+    background: linear-gradient(90deg, #312e81 0%, #3730a3 45%, #1e1b4b 100%);
+    box-shadow: 0 12px 28px rgba(49,46,129,0.18);
+  }
+  .pt-kpi-glow { position: absolute; right: -40px; bottom: -40px; width: 260px; height: 260px; border-radius: 50%; background: rgba(79,70,229,0.18); filter: blur(32px); pointer-events: none; }
+  .pt-kpi-grid { position: relative; flex: 1 1 560px; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: clamp(18px, 3vw, 48px); }
+  .pt-kpi-item { border-left: 2px solid; padding-left: 16px; }
+  .pt-kpi-label { font-size: 12px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; color: #c7d2fe; }
+  .pt-kpi-value { font-size: clamp(22px, 2vw, 30px); font-weight: 700; letter-spacing: -0.5px; margin-top: 6px; font-variant-numeric: tabular-nums; color: #fff; }
+  .pt-kpi-value.amber { color: #fcd34d; } .pt-kpi-value.green { color: #6ee7b7; } .pt-kpi-value.rose { color: #fda4af; }
+  .pt-kpi-note { font-size: 11.5px; margin-top: 4px; color: rgba(199,210,254,0.8); }
+  .pt-kpi-note.amber { color: rgba(253,230,138,0.8); } .pt-kpi-note.green { color: rgba(167,243,208,0.8); } .pt-kpi-note.rose { color: rgba(254,205,211,0.8); }
+  .pt-kpi-pills { position: relative; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+  .pt-kpi-pill {
+    display: inline-flex; align-items: center; gap: 8px; padding: 5px 13px; border-radius: 999px; white-space: nowrap;
+    font-size: 11.5px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase;
+    background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.12); color: #e0e7ff;
+  }
+  .pt-kpi-pill.green { background: rgba(16,185,129,0.2); border-color: rgba(52,211,153,0.3); color: #6ee7b7; }
+  .pt-kpi-pill .pulse { width: 6px; height: 6px; border-radius: 50%; background: #34d399; animation: ptPulse 1.8s ease-in-out infinite; }
+  @keyframes ptPulse { 0%,100% { opacity: 1 } 50% { opacity: 0.35 } }
+  @media (max-width: 900px) { .pt-kpi-pills { flex-direction: row; flex-wrap: wrap; align-items: flex-start; width: 100%; } }
+
+  /* Table card */
+  .pt-card { margin-bottom: 22px; border-radius: 18px; border: 1px solid #e2e8f0; overflow: hidden; background: #fff; box-shadow: 0 1px 2px rgba(15,23,42,0.04); }
+  .pt-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 18px; background: rgba(248,250,252,0.6); border-bottom: 1px solid #f1f5f9; }
+  .pt-period-pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 9px; background: #eef2ff; border: 1px solid #c7d2fe; color: #3730a3; font-size: 13px; font-weight: 600; }
+  .pt-card-sub { font-size: 12.5px; color: #64748b; }
+  .pt-scroll { overflow-x: auto; }
+  .pt-scroll::-webkit-scrollbar { height: 6px; }
+  .pt-scroll::-webkit-scrollbar-track { background: #f1f5f9; }
+  .pt-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+  .pt-table { border-collapse: separate; border-spacing: 0; width: 100%; white-space: nowrap; }
+  .pt-table th {
+    background: rgba(248,250,252,0.9); color: #64748b; font-size: 12px; font-weight: 700; letter-spacing: 0.8px;
+    text-transform: uppercase; padding: 14px 16px; border-bottom: 1px solid #e2e8f0; text-align: right;
+  }
+  .pt-table th.left { text-align: left; }
+  .pt-table th.center, .pt-table td.center { text-align: center; }
+  .pt-table th.brand { color: #312e81; }
+  .pt-table td { padding: 16px; border-bottom: 1px solid #f1f5f9; font-size: 13.5px; color: #1e293b; text-align: right; font-variant-numeric: tabular-nums; vertical-align: top; }
+  .pt-table tr.pt-row:hover td { background: rgba(248,250,252,0.7); }
+  .pt-table tr.saving td { opacity: 0.55; }
+  .pt-name { position: sticky; left: 0; z-index: 2; background: #fff; text-align: left !important; min-width: 300px; max-width: 360px; }
+  .pt-table th.pt-name { background: #f8fafc; z-index: 3; }
+  .pt-table tr.pt-row:hover td.pt-name { background: #f8fafc; }
+  .pt-proj { display: flex; align-items: flex-start; gap: 12px; }
+  .pt-proj-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .pt-proj-name { font-size: 15px; font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis; }
+  .pt-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .pt-row-actions { display: flex; align-items: center; gap: 2px; opacity: 0.35; transition: opacity 0.15s; }
+  .pt-table tr.pt-row:hover .pt-row-actions, .pt-row-actions:focus-within { opacity: 1; }
+  @media (hover: none) { .pt-row-actions { opacity: 1; } }
+  .pt-gross { font-weight: 600; font-size: 14.5px; color: #0f172a; }
+  .pt-gross-sub { display: block; font-size: 12px; color: #94a3b8; margin-top: 4px; }
+  .pt-gross-edit { display: inline-flex; align-items: center; gap: 4px; justify-content: flex-end; margin-top: 6px; font-size: 12px; color: #64748b; }
+  .pt-inp {
+    width: 64px; height: 32px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff;
+    font: inherit; font-size: 13.5px; text-align: center; color: #0f172a; outline: none; font-variant-numeric: tabular-nums;
+    box-shadow: 0 1px 2px rgba(15,23,42,0.05); transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .pt-inp.wide { width: 104px; }
+  .pt-inp:hover { border-color: #94a3b8; }
+  .pt-inp:focus { border-color: #4338ca; box-shadow: 0 0 0 3px rgba(67,56,202,0.14); }
+  .pt-pct-chip { display: inline-block; padding: 3px 9px; border-radius: 6px; background: #f1f5f9; color: #334155; font-size: 13px; font-weight: 500; }
+  .c-gst { color: #475569; }
+  .c-inv { color: #0f172a; }
+  .c-tds { color: #64748b; }
+  .c-rec { color: #0f172a; font-weight: 700; font-size: 14.5px; }
+  .c-ded-pos { color: #dc2626; font-weight: 600; }
+  .c-ded-zero { color: #059669; font-weight: 600; }
+  .c-muted { color: #cbd5e1; }
+  .pt-total td { background: #f8fafc; font-weight: 600; border-top: 1px solid #e2e8f0; border-bottom: none; vertical-align: middle; padding-top: 18px; padding-bottom: 18px; }
+  .pt-total td.pt-name { background: #f8fafc; font-size: 13px; font-weight: 700; color: #334155; letter-spacing: 0.8px; text-transform: uppercase; }
+  .pt-total td.c-rec { color: #4338ca; }
+  .pt-rec-chip { display: inline-block; padding: 3px 10px; border-radius: 7px; background: #ecfdf5; border: 1px solid #a7f3d0; color: #047857; font-weight: 700; }
+  .pt-empty { padding: 40px 20px; text-align: center; color: #94a3b8; font-size: 13.5px; }
+  .pt-type { display: inline-block; background: #eef2ff; border: 1px solid #c7d2fe; color: #4338ca; border-radius: 5px; padding: 2px 6px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.3px; flex-shrink: 0; }
+  .pt-type.intl { background: #f0f9ff; border-color: #bae6fd; color: #0369a1; }
+  .pt-legend { margin-top: 8px; font-size: 12px; color: #94a3b8; text-align: center; line-height: 1.7; }
+  .pt-toast { position: fixed; bottom: 26px; right: 26px; padding: 12px 16px; border-radius: 12px; font-size: 13px; font-weight: 500; z-index: 9999; background: #fff; box-shadow: 0 8px 28px rgba(15,23,42,0.16); }
+  .pt-toast.error { color: #dc2626; border: 1px solid #fecaca; }
+  input[type=number].pt-inp::-webkit-inner-spin-button, input[type=number].pt-inp::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  input[type=number].pt-inp { -moz-appearance: textfield; }
+  @media (max-width: 720px) {
+    .pt-name { min-width: 220px; max-width: 240px; }
+    .pt-select { min-width: 0; }
+    .pt-monthbar-meta { width: 100%; margin-left: 0; }
+  }
+
+  /* Row badges + buttons */
+  .inv-badge {
+    display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+    background: #ecfdf5; border: 1px solid #a7f3d0; color: #047857;
+    border-radius: 6px; padding: 2px 8px; font-size: 11.5px; font-weight: 500; white-space: nowrap;
+  }
+  .inv-badge:hover { background: #d1fae5; }
+  .team-badge {
+    display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+    background: #f1f5f9; border: 1px solid #e2e8f0; color: #475569;
+    border-radius: 6px; padding: 2px 8px; font-size: 11.5px; font-weight: 500; white-space: nowrap;
+  }
+  .team-badge:hover { background: #e2e8f0; }
+  .tax-badge { display: inline-flex; align-items: center; background: #fff7ed; border: 1px solid #fed7aa; color: #c2410c; border-radius: 5px; padding: 1px 6px; font-size: 10px; font-weight: 600; }
+  .delete-proj-btn, .team-proj-btn {
+    width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0; padding: 0;
+    border: 1px solid transparent; background: transparent; color: #94a3b8;
+    display: flex; align-items: center; justify-content: center; cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .team-proj-btn:hover { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; }
+  .delete-proj-btn:hover { background: #fff1f2; border-color: #fecdd3; color: #e11d48; }
+
+  /* ⋯ menu */
+  .pt-menu {
+    position: fixed; z-index: 900; width: 230px; background: #fff; border: 1px solid #e2e8f0;
+    border-radius: 14px; box-shadow: 0 16px 40px rgba(15,23,42,0.16); padding: 6px;
+    font-family: 'Inter', -apple-system, sans-serif; animation: ptMenuIn 0.12s ease;
+  }
+  @keyframes ptMenuIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+  .pt-menu-head { font-size: 11.5px; font-weight: 600; color: #94a3b8; padding: 7px 10px 8px; border-bottom: 1px solid #f1f5f9; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pt-menu-item {
+    display: flex; align-items: center; gap: 9px; width: 100%; border: none; background: none;
+    padding: 9px 10px; border-radius: 9px; font: inherit; font-size: 13.5px; font-weight: 500;
+    color: #334155; cursor: pointer; text-align: left;
+  }
+  .pt-menu-item:hover { background: #eef2ff; color: #3730a3; }
+  .pt-menu-item span { width: 18px; text-align: center; }
+
+  /* Popups */
+  .proj-modal-overlay {
+    position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
+    padding: clamp(10px, 3vw, 32px); background: rgba(15,23,42,0.45);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: ptFade 0.15s ease-out;
+  }
+  @keyframes ptFade { from { opacity: 0 } to { opacity: 1 } }
+  @keyframes ptPop { from { opacity: 0; transform: translateY(8px) scale(0.98) } to { opacity: 1; transform: none } }
+  .proj-modal-box, .delete-modal-box {
+    background: #fff; padding: 26px; border-radius: 20px; width: 400px; max-width: 100%;
+    box-shadow: 0 30px 80px rgba(15,23,42,0.28); border: 1px solid #e2e8f0; animation: ptPop 0.18s ease-out;
+  }
+  .proj-modal-field { display: flex; flex-direction: column; gap: 7px; margin-bottom: 14px; }
+  .proj-modal-field label { font-size: 11.5px; color: #64748b; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; font-family: 'Inter', sans-serif; }
+  .proj-modal-field input {
+    height: 42px; padding: 0 12px; border: 1px solid #e2e8f0; border-radius: 11px;
+    font-size: 14px; outline: none; background: #f8fafc; font-variant-numeric: tabular-nums; color: #0f172a;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .proj-modal-field input:focus { border-color: #4338ca; background: #fff; box-shadow: 0 0 0 3px rgba(67,56,202,0.12); }
+  .team-modal-box {
+    background: #fff; border-radius: 20px; width: 500px; max-width: 100%; max-height: calc(100vh - 48px);
+    display: flex; flex-direction: column; overflow: hidden; border: 1px solid #e2e8f0;
+    box-shadow: 0 30px 80px rgba(15,23,42,0.28); font-family: 'Inter', sans-serif; animation: ptPop 0.18s ease-out;
+  }
+  .team-modal-head { padding: 20px 24px 16px; border-bottom: 1px solid #e2e8f0; background: linear-gradient(135deg, #f8fafc 0%, #eef2ff 100%); }
+  .team-modal-body { padding: 18px 24px; overflow-y: auto; flex: 1; min-height: 0; }
+  .team-modal-foot { padding: 14px 24px; border-top: 1px solid #f1f5f9; background: #f8fafc; display: flex; justify-content: flex-end; gap: 8px; }
+  .team-modal-foot button { height: 40px; border-radius: 11px !important; font-size: 13.5px !important; padding: 0 18px !important; }
+  .team-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 480px) { .team-row2 { grid-template-columns: 1fr; } }
+  .team-rule { background: #eef2ff; border: 1px solid #e0e7ff; border-radius: 11px; padding: 10px 13px; font-size: 12.5px; color: #3730a3; margin: 4px 0 16px; line-height: 1.6; }
+  .team-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .team-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 11px; border-radius: 999px; background: #eef2ff; border: 1px solid #c7d2fe; color: #3730a3; font-size: 12.5px; font-weight: 500; }
+  .team-chip button { border: none; background: transparent; color: #6366f1; cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px; }
+  .team-search { width: 100%; height: 40px; padding: 0 12px; border: 1px solid #e2e8f0; border-radius: 11px; background: #f8fafc; font-size: 13.5px; outline: none; margin-bottom: 8px; font-family: inherit; }
+  .team-search:focus { border-color: #4338ca; background: #fff; box-shadow: 0 0 0 3px rgba(67,56,202,0.12); }
+  .team-list { border: 1px solid #e2e8f0; border-radius: 12px; max-height: 240px; overflow-y: auto; }
+  .team-item { display: flex; align-items: center; gap: 10px; padding: 10px 13px; cursor: pointer; border-bottom: 1px solid #f1f5f9; font-size: 13.5px; color: #0f172a; }
+  .team-item:last-child { border-bottom: none; }
+  .team-item:hover { background: #f8fafc; }
+  .team-item input { width: 16px; height: 16px; accent-color: #4338ca; cursor: pointer; }
+  .team-item .meta { font-size: 11.5px; color: #94a3b8; }
+  .team-err { margin-top: 12px; padding: 10px 13px; border-radius: 10px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 12.5px; }
+
+  /* Per-person gross lines + team rates (staff-rate billing) */
+  .pt-staff-lines { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; }
+  .pt-staff-line { white-space: nowrap; }
+  .team-rates { border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; margin-bottom: 12px; }
+  .team-rate-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #f1f5f9; }
+  .team-rate-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; color: #0f172a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .team-rate-input { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #e2e8f0; border-radius: 9px; padding: 0 9px; background: #fff; font-size: 12.5px; color: #94a3b8; }
+  .team-rate-input:focus-within { border-color: #4338ca; box-shadow: 0 0 0 3px rgba(67,56,202,0.12); }
+  .team-rate-input input { width: 80px; border: none; outline: none; padding: 7px 0; font: inherit; font-size: 13px; color: #0f172a; text-align: right; background: transparent; }
+  .team-rate-input input::-webkit-inner-spin-button, .team-rate-input input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  .team-rate-input .unit { font-size: 11.5px; }
+  .team-rate-x { border: none; background: transparent; color: #94a3b8; cursor: pointer; font-size: 17px; line-height: 1; padding: 2px 5px; border-radius: 6px; }
+  .team-rate-x:hover { color: #dc2626; background: #fef2f2; }
+  .team-rate-total { display: flex; justify-content: space-between; padding: 9px 12px; background: #f8fafc; font-size: 12.5px; color: #64748b; }
+  .team-rate-total b { color: #0f172a; font-variant-numeric: tabular-nums; }
+`;
+
 // "09:00" → "9:00 AM"
 const fmtTime12 = (hhmm) => {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || ''));
@@ -234,10 +494,10 @@ function ProjectAvatar({ name = '' }) {
   const initials = name.split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
   return (
     <div style={{
-      width: 32, height: 32, borderRadius: 10, flexShrink: 0,
-      background: color + '18', border: `1.5px solid ${color}40`,
+      width: 34, height: 34, borderRadius: 10, flexShrink: 0,
+      background: color + '12', border: `1px solid ${color}38`,
       display: 'flex', alignItems: 'center', justifyContent: 'center',
-      fontSize: 11, fontWeight: 600, color,
+      fontSize: 12, fontWeight: 700, color,
       fontFamily: "'Inter', sans-serif", letterSpacing: 0.3,
     }}>
       {initials}
@@ -254,6 +514,8 @@ const ProjectTable = () => {
 
   // Which table(s) to show: "m-2026-10" = one month (0 = Jan), "fy-2026" = every month of FY 2026-27
   const [view, setView] = useState(`m-${now.getFullYear()}-${now.getMonth()}`);
+  // Project type filter for the tables: 'all' | 'monthly' | 'daily' | 'hourly'
+  const [typeFilter, setTypeFilter] = useState('all');
 
   // Cells being typed in: key `${projectId}|${month}|${year}|${field}` → text
   const [drafts, setDrafts] = useState({});
@@ -262,6 +524,11 @@ const ProjectTable = () => {
   const [attByMonth, setAttByMonth] = useState({});
   const syncedRef = React.useRef(new Set()); // rows already brought up to date this visit
   const [toast, setToast] = useState(null);
+
+  // ─── INVOICES (⋯ → Raise invoice) ───
+  const [menu, setMenu] = useState(null);             // { p, month, year, r, x, y } — the open ⋯ menu
+  const [invoiceFor, setInvoiceFor] = useState(null); // { p, month, year, r, invoice? } — the open invoice popup
+  const [invoices, setInvoices] = useState([]);
 
   // ─── DELETE STATE ───
   const [deleteConfirm, setDeleteConfirm] = useState(null); // { project }
@@ -326,6 +593,69 @@ const ProjectTable = () => {
     })();
     return () => { cancelled = true; };
   }, []);
+
+  // Invoices already raised → "invoiced" tag on the row
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/invoices/all`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled) setInvoices(Array.isArray(data) ? data : []);
+      } catch (e) { /* the tags just won't show */ }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // project id + month + year → its (not cancelled) invoice
+  const invoiceByMonth = useMemo(() => {
+    const map = {};
+    invoices.forEach(inv => {
+      if (inv.status !== 'cancelled' && inv.projectId) map[`${inv.projectId}|${inv.month}|${inv.year}`] = inv;
+    });
+    return map;
+  }, [invoices]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const shut = () => setMenu(null);
+    const onKey = (e) => { if (e.key === 'Escape') shut(); };
+    document.addEventListener('mousedown', shut);
+    window.addEventListener('scroll', shut, true);
+    window.addEventListener('resize', shut);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', shut);
+      window.removeEventListener('scroll', shut, true);
+      window.removeEventListener('resize', shut);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menu]);
+
+  const openMenu = (e, p, month, year, r) => {
+    e.stopPropagation();
+    const box = e.currentTarget.getBoundingClientRect();
+    const width = 230;
+    setMenu({
+      p, month, year, r,
+      x: Math.max(8, Math.min(box.right - width, window.innerWidth - width - 8)),
+      y: box.bottom + 6 + 150 > window.innerHeight ? box.top - 6 - 132 : box.bottom + 6,
+    });
+  };
+
+  // After an invoice is saved: show its tag and remember the customer on the project
+  const onInvoiceSaved = (inv) => {
+    setInvoices(list => [inv, ...list.filter(x => x._id !== inv._id)]);
+    if (inv.projectId) {
+      setProjects(prev => {
+        const next = prev.map(p => (String(p._id) === String(inv.projectId)
+          ? { ...p, customerId: inv.customerId, billingCompanyId: inv.companyId } : p));
+        sessionStorage.setItem(PROJECT_CACHE_KEY, JSON.stringify(next));
+        return next;
+      });
+    }
+  };
 
   // ─── TEAM POPUP ───
   const openTeam = (project) => {
@@ -606,8 +936,8 @@ const ProjectTable = () => {
   };
 
   if (loading) return (
-    <div style={{ padding: 40, display: 'flex', alignItems: 'center', gap: 12, fontFamily: "'Inter', sans-serif", color: '#6b7280', background: '#f7f7f8', minHeight: '100vh' }}>
-      <div style={{ width: 22, height: 22, border: '2.5px solid #ececec', borderTopColor: '#18181b', borderRadius: '50%', animation: 'spin 0.7s linear infinite' }} />
+    <div style={{ padding: 40, display: 'flex', alignItems: 'center', gap: 12, fontFamily: "'Inter', sans-serif", color: '#64748b', background: '#f8fafc', minHeight: '100vh' }}>
+      <div style={{ width: 22, height: 22, border: '2.5px solid #e2e8f0', borderTopColor: '#4338ca', borderRadius: '50%', animation: 'spin 0.7s linear infinite' }} />
       Loading projects…
       <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
     </div>
@@ -623,7 +953,8 @@ const ProjectTable = () => {
     const attState = (attByMonth[`${year}-${month}`] || {}).status || 'loading';
     const rows = projects
       .filter(p => isMonthActive(p, month, year))
-      .map(p => ({ p, r: computeRow(p, month, year, att, overridesFor(p, month, year)) }));
+      .map(p => ({ p, r: computeRow(p, month, year, att, overridesFor(p, month, year)) }))
+      .filter(({ r }) => typeFilter === 'all' || r.type === typeFilter);
     const sum = (k) => rows.reduce((s, x) => s + (x.r[k] || 0), 0);
     return {
       year, month, rows, attState, workingDays: att ? att.workingDays : null,
@@ -643,248 +974,151 @@ const ProjectTable = () => {
     ? `All months · FY ${fyLabel(Number(view.slice(3)))}`
     : `${MONTH_FULL[tablesToShow[0].month]} ${tablesToShow[0].year}`;
 
+  // ─── Header figures for what's on screen ───
+  const shownProjects = new Set();
+  let invoicesBilled = 0;
+  tables.forEach(t => t.rows.forEach(({ p }) => {
+    shownProjects.add(String(p._id));
+    if (invoiceByMonth[`${p._id}|${t.month}|${t.year}`]) invoicesBilled++;
+  }));
+  const viewFY = view.startsWith('fy-')
+    ? Number(view.slice(3))
+    : fyStartYearForDate(tablesToShow[0].year, tablesToShow[0].month);
+  const fyList = monthOptions.map(o => o.fy).sort((a, b) => a - b);
+  const kpiPeriod = view.startsWith('fy-') ? 'ALL MONTHS' : CAL_MONTHS[tablesToShow[0].month].toUpperCase();
+  const singleMonth = view.startsWith('m-') ? tables[0] : null;
+
+  // Jump to the same month in another FY (or that FY's first month if it isn't in range)
+  const pickFY = (fy) => {
+    const opt = monthOptions.find(o => o.fy === fy);
+    if (!opt) return;
+    if (view.startsWith('m-')) {
+      const m = tablesToShow[0].month;
+      const y = calYearInFY(m, fy);
+      const hit = opt.months.find(x => x.year === y && x.month === m);
+      setView(hit ? `m-${y}-${m}` : `m-${opt.months[0].year}-${opt.months[0].month}`);
+    } else {
+      setView(`fy-${fy}`);
+    }
+  };
+
+  // CSV of every row on screen
+  const downloadCSV = () => {
+    const esc = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const lines = [['Month', 'Project', 'Type', 'Gross Amount', 'GST', 'TDS %', 'Invoice Amount', 'TDS', 'To Be Received', 'Received', 'Deduction']];
+    tables.forEach(t => t.rows.forEach(({ p, r }) => lines.push([
+      `${MONTH_FULL[t.month]} ${t.year}`, p.projectName, r.type, r.gross, r.gst, r.tdsPercent,
+      r.invoice, r.tds, r.toReceive, r.received, r.deduction === null ? '' : r.deduction,
+    ])));
+    const blob = new Blob(['﻿' + lines.map(l => l.map(esc).join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Monthly_Billing_${viewTitle.replace(/[^a-z0-9]+/gi, '_')}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const Ico = {
+    left:  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 19l-7-7 7-7"/></svg>,
+    right: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 5l7 7-7 7"/></svg>,
+    down:  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 9l-7 7-7-7"/></svg>,
+    cal:   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>,
+    dl:    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>,
+    doc:   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>,
+    user:  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>,
+    plus:  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>,
+  };
+
   return (
-    <div style={{ padding: '32px 24px 60px', background: '#f7f7f8', minHeight: '100vh', fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif" }}>
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-        * { box-sizing: border-box; }
-
-        .pt-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
-        .pt-filter { display: inline-flex; align-items: center; gap: 8px; }
-        .pt-nav-btn {
-          width: 34px; height: 34px; border-radius: 9px; border: 1px solid #ececec; background: #fff;
-          color: #374151; font-size: 15px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
-        }
-        .pt-nav-btn:hover:not(:disabled) { background: #f4f4f5; }
-        .pt-nav-btn:disabled { opacity: 0.35; cursor: default; }
-        .pt-select {
-          height: 34px; border-radius: 9px; border: 1px solid #ececec; background: #fff; color: #18181b;
-          font: inherit; font-size: 13px; font-weight: 500; padding: 0 10px; cursor: pointer; min-width: 200px;
-        }
-        .pt-select:focus { outline: none; border-color: #18181b; }
-        .pt-chips { display: flex; gap: 8px; flex-wrap: wrap; }
-        .pt-chip { padding: 4px 12px; border-radius: 20px; font-size: 11.5px; font-weight: 500; border: 1px solid; white-space: nowrap; }
-
-        .pt-card { margin-bottom: 24px; border-radius: 16px; border: 1px solid #ececec; overflow: hidden; background: #fff; box-shadow: 0 1px 3px rgba(16,24,40,0.04); }
-        .pt-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 13px 20px; background: #fafafa; border-bottom: 1px solid #ececec; flex-wrap: wrap; }
-        .pt-card-title { font-size: 14.5px; font-weight: 600; color: #18181b; }
-        .pt-card-sub { font-size: 11.5px; color: #6b7280; margin-top: 1px; }
-        .pt-scroll { overflow-x: auto; }
-        .pt-table { border-collapse: collapse; width: 100%; white-space: nowrap; }
-        .pt-table th {
-          background: #fafafa; color: #6b7280; font-size: 10.5px; font-weight: 600; letter-spacing: 0.3px;
-          text-transform: uppercase; padding: 10px 12px; border-bottom: 1px solid #ececec; text-align: right;
-        }
-        .pt-table th.left { text-align: left; }
-        .pt-table th .pt-th-sub { display: block; font-size: 9.5px; font-weight: 400; text-transform: none; color: #9ca3af; letter-spacing: 0; margin-top: 2px; }
-        .pt-table td { padding: 10px 12px; border-bottom: 1px solid #f4f4f5; font-size: 12.5px; color: #18181b; text-align: right; font-variant-numeric: tabular-nums; vertical-align: middle; }
-        .pt-table tr:hover td { background: #fcfcfd; }
-        .pt-table tr.saving td { opacity: 0.55; }
-        .pt-name { position: sticky; left: 0; z-index: 2; background: #fff; text-align: left !important; min-width: 250px; max-width: 280px; border-right: 1px solid #ececec; }
-        .pt-table th.pt-name { background: #fafafa; z-index: 3; }
-        .pt-table tr:hover td.pt-name { background: #fcfcfd; }
-        .pt-gross-sub { display: block; font-size: 10.5px; color: #9ca3af; margin-top: 3px; }
-        .pt-staff-lines { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; }
-        .pt-staff-line { white-space: nowrap; }
-        .pt-gross-edit { display: inline-flex; align-items: center; gap: 4px; justify-content: flex-end; margin-top: 4px; font-size: 10.5px; color: #6b7280; }
-        .pt-inp {
-          width: 58px; padding: 4px 6px; border: 1px solid #e5e7eb; border-radius: 7px; background: #fff;
-          font: inherit; font-size: 12px; text-align: right; color: #18181b; outline: none; font-variant-numeric: tabular-nums;
-        }
-        .pt-inp.wide { width: 96px; }
-        .pt-inp:hover { border-color: #d1d5db; }
-        .pt-inp:focus { border-color: #18181b; box-shadow: 0 0 0 3px rgba(24,24,27,0.07); }
-        .pt-pct { display: inline-flex; align-items: center; gap: 3px; }
-        .c-gst { color: #6b7280; }
-        .c-inv { color: #4338ca; font-weight: 600; }
-        .c-tds { color: #dc2626; }
-        .c-rec { color: #b45309; font-weight: 600; }
-        .c-ded-pos { color: #dc2626; font-weight: 600; }
-        .c-ded-zero { color: #16a34a; font-weight: 600; }
-        .c-muted { color: #d1d5db; }
-        .pt-total td { background: #fafafa; font-weight: 700; border-top: 1px solid #ececec; border-bottom: none; }
-        .pt-total td.pt-name { background: #fafafa; font-size: 11px; font-weight: 600; color: #6b7280; letter-spacing: 0.3px; text-transform: uppercase; }
-        .pt-empty { padding: 34px 20px; text-align: center; color: #9ca3af; font-size: 13px; }
-        .pt-type { display: inline-block; background: #eef2ff; border: 1px solid #e0e7ff; color: #4338ca; border-radius: 4px; padding: 1px 5px; font-size: 9px; font-weight: 600; text-transform: uppercase; }
-        .pt-legend { margin-top: 6px; font-size: 11px; color: #9ca3af; text-align: center; line-height: 1.7; }
-        .pt-toast { position: fixed; bottom: 26px; right: 26px; padding: 12px 16px; border-radius: 12px; font-size: 13px; font-weight: 500; z-index: 9999; background: #fff; box-shadow: 0 8px 28px rgba(16,24,40,0.16); }
-        .pt-toast.error { color: #dc2626; border: 1px solid #fecaca; }
-        input[type=number].pt-inp::-webkit-inner-spin-button, input[type=number].pt-inp::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-        input[type=number].pt-inp { -moz-appearance: textfield; }
-        @media (max-width: 720px) {
-          .pt-name { min-width: 190px; max-width: 200px; }
-          .pt-select { min-width: 0; flex: 1; }
-          .pt-filter { width: 100%; }
-        }
-
-        .proj-modal-overlay {
-          position: fixed; top:0; left:0; width:100%; height:100%;
-          background: rgba(17,24,39,0.45); display:flex;
-          align-items:center; justify-content:center; z-index:100;
-          backdrop-filter: blur(4px);
-        }
-        .proj-modal-box {
-          background: #ffffff; padding: 28px 26px; border-radius: 18px; width: 360px;
-          box-shadow: 0 24px 60px rgba(16,24,40,0.22);
-          border: 1px solid #ececec;
-        }
-        .proj-modal-field { display:flex; flex-direction:column; gap:6px; margin-bottom:14px; }
-        .proj-modal-field label { font-size:12px; color:#4b5563; font-weight:500; letter-spacing:0.2px; font-family:'Inter',sans-serif; }
-        .proj-modal-field input {
-          padding: 9px 12px; border: 1px solid #ececec; border-radius: 10px;
-          font-size: 13px; outline: none; background: #fafafa;
-          font-variant-numeric: tabular-nums; color: #18181b;
-          transition: border-color 0.15s, box-shadow 0.15s;
-        }
-        .proj-modal-field input:focus { border-color: #18181b; background: #fff; box-shadow: 0 0 0 3px rgba(24,24,27,0.06); }
-        ::-webkit-scrollbar { height: 6px; }
-        ::-webkit-scrollbar-track { background: #f1f1f1; }
-        ::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
-
-        .add-proj-btn {
-          display: flex; align-items: center; gap: 7px;
-          padding: 10px 18px; flex-shrink: 0; margin-top: 4px;
-          background: #18181b; border: none; border-radius: 10px;
-          font-size: 13px; font-weight: 500; color: #fff;
-          font-family: 'Inter', sans-serif;
-          cursor: pointer;
-          transition: background 0.15s, transform 0.1s;
-        }
-        .add-proj-btn:hover { background: #000; transform: translateY(-1px); }
-        .add-proj-btn:active { transform: translateY(0); }
-
-        .delete-proj-btn {
-          width: 26px; height: 26px; border-radius: 7px; flex-shrink: 0;
-          border: 1px solid transparent; background: transparent;
-          display: flex; align-items: center; justify-content: center;
-          cursor: pointer; color: #9ca3af;
-          transition: background 0.15s, border-color 0.15s, color 0.15s;
-          padding: 0;
-        }
-        .delete-proj-btn:hover {
-          background: #fef2f2; border-color: #fecaca; color: #dc2626;
-        }
-
-        .team-proj-btn {
-          width: 26px; height: 26px; border-radius: 7px; flex-shrink: 0;
-          border: 1px solid transparent; background: transparent;
-          display: flex; align-items: center; justify-content: center;
-          cursor: pointer; color: #9ca3af; padding: 0;
-          transition: background 0.15s, border-color 0.15s, color 0.15s;
-        }
-        .team-proj-btn:hover { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; }
-        .team-badge {
-          display: inline-flex; align-items: center; gap: 4px; margin-left: 6px;
-          background: #f0fdf4; border: 1px solid #bbf7d0; color: #15803d;
-          border-radius: 4px; padding: 1px 5px; font-size: 9px; font-weight: 600;
-          cursor: pointer;
-        }
-        .tax-badge {
-          display: inline-flex; align-items: center;
-          background: #fff7ed; border: 1px solid #fed7aa; color: #c2410c;
-          border-radius: 4px; padding: 1px 5px; font-size: 9px; font-weight: 600;
-        }
-        .team-modal-box {
-          background: #ffffff; border-radius: 18px; width: 440px; max-width: calc(100vw - 32px);
-          max-height: calc(100vh - 48px); display: flex; flex-direction: column;
-          box-shadow: 0 24px 60px rgba(16,24,40,0.22); border: 1px solid #ececec;
-          font-family: 'Inter', sans-serif;
-        }
-        .team-modal-head { padding: 22px 24px 14px; border-bottom: 1px solid #f4f4f5; }
-        .team-modal-body { padding: 16px 24px; overflow-y: auto; flex: 1; min-height: 0; }
-        .team-modal-foot { padding: 14px 24px; border-top: 1px solid #f4f4f5; display: flex; justify-content: flex-end; gap: 8px; }
-        .team-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-        .team-rule {
-          background: #fafafa; border: 1px solid #ececec; border-radius: 10px;
-          padding: 9px 12px; font-size: 11.5px; color: #4b5563; margin: 4px 0 16px; line-height: 1.6;
-        }
-        .team-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-        .team-chip {
-          display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px;
-          border-radius: 999px; background: #eef2ff; border: 1px solid #e0e7ff; color: #3730a3;
-          font-size: 12px; font-weight: 500;
-        }
-        .team-chip button { border: none; background: transparent; color: #6366f1; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
-        .team-rates { border: 1px solid #ececec; border-radius: 10px; overflow: hidden; margin-bottom: 12px; }
-        .team-rate-row { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid #f4f4f5; }
-        .team-rate-name { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 500; color: #18181b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .team-rate-input { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #e5e7eb; border-radius: 8px; padding: 0 8px; background: #fff; font-size: 12px; color: #9ca3af; }
-        .team-rate-input:focus-within { border-color: #18181b; }
-        .team-rate-input input { width: 76px; border: none; outline: none; padding: 6px 0; font: inherit; font-size: 12.5px; color: #18181b; text-align: right; background: transparent; }
-        .team-rate-input .unit { font-size: 11px; }
-        .team-rate-x { border: none; background: transparent; color: #9ca3af; cursor: pointer; font-size: 16px; line-height: 1; padding: 2px 4px; border-radius: 6px; }
-        .team-rate-x:hover { color: #dc2626; background: #fef2f2; }
-        .team-rate-total { display: flex; justify-content: space-between; padding: 8px 10px; background: #fafafa; font-size: 12px; color: #6b7280; }
-        .team-rate-total b { color: #18181b; font-variant-numeric: tabular-nums; }
-        .team-search {
-          width: 100%; padding: 8px 11px; border: 1px solid #ececec; border-radius: 9px;
-          font-size: 12.5px; outline: none; margin-bottom: 8px; font-family: inherit;
-        }
-        .team-search:focus { border-color: #18181b; }
-        .team-list { border: 1px solid #ececec; border-radius: 10px; max-height: 230px; overflow-y: auto; }
-        .team-item {
-          display: flex; align-items: center; gap: 10px; padding: 8px 12px; cursor: pointer;
-          border-bottom: 1px solid #f4f4f5; font-size: 12.5px; color: #18181b;
-        }
-        .team-item:last-child { border-bottom: none; }
-        .team-item:hover { background: #fafafa; }
-        .team-item input { width: 15px; height: 15px; accent-color: #18181b; cursor: pointer; }
-        .team-item .meta { font-size: 10.5px; color: #9ca3af; }
-        .team-err { margin-top: 12px; padding: 9px 12px; border-radius: 9px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 12px; }
-
-        .delete-modal-box {
-          background: #ffffff; padding: 28px 26px; border-radius: 18px; width: 380px;
-          box-shadow: 0 24px 60px rgba(16,24,40,0.22);
-          border: 1px solid #ececec;
-        }
-
-      `}</style>
+    <div className="pt-page">
+      <style>{PT_STYLES}</style>
 
       {/* Page Header */}
       <div style={{ marginBottom: 22, display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <div>
-          <div style={{ fontSize: 11, fontWeight: 500, letterSpacing: 0.4, textTransform: 'uppercase', color: '#9ca3af', marginBottom: 5 }}>
-            Project Tracker
+          <div className="pt-crumb">
+            <span className="dot" />
+            <span>Project Tracker</span>
+            <span className="sep">/</span>
+            <span className="muted">Monthly Billing</span>
           </div>
-          <h2 style={{ fontSize: 26, fontWeight: 600, color: '#18181b', margin: '0 0 4px', letterSpacing: '-0.4px' }}>
-            Monthly Billing
-          </h2>
-          <p style={{ fontSize: 13, color: '#6b7280', margin: 0 }}>
-            {projects.length} project{projects.length !== 1 ? 's' : ''} · Days worked come from the Attendance Tracker · Enter the amount received for each month
-          </p>
+          <h1 className="pt-title">Monthly Billing</h1>
+          <p className="pt-subtitle">{projects.length} project{projects.length !== 1 ? 's' : ''}</p>
         </div>
-        <button className="add-proj-btn" onClick={() => navigate('/project')} type="button">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
-            <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
-          </svg>
-          Add Project
-        </button>
+        <div className="pt-head-actions">
+          <button className="pt-btn" type="button" onClick={downloadCSV} disabled={tables.every(t => t.rows.length === 0)} title="Download what's on screen as CSV">
+            {Ico.dl} Download
+          </button>
+          <button className="pt-btn dark" type="button" onClick={() => navigate('/project')}>
+            {Ico.plus} Add Project
+          </button>
+        </div>
       </div>
 
-      {/* Month filter + totals for what's shown */}
-      <div className="pt-toolbar">
-        <div className="pt-filter">
-          <button className="pt-nav-btn" onClick={() => stepMonth(-1)} disabled={!view.startsWith('m-')} aria-label="Previous month">‹</button>
-          <select className="pt-select" value={view} onChange={e => setView(e.target.value)} aria-label="Select month">
-            {monthOptions.map(({ fy, months }) => (
-              <optgroup key={fy} label={`FY ${fyLabel(fy)}`}>
-                <option value={`fy-${fy}`}>All months · FY {fyLabel(fy)}</option>
-                {months.map(({ year, month }) => (
-                  <option key={`${year}-${month}`} value={`m-${year}-${month}`}>{MONTH_FULL[month]} {year}</option>
-                ))}
-              </optgroup>
+      {/* ─── Month selector bar ─── */}
+      <div className="pt-monthbar">
+        <div className="pt-monthbar-left">
+          <button className="pt-nav-btn" onClick={() => stepMonth(-1)} disabled={!view.startsWith('m-')} aria-label="Previous month">{Ico.left}</button>
+          <div className="pt-select-wrap">
+            <select className="pt-select" value={view} onChange={e => setView(e.target.value)} aria-label="Select month">
+              {monthOptions.map(({ fy, months }) => (
+                <optgroup key={fy} label={`FY ${fyLabel(fy)}`}>
+                  <option value={`fy-${fy}`}>All months · FY {fyLabel(fy)}</option>
+                  {months.map(({ year, month }) => (
+                    <option key={`${year}-${month}`} value={`m-${year}-${month}`}>{MONTH_FULL[month]} {year}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+            <span className="pt-select-caret">{Ico.down}</span>
+          </div>
+          <button className="pt-nav-btn" onClick={() => stepMonth(1)} disabled={!view.startsWith('m-')} aria-label="Next month">{Ico.right}</button>
+          <span className="pt-monthbar-meta">
+            {singleMonth
+              ? <>
+                  {singleMonth.rows.length} project{singleMonth.rows.length !== 1 ? 's' : ''} running
+                  {singleMonth.workingDays !== null && <> · {singleMonth.workingDays} working days</>}
+                  {singleMonth.attState === 'error' && <span style={{ color: '#dc2626' }}> · Couldn't load attendance</span>}
+                </>
+              : <>{tables.length} month{tables.length !== 1 ? 's' : ''} with projects · {shownProjects.size} project{shownProjects.size !== 1 ? 's' : ''}</>}
+          </span>
+        </div>
+        {fyList.length > 0 && (
+          <div className="pt-fy-pills">
+            {fyList.map(fy => (
+              <button key={fy} type="button" className={`pt-fy${fy === viewFY ? ' on' : ''}`} onClick={() => pickFY(fy)}>
+                FY {fyLabel(fy)}
+              </button>
             ))}
-          </select>
-          <button className="pt-nav-btn" onClick={() => stepMonth(1)} disabled={!view.startsWith('m-')} aria-label="Next month">›</button>
+          </div>
+        )}
+      </div>
+
+      {/* ─── KPI banner ─── */}
+      <div className="pt-kpi">
+        <div className="pt-kpi-glow" />
+        <div className="pt-kpi-grid">
+          {[
+            { label: 'Total Invoiced', value: overall.invoice,   cls: '',      bar: 'rgba(129,140,248,0.45)', note: `${invoicesBilled} invoice${invoicesBilled !== 1 ? 's' : ''} billed` },
+            { label: 'To Receive',     value: overall.toReceive, cls: 'amber', bar: 'rgba(251,191,36,0.55)',  note: 'Gross + GST − TDS' },
+            { label: 'Received',       value: overall.received,  cls: 'green', bar: 'rgba(52,211,153,0.55)',  note: overall.received > 0 ? 'Deposited' : 'Pending deposit' },
+            { label: 'Deduction',      value: overall.deduction, cls: 'rose',  bar: 'rgba(251,113,133,0.55)', note: 'To receive − received' },
+          ].map(k => (
+            <div key={k.label} className="pt-kpi-item" style={{ borderLeftColor: k.bar }}>
+              <div className="pt-kpi-label">{k.label}</div>
+              <div className={`pt-kpi-value ${k.cls}`}>{fmt(k.value)}</div>
+              <div className={`pt-kpi-note ${k.cls}`}>{k.note}</div>
+            </div>
+          ))}
         </div>
-        <div className="pt-chips">
-          <span className="pt-chip" style={{ background: '#eef2ff', borderColor: '#c7d2fe', color: '#4338ca' }}>Invoiced: {fmt(overall.invoice)}</span>
-          <span className="pt-chip" style={{ background: '#fffbeb', borderColor: '#fde68a', color: '#b45309' }}>To Receive: {fmt(overall.toReceive)}</span>
-          <span className="pt-chip" style={{ background: '#f0fdf4', borderColor: '#bbf7d0', color: '#16a34a' }}>Received: {fmt(overall.received)}</span>
-          <span className="pt-chip" style={{ background: '#fef2f2', borderColor: '#fecaca', color: '#dc2626' }}>Deduction: {fmt(overall.deduction)}</span>
+        <div className="pt-kpi-pills">
+          <span className="pt-kpi-pill green"><span className="pulse" />{shownProjects.size} Active Project{shownProjects.size !== 1 ? 's' : ''}</span>
+          <span className="pt-kpi-pill">FY {fyLabel(viewFY)} • {kpiPeriod}</span>
         </div>
       </div>
 
+      {/* ─── Month tables ─── */}
       {projects.length === 0 ? (
         <div className="pt-card"><div className="pt-empty">No projects yet. Add your first project to see it here.</div></div>
       ) : tables.length === 0 ? (
@@ -892,64 +1126,91 @@ const ProjectTable = () => {
       ) : tables.map(t => (
         <div key={`${t.year}-${t.month}`} className="pt-card">
           <div className="pt-card-head">
-            <div>
-              <div className="pt-card-title">{MONTH_FULL[t.month]} {t.year}</div>
-              <div className="pt-card-sub">
-                {t.rows.length} project{t.rows.length !== 1 ? 's' : ''} running
-                {t.workingDays !== null && <> · {t.workingDays} working days</>}
-                {t.attState === 'error' && <span style={{ color: '#dc2626' }}> · Couldn't load attendance</span>}
-              </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span className="pt-period-pill">
+                {Ico.cal}
+                {MONTH_FULL[t.month]} {t.year} • FY {fyLabel(fyStartYearForDate(t.year, t.month))} • {typeFilter === 'all' ? 'All Projects' : `${typeFilter[0].toUpperCase()}${typeFilter.slice(1)} Projects`}
+              </span>
+              {view.startsWith('fy-') && (
+                <span className="pt-card-sub">
+                  {t.rows.length} running{t.workingDays !== null && <> · {t.workingDays} working days</>}
+                  {t.attState === 'error' && <span style={{ color: '#dc2626' }}> · Couldn't load attendance</span>}
+                </span>
+              )}
+            </div>
+            <div className="pt-select-wrap">
+              <select className="pt-select small" value={typeFilter} onChange={e => setTypeFilter(e.target.value)} aria-label="Filter by project type">
+                <option value="all">All Projects</option>
+                <option value="monthly">Monthly only</option>
+                <option value="daily">Daily only</option>
+                <option value="hourly">Hourly only</option>
+              </select>
+              <span className="pt-select-caret">{Ico.down}</span>
             </div>
           </div>
 
           {t.rows.length === 0 ? (
-            <div className="pt-empty">No projects running in {MONTH_FULL[t.month]} {t.year}.</div>
+            <div className="pt-empty">No {typeFilter === 'all' ? '' : `${typeFilter} `}projects running in {MONTH_FULL[t.month]} {t.year}.</div>
           ) : (
             <div className="pt-scroll">
               <table className="pt-table">
                 <thead>
                   <tr>
                     <th className="pt-name left">Project</th>
-                    <th>Gross Amount<span className="pt-th-sub">days from attendance · intl × month rate</span></th>
-                    <th>GST<span className="pt-th-sub">18% of gross</span></th>
-                    <th>TDS %<span className="pt-th-sub">from project</span></th>
-                    <th>Invoice Amount<span className="pt-th-sub">gross + GST</span></th>
-                    <th>TDS<span className="pt-th-sub">gross × TDS %</span></th>
-                    <th>To Be Received<span className="pt-th-sub">gross + GST − TDS</span></th>
-                    <th>Received<span className="pt-th-sub">enter</span></th>
-                    <th>Deduction<span className="pt-th-sub">to receive − received</span></th>
+                    <th title="Days from attendance · international × month rate">Gross Amount</th>
+                    <th className="center" title="18% of gross">GST</th>
+                    <th className="center" title="Set on the project">TDS %</th>
+                    <th title="Gross + GST">Invoice Amount</th>
+                    <th title="Gross × TDS %">TDS</th>
+                    <th className="brand" title="Gross + GST − TDS">To Be Received</th>
+                    <th className="center" title="Enter the amount received">Received</th>
+                    <th className="center" title="To receive − received">Deduction</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {t.rows.map(({ p, r }) => (
-                    <tr key={p._id} className={savingRow === `${p._id}|${t.month}|${t.year}` ? 'saving' : ''}>
-                      {/* Project name + team / delete */}
-                      <td className="pt-name">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-                          <ProjectAvatar name={p.projectName || '?'} />
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontSize: 13, fontWeight: 500, color: '#18181b', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.projectName}</div>
-                            <div style={{ marginTop: 3, display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-                              <span className="pt-type">{r.type}</span>
-                              {!r.domestic && <span className="pt-type" style={{ background: '#f0f9ff', borderColor: '#bae6fd', color: '#0369a1' }}>Intl{r.foreign ? ` · ${r.currency}` : ''}</span>}
-                              {(p.assignedStaff || []).length > 0 && (
-                                <span className="team-badge" title="Assigned staff — click to manage" onClick={(e) => { e.stopPropagation(); openTeam(p); }}>
-                                  👥 {p.assignedStaff.length}
-                                  {p.loginTime ? (Number(p.lateWindowMinutes) === 0 ? ' · Any time' : ` · ${fmtTime12(p.loginTime)}`) : ''}
-                                </span>
+                  {t.rows.map(({ p, r }) => {
+                    const inv = invoiceByMonth[`${p._id}|${t.month}|${t.year}`];
+                    return (
+                      <tr key={p._id} className={`pt-row${savingRow === `${p._id}|${t.month}|${t.year}` ? ' saving' : ''}`}>
+                        {/* Project name + badges + actions */}
+                        <td className="pt-name">
+                          <div className="pt-proj">
+                            <ProjectAvatar name={p.projectName || '?'} />
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div className="pt-proj-line">
+                                <span className="pt-proj-name" title={p.projectName}>{p.projectName}</span>
+                                <span className="pt-type">{r.type}</span>
+                                {!r.domestic && <span className="pt-type intl">Intl{r.foreign ? ` · ${r.currency}` : ''}</span>}
+                              </div>
+                              {(inv || (p.assignedStaff || []).length > 0) && (
+                                <div className="pt-badges">
+                                  {inv && (
+                                    <span className="inv-badge" title="Invoice raised for this month — click to open"
+                                      onClick={(e) => { e.stopPropagation(); setInvoiceFor({ p, month: t.month, year: t.year, r, invoice: inv }); }}>
+                                      {Ico.doc} {inv.invoiceNumber}{inv.status === 'paid' ? ' · Paid' : ''}
+                                    </span>
+                                  )}
+                                  {(p.assignedStaff || []).length > 0 && (
+                                    <span className="team-badge" title="Assigned staff — click to manage" onClick={(e) => { e.stopPropagation(); openTeam(p); }}>
+                                      {Ico.user} {p.assignedStaff.length}
+                                      {p.loginTime ? (Number(p.lateWindowMinutes) === 0 ? ' · Any time' : ` · ${fmtTime12(p.loginTime)}`) : ''}
+                                    </span>
+                                  )}
+                                </div>
                               )}
                             </div>
+                            <div className="pt-row-actions">
+                              <button className="team-proj-btn" title="More: team, raise invoice" aria-haspopup="menu" onClick={(e) => openMenu(e, p, t.month, t.year, r)}>
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+                              </button>
+                              <button className="delete-proj-btn" title="Delete project" onClick={(e) => { e.stopPropagation(); setDeleteConfirm({ project: p }); }}>
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+                                </svg>
+                              </button>
+                            </div>
                           </div>
-                          <button className="team-proj-btn" title="Team & login time" onClick={(e) => { e.stopPropagation(); openTeam(p); }}>
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
-                          </button>
-                          <button className="delete-proj-btn" title="Delete project" onClick={(e) => { e.stopPropagation(); setDeleteConfirm({ project: p }); }}>
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
-                            </svg>
-                          </button>
-                        </div>
-                      </td>
+                        </td>
 
                       {/* Gross amount (+ days input for daily / hourly) */}
                       <td>
@@ -997,36 +1258,33 @@ const ProjectTable = () => {
                             × ₹{cellInput(p, t.month, t.year, 'fxRate', r.fxRate > 0 ? r.fxRate : '', { placeholder: 'rate', label: `₹ per 1 ${r.currency}` })} / {r.currency}
                           </span>
                         )}
-                      </td>
+                        </td>
 
-                      <td className="c-gst">{r.gstOn ? fmt(r.gst) : <span className="c-muted" title="GST is off for this project (turn it on in Project Master)">—</span>}</td>
-
-                      <td>
-                        <span title="Set when adding / editing the project">{r.tdsPercent}%</span>
-                      </td>
-
-                      <td className="c-inv">{fmt(r.invoice)}</td>
-                      <td className="c-tds">{r.tds ? `− ${fmt(r.tds)}` : <span className="c-muted">—</span>}</td>
-                      <td className="c-rec">{fmt(r.toReceive)}</td>
-                      <td>{cellInput(p, t.month, t.year, 'paid', r.received || '', { wide: true, placeholder: '0', label: 'Received' })}</td>
-                      <td
-                        className={r.deduction === null ? 'c-muted' : r.deduction > 0 ? 'c-ded-pos' : 'c-ded-zero'}
-                        title={r.deduction !== null && r.deduction < 0 ? 'Received more than the amount to be received' : undefined}
-                      >
-                        {r.deduction === null ? '—' : r.deduction < 0 ? `+ ${fmt(-r.deduction)}` : fmt(r.deduction)}
-                      </td>
-                    </tr>
-                  ))}
+                        <td className="center c-gst">{r.gstOn ? fmt(r.gst) : <span className="c-muted" title="GST is off for this project (turn it on in Project Master)">—</span>}</td>
+                        <td className="center"><span className="pt-pct-chip" title="Set when adding / editing the project">{r.tdsPercent}%</span></td>
+                        <td className="c-inv">{fmt(r.invoice)}</td>
+                        <td className="c-tds">{r.tds ? `− ${fmt(r.tds)}` : <span className="c-muted">—</span>}</td>
+                        <td className="c-rec">{fmt(r.toReceive)}</td>
+                        <td className="center">{cellInput(p, t.month, t.year, 'paid', r.received || '', { wide: true, placeholder: '0', label: 'Received' })}</td>
+                        <td
+                          className={`center ${r.deduction === null ? 'c-muted' : r.deduction > 0 ? 'c-ded-pos' : 'c-ded-zero'}`}
+                          title={r.deduction !== null && r.deduction < 0 ? 'Received more than the amount to be received' : undefined}
+                        >
+                          {r.deduction === null ? '—' : r.deduction < 0 ? `+ ${fmt(-r.deduction)}` : fmt(r.deduction)}
+                        </td>
+                      </tr>
+                    );
+                  })}
                   <tr className="pt-total">
-                    <td className="pt-name">Total</td>
-                    <td>{fmt(t.totals.gross)}</td>
-                    <td className="c-gst">{fmt(t.totals.gst)}</td>
-                    <td></td>
+                    <td className="pt-name">Total ({t.rows.length})</td>
+                    <td className="pt-gross">{fmt(t.totals.gross)}</td>
+                    <td className="center c-gst">{fmt(t.totals.gst)}</td>
+                    <td className="center c-muted">—</td>
                     <td className="c-inv">{fmt(t.totals.invoice)}</td>
                     <td className="c-tds">{t.totals.tds ? `− ${fmt(t.totals.tds)}` : '—'}</td>
                     <td className="c-rec">{fmt(t.totals.toReceive)}</td>
-                    <td style={{ color: '#16a34a' }}>{fmt(t.totals.received)}</td>
-                    <td className={t.totals.deduction > 0 ? 'c-ded-pos' : ''}>{fmt(t.totals.deduction)}</td>
+                    <td className="center"><span className="pt-rec-chip">{fmt(t.totals.received)}</span></td>
+                    <td className={`center ${t.totals.deduction > 0 ? 'c-ded-pos' : ''}`}>{fmt(t.totals.deduction)}</td>
                   </tr>
                 </tbody>
               </table>
@@ -1041,6 +1299,39 @@ const ProjectTable = () => {
         International: amount in its currency × the month's rate (₹) ·
         Invoice = gross + GST · To be received = gross + GST − TDS · Deduction = to be received − received
       </p>
+
+      {/* ─── ⋯ MENU ─── */}
+      {menu && (() => {
+        const inv = invoiceByMonth[`${menu.p._id}|${menu.month}|${menu.year}`];
+        const period = `${CAL_MONTHS[menu.month]} ${menu.year}`;
+        return (
+          <div className="pt-menu" role="menu" style={{ left: menu.x, top: menu.y }} onMouseDown={e => e.stopPropagation()}>
+            <div className="pt-menu-head">{menu.p.projectName} · {period}</div>
+            <button role="menuitem" className="pt-menu-item" onClick={() => { const m = menu; setMenu(null); setInvoiceFor({ p: m.p, month: m.month, year: m.year, r: m.r, invoice: inv || null }); }}>
+              <span>🧾</span>{inv ? `Open invoice ${inv.invoiceNumber}` : `Raise invoice for ${period}`}
+            </button>
+            <button role="menuitem" className="pt-menu-item" onClick={() => { const m = menu; setMenu(null); openTeam(m.p); }}>
+              <span>👥</span>Team &amp; login time
+            </button>
+            <button role="menuitem" className="pt-menu-item" onClick={() => { setMenu(null); navigate('/invoices'); }}>
+              <span>📄</span>All invoices
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* ─── RAISE / OPEN INVOICE ─── */}
+      {invoiceFor && (
+        <RaiseInvoiceModal
+          project={invoiceFor.p}
+          month={invoiceFor.month}
+          year={invoiceFor.year}
+          row={invoiceFor.r}
+          invoice={invoiceFor.invoice || null}
+          onClose={() => setInvoiceFor(null)}
+          onSaved={onInvoiceSaved}
+        />
+      )}
 
       {/* ─── TEAM MODAL (⋯) ─── */}
       {teamProject && (() => {

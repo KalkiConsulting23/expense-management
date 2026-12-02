@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:5000/api'
 
+// Lending is a personal account — it is NOT linked to the Home / Office pools.
+
 const todayISO = () => {
   const d = new Date()
   const off = d.getTimezoneOffset()
@@ -16,7 +18,6 @@ const Lendingform = () => {
     name: '',
     amount: '',
     date: todayISO(),
-    lentPool: 'Home',
   })
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -25,10 +26,6 @@ const Lendingform = () => {
   const handleChange = (e) => {
     const { name, value } = e.target
     setForm(prev => ({ ...prev, [name]: value }))
-  }
-
-  const setPool = (pool) => {
-    setForm(prev => ({ ...prev, lentPool: pool === 'Office' ? 'Office' : 'Home' }))
   }
 
   const handleSubmit = async () => {
@@ -46,7 +43,6 @@ const Lendingform = () => {
           name: form.name.trim(),
           amount: Number(form.amount),
           date: form.date,
-          lentPool: form.lentPool === 'Office' ? 'Office' : 'Home',
         }),
       })
       if (!res.ok) {
@@ -64,58 +60,68 @@ const Lendingform = () => {
     }
   }
 
+  const fmt = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })
+  const fmtDate = (iso) => {
+    if (!iso) return '—'
+    const d = new Date(iso + 'T00:00:00')
+    return isNaN(d) ? '—' : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+  }
+
   return (
     <div className="lf-page">
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+        .lf-page, .lf-page * { box-sizing: border-box; }
         .lf-page {
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-          max-width: 560px; margin: 0 auto; padding: 24px 20px 60px;
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; color: #0f172a;
+          width: 100%; min-height: 100vh; background: #f8fafc;
+          padding: clamp(16px,2.2vw,32px) clamp(14px,2.4vw,36px) 60px;
         }
-        .lf-title { font-size: 22px; font-weight: 700; color: #18181b; letter-spacing: -0.4px; margin-bottom: 4px; }
-        .lf-sub { font-size: 13px; color: #6b7280; margin-bottom: 22px; }
-        .lf-card {
-          background: #fff; border: 1px solid #ececec; border-radius: 14px;
-          padding: 22px; box-shadow: 0 1px 3px rgba(16,24,40,0.04);
-        }
-        .lf-field { margin-bottom: 16px; }
-        .lf-label { display: block; font-size: 12.5px; font-weight: 600; color: #374151; margin-bottom: 6px; }
+        .lf-wrap { max-width: 760px; margin: 0 auto; }
+        .lf-back { display: inline-flex; align-items: center; gap: 6px; border: none; background: none; padding: 0; font-family: inherit; font-size: 13px; font-weight: 600; color: #64748b; cursor: pointer; margin-bottom: 14px; }
+        .lf-back:hover { color: #4f46e5; }
+        .lf-eyebrow { font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: #4f46e5; margin-bottom: 6px; }
+        .lf-eyebrow span { color: #94a3b8; margin: 0 6px; }
+        .lf-title { font-size: clamp(24px,2.4vw,30px); font-weight: 800; letter-spacing: -.6px; margin: 0 0 6px; }
+        .lf-sub { font-size: 13.5px; color: #64748b; margin: 0 0 20px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .lf-personal { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: #eef2ff; border: 1px solid #e0e7ff; color: #4338ca; font-size: 11.5px; font-weight: 600; }
+
+        .lf-card { position: relative; background: #fff; border: 1px solid #e2e8f0; border-radius: 22px; padding: 28px; box-shadow: 0 1px 3px rgba(15,23,42,.04); overflow: hidden; }
+        .lf-card::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 4px; background: linear-gradient(90deg,#4f46e5,#7c3aed,#6366f1); }
+        .lf-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+        .lf-field.full { grid-column: 1 / -1; }
+        .lf-label { display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; color: #475569; margin-bottom: 8px; }
+        .lf-label em { font-style: normal; text-transform: none; letter-spacing: 0; color: #94a3b8; font-weight: 500; }
+        .lf-in { position: relative; }
+        .lf-pre { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); font-size: 14px; font-weight: 600; color: #94a3b8; pointer-events: none; }
         .lf-input {
-          width: 100%; padding: 10px 12px; border: 1px solid #e5e7eb; border-radius: 9px;
-          font-family: inherit; font-size: 14px; color: #18181b; background: #fff;
-          transition: border 0.15s, box-shadow 0.15s; outline: none;
+          width: 100%; height: 50px; padding: 0 14px; border: 1px solid #cbd5e1; border-radius: 12px; font-family: inherit; font-size: 15px;
+          color: #0f172a; background: #fff; transition: border .15s, box-shadow .15s; outline: none;
         }
-        .lf-input:focus { border-color: #18181b; box-shadow: 0 0 0 3px rgba(24,24,27,0.06); }
-        .lf-hint { font-size: 11.5px; color: #9ca3af; margin-top: 5px; }
-        .lf-err {
-          background: #fff5f5; border: 1px solid #fca5a5; color: #dc2626;
-          padding: 9px 12px; border-radius: 9px; font-size: 13px; margin-bottom: 16px;
-        }
+        .lf-input.pre { padding-left: 32px; }
+        .lf-input:focus { border-color: #6366f1; box-shadow: 0 0 0 4px rgba(99,102,241,.12); }
+        .lf-err { display: flex; gap: 8px; align-items: center; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; padding: 11px 14px; border-radius: 12px; font-size: 13px; font-weight: 500; margin-bottom: 18px; }
 
-        /* Pool selector (Home / Office) */
-        .lf-pool { display: flex; gap: 10px; }
-        .lf-pool-opt {
-          flex: 1; text-align: center; padding: 11px 12px; border-radius: 9px;
-          border: 1px solid #e5e7eb; background: #fff; color: #6b7280;
-          font-family: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
-          transition: all 0.13s;
-        }
-        .lf-pool-opt:hover { border-color: #c4c4c4; }
-        .lf-pool-opt.active {
-          border-color: #18181b; background: #18181b; color: #fff;
-          box-shadow: 0 0 0 3px rgba(24,24,27,0.06);
-        }
+        /* Live summary strip */
+        .lf-summary { margin-top: 22px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; border: 1px solid #e0e7ff; border-radius: 16px; padding: 14px 18px; background: linear-gradient(135deg,#f8fafc,#eef2ff); }
+        .lf-summary-ic { width: 40px; height: 40px; border-radius: 12px; background: #fff; border: 1px solid #c7d2fe; display: flex; align-items: center; justify-content: center; font-size: 18px; flex-shrink: 0; }
+        .lf-summary-main { flex: 1; min-width: 180px; }
+        .lf-summary-lbl { font-size: 10.5px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: #4f46e5; }
+        .lf-summary-txt { font-size: 14px; font-weight: 600; color: #334155; margin-top: 2px; }
+        .lf-summary-txt b { color: #0f172a; }
+        .lf-summary-amt { font-size: 22px; font-weight: 800; letter-spacing: -.4px; color: #0f172a; font-variant-numeric: tabular-nums; }
 
-        .lf-actions { display: flex; gap: 10px; margin-top: 22px; }
-        .lf-btn {
-          flex: 1; padding: 11px; border-radius: 9px; font-family: inherit;
-          font-size: 14px; font-weight: 600; cursor: pointer; transition: all 0.15s;
+        .lf-actions { display: flex; gap: 12px; justify-content: flex-end; margin-top: 24px; padding-top: 20px; border-top: 1px solid #e2e8f0; }
+        .lf-btn { height: 46px; padding: 0 24px; border-radius: 12px; font-family: inherit; font-size: 14px; font-weight: 600; cursor: pointer; transition: all .15s; }
+        .lf-save { border: none; background: #0f172a; color: #fff; box-shadow: 0 6px 16px rgba(15,23,42,.18); }
+        .lf-save:hover:not(:disabled) { background: #1e293b; transform: translateY(-1px); }
+        .lf-save:disabled { opacity: .6; cursor: not-allowed; }
+        .lf-cancel { border: 1px solid #cbd5e1; background: #fff; color: #334155; }
+        .lf-cancel:hover { background: #f1f5f9; }
+        @media (max-width: 620px) {
+          .lf-grid { grid-template-columns: 1fr; } .lf-card { padding: 22px 18px; }
+          .lf-actions { flex-direction: column-reverse; } .lf-btn { width: 100%; }
         }
-        .lf-save { border: none; background: #18181b; color: #fff; }
-        .lf-save:hover { background: #000; }
-        .lf-save:disabled { opacity: 0.6; cursor: not-allowed; }
-        .lf-cancel { border: 1px solid #e5e7eb; background: #fff; color: #4b5563; }
-        .lf-cancel:hover { background: #f7f7f7; color: #18181b; }
 
         /* Full-screen success overlay */
         .lf-overlay {
@@ -202,66 +208,70 @@ const Lendingform = () => {
         @keyframes lfpulse { 0%,100% { opacity: 0.3; } 50% { opacity: 1; } }
       `}</style>
 
-      <div className="lf-title">Add Lending</div>
-      <div className="lf-sub">Record money you have lent out.</div>
+      <div className="lf-wrap">
+        <button className="lf-back" onClick={() => navigate('/lending')}>← Back to Lending</button>
+        <div className="lf-eyebrow">Personal Accounts<span>/</span>Lending</div>
+        <h2 className="lf-title">Add Lending</h2>
+        <p className="lf-sub">
+          <span className="lf-personal">● Personal account · not linked to Home / Office pools</span>
+          Record money you have lent out.
+        </p>
 
-      <div className="lf-card">
-        {error && <div className="lf-err">{error}</div>}
+        <div className="lf-card">
+          {error && <div className="lf-err">⚠ {error}</div>}
 
-        <div className="lf-field">
-          <label className="lf-label">Name</label>
-          <input
-            className="lf-input" type="text" name="name"
-            value={form.name} onChange={handleChange}
-            placeholder="e.g. Rahul"
-          />
-        </div>
+          <div className="lf-grid">
+            <div className="lf-field full">
+              <label className="lf-label">Lent to</label>
+              <input
+                className="lf-input" type="text" name="name"
+                value={form.name} onChange={handleChange}
+                placeholder="e.g. Rahul"
+                autoFocus
+              />
+            </div>
 
-        <div className="lf-field">
-          <label className="lf-label">Amount (₹)</label>
-          <input
-            className="lf-input" type="number" name="amount" min="0" step="any"
-            value={form.amount} onChange={handleChange}
-            placeholder="e.g. 10000"
-          />
-        </div>
+            <div className="lf-field">
+              <label className="lf-label">Amount</label>
+              <div className="lf-in">
+                <span className="lf-pre">₹</span>
+                <input
+                  className="lf-input pre" type="number" name="amount" min="0" step="any"
+                  value={form.amount} onChange={handleChange}
+                  onKeyDown={(e) => { if (e.key === 'Enter') handleSubmit() }}
+                  placeholder="10000"
+                />
+              </div>
+            </div>
 
-        <div className="lf-field">
-          <label className="lf-label">Date</label>
-          <input
-            className="lf-input" type="date" name="date"
-            value={form.date} onChange={handleChange}
-          />
-        </div>
+            <div className="lf-field">
+              <label className="lf-label">Date <em>lent on</em></label>
+              <input
+                className="lf-input" type="date" name="date"
+                value={form.date} onChange={handleChange}
+              />
+            </div>
+          </div>
 
-        <div className="lf-field">
-          <label className="lf-label">Lend from pool</label>
-          <div className="lf-pool">
-            <button
-              type="button"
-              className={`lf-pool-opt${form.lentPool === 'Home' ? ' active' : ''}`}
-              onClick={() => setPool('Home')}
-            >
-              Home
+          <div className="lf-summary">
+            <div className="lf-summary-ic">🤝</div>
+            <div className="lf-summary-main">
+              <div className="lf-summary-lbl">Summary</div>
+              <div className="lf-summary-txt">
+                Lending to <b>{form.name.trim() || '—'}</b> on <b>{fmtDate(form.date)}</b>
+              </div>
+            </div>
+            <div className="lf-summary-amt">₹{fmt(form.amount)}</div>
+          </div>
+
+          <div className="lf-actions">
+            <button className="lf-btn lf-cancel" onClick={() => navigate('/lending')} disabled={submitting}>
+              Cancel
             </button>
-            <button
-              type="button"
-              className={`lf-pool-opt${form.lentPool === 'Office' ? ' active' : ''}`}
-              onClick={() => setPool('Office')}
-            >
-              Office
+            <button className="lf-btn lf-save" onClick={handleSubmit} disabled={submitting}>
+              {submitting ? 'Saving…' : '✓ Save Lending'}
             </button>
           </div>
-          <div className="lf-hint">The lent money is deducted from this pool for its month.</div>
-        </div>
-
-        <div className="lf-actions">
-          <button className="lf-btn lf-cancel" onClick={() => navigate('/lending')} disabled={submitting}>
-            Cancel
-          </button>
-          <button className="lf-btn lf-save" onClick={handleSubmit} disabled={submitting}>
-            {submitting ? 'Saving…' : 'Save'}
-          </button>
         </div>
       </div>
 

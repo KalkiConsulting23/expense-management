@@ -3,18 +3,18 @@ import * as d3 from 'd3';
 const API_BASE = import.meta.env.VITE_API_BASE;
 
 // ── Light SaaS theme tokens ─────────────────────────────────────────────────
-const ACCENT  = '#18181b';   // primary (dark) — lines, key figures
-const ACCENT2 = '#dc2626';   // red — scatter / highest
-const ACCENT3 = '#2563eb';   // blue — bars
+const ACCENT  = '#0f172a';   // primary (dark) — lines, key figures
+const ACCENT2 = '#e11d48';   // red — scatter / highest
+const ACCENT3 = '#4f46e5';   // blue — bars
 const ACCENT4 = '#7c3aed';   // purple — avg
-const ACCENT5 = '#16a34a';   // green
-const BG      = '#f7f7f8';   // page background
+const ACCENT5 = '#059669';   // green
+const BG      = '#f8fafc';   // page background
 const CARD    = '#ffffff';   // card surface
-const BORDER  = '#ececec';   // borders / grid lines
-const GRID    = '#f1f1f1';   // lighter grid lines
-const TEXT    = '#18181b';   // primary text
-const MUTED   = '#9ca3af';   // muted text / axis labels
-const SUBTLE  = '#6b7280';   // secondary text
+const BORDER  = '#e2e8f0';   // borders / grid lines
+const GRID    = '#eef2f7';   // lighter grid lines
+const TEXT    = '#0f172a';   // primary text
+const MUTED   = '#94a3b8';   // muted text / axis labels
+const SUBTLE  = '#64748b';   // secondary text
 const SALES_CACHE_KEY = 'local_sales_data_cache';
 
 function fmt(n) {
@@ -73,7 +73,7 @@ function RevenueChart({ data }) {
   return (
     <div style={{ position: 'relative' }}>
       <div ref={ref} style={{ width: '100%' }} />
-      <div id="rev-tooltip" style={{ position: 'absolute', background: CARD, border: `1px solid ${BORDER}`, boxShadow: '0 4px 16px rgba(16,24,40,0.12)', borderRadius: 8, padding: '6px 10px', fontSize: 12, color: TEXT, pointerEvents: 'none', opacity: 0, transition: 'opacity .15s', whiteSpace: 'nowrap' }} />
+      <div id="rev-tooltip" style={{ position: 'absolute', background: '#0f172a', border: 'none', boxShadow: '0 10px 24px rgba(15,23,42,0.25)', borderRadius: 10, padding: '8px 12px', fontSize: 12, color: '#fff', zIndex: 5, pointerEvents: 'none', opacity: 0, transition: 'opacity .15s', whiteSpace: 'nowrap' }} />
     </div>
   );
 }
@@ -121,7 +121,7 @@ function SalesBarChart({ data }) {
   return (
     <div style={{ position: 'relative' }}>
       <div ref={ref} style={{ width: '100%' }} />
-      <div id="bar-tooltip" style={{ position: 'absolute', background: CARD, border: `1px solid ${BORDER}`, boxShadow: '0 4px 16px rgba(16,24,40,0.12)', borderRadius: 8, padding: '6px 10px', fontSize: 12, color: TEXT, pointerEvents: 'none', opacity: 0, transition: 'opacity .15s', whiteSpace: 'nowrap' }} />
+      <div id="bar-tooltip" style={{ position: 'absolute', background: '#0f172a', border: 'none', boxShadow: '0 10px 24px rgba(15,23,42,0.25)', borderRadius: 10, padding: '8px 12px', fontSize: 12, color: '#fff', zIndex: 5, pointerEvents: 'none', opacity: 0, transition: 'opacity .15s', whiteSpace: 'nowrap' }} />
     </div>
   );
 }
@@ -141,7 +141,7 @@ function DonutChart({ data }) {
     const byKey = d3.rollup(data, v => d3.sum(v, d => d.amount ?? d.totalAmount ?? 1), d => d[keyField] ?? 'Unknown');
     const entries = Array.from(byKey, ([k, v]) => ({ key: k, value: v })).sort((a, b) => b.value - a.value);
 
-    const colors = [ACCENT3, ACCENT2, ACCENT3, ACCENT4, ACCENT5, '#fb923c'];
+    const colors = [ACCENT3, ACCENT5, '#0891b2', ACCENT4, '#f59e0b', ACCENT2];
     const color = d3.scaleOrdinal().domain(entries.map(d => d.key)).range(colors);
 
     const svg = d3.select(el).append('svg').attr('width', size).attr('height', size);
@@ -169,13 +169,13 @@ function DonutChart({ data }) {
 
   const keyField = ['source', 'status', 'category', 'type', 'paymentMethod'].find(k => data[0]?.[k]);
   const entries = keyField ? Array.from(d3.rollup(data, v => d3.sum(v, d => d.amount ?? d.totalAmount ?? 1), d => d[keyField] ?? 'Unknown'), ([k, v]) => ({ key: k, value: v })).sort((a, b) => b.value - a.value) : [];
-  const colors = [ACCENT3, ACCENT2, ACCENT3, ACCENT4, ACCENT5, '#fb923c'];
+  const colors = [ACCENT3, ACCENT5, '#0891b2', ACCENT4, '#f59e0b', ACCENT2];
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 20, flexWrap: 'wrap' }}>
       <div style={{ position: 'relative' }}>
         <div ref={ref} style={{ width: 240 }} />
-        <div id="donut-tooltip" style={{ position: 'absolute', background: CARD, border: `1px solid ${BORDER}`, boxShadow: '0 4px 16px rgba(16,24,40,0.12)', borderRadius: 8, padding: '6px 10px', fontSize: 12, color: TEXT, pointerEvents: 'none', opacity: 0, transition: 'opacity .15s', whiteSpace: 'nowrap' }} />
+        <div id="donut-tooltip" style={{ position: 'absolute', background: '#0f172a', border: 'none', boxShadow: '0 10px 24px rgba(15,23,42,0.25)', borderRadius: 10, padding: '8px 12px', fontSize: 12, color: '#fff', zIndex: 5, pointerEvents: 'none', opacity: 0, transition: 'opacity .15s', whiteSpace: 'nowrap' }} />
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         {entries.map((e, i) => (
@@ -223,30 +223,99 @@ function ScatterChart({ data }) {
   return (
     <div style={{ position: 'relative' }}>
       <div ref={ref} style={{ width: '100%' }} />
-      <div id="scatter-tooltip" style={{ position: 'absolute', background: CARD, border: `1px solid ${BORDER}`, boxShadow: '0 4px 16px rgba(16,24,40,0.12)', borderRadius: 8, padding: '6px 10px', fontSize: 12, color: TEXT, pointerEvents: 'none', opacity: 0, transition: 'opacity .15s', whiteSpace: 'nowrap' }} />
+      <div id="scatter-tooltip" style={{ position: 'absolute', background: '#0f172a', border: 'none', boxShadow: '0 10px 24px rgba(15,23,42,0.25)', borderRadius: 10, padding: '8px 12px', fontSize: 12, color: '#fff', zIndex: 5, pointerEvents: 'none', opacity: 0, transition: 'opacity .15s', whiteSpace: 'nowrap' }} />
     </div>
   );
 }
 
-function KPI({ label, value, accent, sub }) {
+// ── Card ──────────────────────────────────────────────────────────────────────
+function ChartCard({ title, sub, accent = ACCENT3, children }) {
   return (
-    <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 14, padding: '18px 22px', flex: 1, minWidth: 140, borderTop: `3px solid ${accent}`, boxShadow: '0 1px 2px rgba(16,24,40,0.03)' }}>
-      <div style={{ fontSize: 11, color: MUTED, letterSpacing: '0.2px', marginBottom: 8 }}>{label}</div>
-      <div style={{ fontSize: 26, fontWeight: 600, color: TEXT, letterSpacing: '-0.5px', fontVariantNumeric: 'tabular-nums' }}>{value}</div>
-      {sub && <div style={{ fontSize: 11.5, color: MUTED, marginTop: 4 }}>{sub}</div>}
-    </div>
-  );
-}
-
-// ── Chart Card ────────────────────────────────────────────────────────────────
-function ChartCard({ title, children }) {
-  return (
-    <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 16, padding: '20px 24px', boxShadow: '0 1px 3px rgba(16,24,40,0.04)' }}>
-      <div style={{ fontSize: 13, fontWeight: 600, color: TEXT, marginBottom: 16 }}>{title}</div>
+    <div className="an-card" style={{ '--accent': accent }}>
+      <div className="an-card-head">
+        <div className="an-card-title">
+          <div>
+            <h3>{title}</h3>
+            {sub && <p>{sub}</p>}
+          </div>
+        </div>
+      </div>
       {children}
     </div>
   );
 }
+
+const STYLES = `
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+        .an-page, .an-page * { box-sizing: border-box; }
+        .an-page {
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; color: #0f172a;
+          width: 100%; min-height: 100vh; background: #f8fafc;
+          padding: clamp(16px,2.2vw,32px) clamp(14px,2.4vw,36px) 60px;
+        }
+        .an-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 22px; }
+        .an-eyebrow { font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: #4f46e5; margin-bottom: 6px; }
+        .an-eyebrow span { color: #94a3b8; margin: 0 6px; }
+        .an-title { font-size: clamp(24px,2.4vw,32px); font-weight: 800; letter-spacing: -.6px; margin: 0 0 6px; }
+        .an-sub { font-size: 13.5px; color: #64748b; margin: 0; }
+        .an-select-wrap { position: relative; display: inline-flex; }
+        .an-select {
+          appearance: none; -webkit-appearance: none; height: 44px; min-width: 220px; max-width: 320px; padding: 0 40px 0 14px;
+          border: 1px solid #cbd5e1; border-radius: 12px; background: #fff; color: #0f172a; font: inherit; font-size: 13.5px; font-weight: 600;
+          cursor: pointer; outline: none; box-shadow: 0 1px 2px rgba(15,23,42,.05);
+        }
+        .an-select:focus { border-color: #6366f1; box-shadow: 0 0 0 4px rgba(99,102,241,.12); }
+        .an-select-wrap svg { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; color: #64748b; }
+
+        .an-kpi {
+          position: relative; overflow: hidden; display: flex; align-items: stretch; flex-wrap: wrap; gap: 8px 0;
+          border-radius: 20px; padding: 22px 8px; margin-bottom: 22px; color: #fff;
+          background: linear-gradient(100deg,#1e1b4b 0%,#312e81 50%,#3730a3 100%); box-shadow: 0 14px 32px -12px rgba(49,46,129,.45);
+        }
+        .an-kpi::after { content: ''; position: absolute; right: -50px; top: -70px; width: 280px; height: 280px; border-radius: 50%; background: rgba(129,140,248,.16); filter: blur(36px); pointer-events: none; }
+        .an-kpi-item { position: relative; flex: 1 1 160px; padding: 4px 22px; border-right: 1px solid rgba(255,255,255,.12); min-width: 0; }
+        .an-kpi-item:last-of-type { border-right: none; }
+        .an-kpi-lbl { font-size: 10.5px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: #c7d2fe; }
+        .an-kpi-val { font-size: clamp(20px,2vw,27px); font-weight: 800; letter-spacing: -.5px; margin-top: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .an-kpi-val.green { color: #6ee7b7; } .an-kpi-val.amber { color: #fcd34d; } .an-kpi-val.rose { color: #fda4af; } .an-kpi-val.violet { color: #c4b5fd; }
+        .an-kpi-note { font-size: 11.5px; color: #a5b4fc; margin-top: 3px; }
+
+        .an-grid { display: grid; gap: 20px; margin-bottom: 20px; }
+        .an-grid.wide { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+        .an-grid.half { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+        .an-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 20px; padding: 20px 22px; box-shadow: 0 1px 3px rgba(15,23,42,.04); min-width: 0; margin-bottom: 0; }
+        .an-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+        .an-card-title { display: flex; gap: 10px; }
+        .an-card-title::before { content: ''; width: 4px; border-radius: 4px; background: var(--accent, #4f46e5); flex-shrink: 0; }
+        .an-card-title h3 { margin: 0; font-size: 15.5px; font-weight: 700; letter-spacing: -.2px; color: #0f172a; }
+        .an-card-title p { margin: 3px 0 0; font-size: 12.5px; color: #64748b; }
+        .an-legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: #475569; }
+        .an-legend span { display: inline-flex; align-items: center; gap: 6px; }
+        .an-legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+
+        .an-seg { display: inline-flex; gap: 3px; padding: 4px; border-radius: 12px; background: #fff; border: 1px solid #e2e8f0; margin-bottom: 20px; box-shadow: 0 1px 2px rgba(15,23,42,.04); }
+        .an-seg button { border: none; background: none; padding: 7px 14px; border-radius: 9px; font-family: inherit; font-size: 13px; font-weight: 600; color: #64748b; cursor: pointer; text-transform: capitalize; }
+        .an-seg button:hover { color: #0f172a; }
+        .an-seg button.on { background: #4f46e5; color: #fff; box-shadow: 0 4px 10px -4px rgba(79,70,229,.6); }
+
+        .an-table { width: 100%; border-collapse: collapse; }
+        .an-table th { text-align: left; font-size: 10.5px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: #64748b; padding: 11px 14px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; white-space: nowrap; }
+        .an-table td { padding: 13px 14px; border-bottom: 1px solid #f1f5f9; font-size: 13px; vertical-align: middle; font-variant-numeric: tabular-nums; }
+        .an-table tbody tr:last-child td { border-bottom: none; }
+        .an-scroll { overflow-x: auto; }
+        .an-hint { font-size: 12px; color: #94a3b8; margin: 12px 0 0; }
+
+        .an-state { min-height: 100vh; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; background: #f8fafc; color: #64748b; font-family: 'Inter', sans-serif; font-size: 14px; }
+        .an-state.err { color: #dc2626; }
+        .an-spin { width: 30px; height: 30px; border: 2.5px solid #e2e8f0; border-top-color: #4f46e5; border-radius: 50%; animation: anSpin .7s linear infinite; }
+        @keyframes anSpin { to { transform: rotate(360deg); } }
+
+        @media (max-width: 1100px) { .an-grid.wide, .an-grid.half { grid-template-columns: 1fr; } }
+        @media (max-width: 640px) {
+          .an-kpi-item { flex-basis: 100%; border-right: none; padding: 8px 18px; }
+          .an-select { min-width: 0; width: 100%; } .an-select-wrap { width: 100%; }
+        }
+`;
 
 const Salesanl = () => {
   const [sales, setSales] = useState([]);
@@ -261,14 +330,13 @@ const Salesanl = () => {
       return;
     }
 
-    // Native fetch pipeline implementation directly targeting local port 5000
-      fetch(`${API_BASE}/sales`)
+    fetch(`${API_BASE}/sales`)
       .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
-      .then(d => { 
+      .then(d => {
         const verifiedData = Array.isArray(d) ? d : [];
         sessionStorage.setItem(SALES_CACHE_KEY, JSON.stringify(verifiedData));
-        setSales(verifiedData); 
-        setLoading(false); 
+        setSales(verifiedData);
+        setLoading(false);
       })
       .catch(e => { setError(e.message); setLoading(false); });
   }, []);
@@ -278,41 +346,72 @@ const Salesanl = () => {
   const maxSale = d3.max(sales, d => d.amount ?? d.totalAmount ?? 0) ?? 0;
 
   if (loading) return (
-    <div style={{ background: BG, minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      <div style={{ color: SUBTLE, fontSize: 15, fontFamily: "'Inter', sans-serif", letterSpacing: '0.02em' }}>Loading sales data…</div>
-    </div>
+    <div className="an-state"><style>{STYLES}</style><div className="an-spin" />Loading sales data…</div>
   );
 
   if (error) return (
-    <div style={{ background: BG, minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      <div style={{ color: ACCENT2, fontSize: 14, fontFamily: "'Inter', sans-serif" }}>Error: {error}</div>
-    </div>
+    <div className="an-state err"><style>{STYLES}</style>Error: {error}</div>
   );
 
   return (
-    <div style={{ background: BG, minHeight: '100vh', padding: '32px 24px', fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", color: TEXT }}>
-      <style>{`@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');`}</style>
-      <div style={{ marginBottom: 28 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 5 }}>
-          <div style={{ width: 5, height: 26, background: ACCENT, borderRadius: 3 }} />
-          <h1 style={{ margin: 0, fontSize: 22, fontWeight: 600, letterSpacing: '-0.4px', color: TEXT }}>Sales Analytics</h1>
+    <div className="an-page">
+      <style>{STYLES}</style>
+
+      {/* ── Header ── */}
+      <div className="an-head">
+        <div>
+          <div className="an-eyebrow">Analytics<span>/</span>Sales</div>
+          <h1 className="an-title">Sales Analytics</h1>
+          <p className="an-sub">{sales.length} record{sales.length !== 1 ? 's' : ''} · all time</p>
         </div>
-        <p style={{ margin: 0, marginLeft: 15, fontSize: 13, color: SUBTLE }}>{sales.length} records · All time</p>
       </div>
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 24 }}>
-        <KPI label="Total Revenue" value={fmt(totalRevenue)} accent={ACCENT3} sub="All sales combined" />
-        <KPI label="Total Sales" value={sales.length} accent={ACCENT5} sub="Records in DB" />
-        <KPI label="Avg. Sale" value={fmt(Math.round(avgSale))} accent={ACCENT4} sub="Per transaction" />
-        <KPI label="Highest Sale" value={fmt(maxSale)} accent={ACCENT2} sub="Single transaction" />
+
+      {/* ── KPI banner ── */}
+      <div className="an-kpi">
+        <div className="an-kpi-item">
+          <div className="an-kpi-lbl">Total Revenue</div>
+          <div className="an-kpi-val green">{fmt(totalRevenue)}</div>
+          <div className="an-kpi-note">All sales combined</div>
+        </div>
+        <div className="an-kpi-item">
+          <div className="an-kpi-lbl">Total Sales</div>
+          <div className="an-kpi-val">{sales.length}</div>
+          <div className="an-kpi-note">Records</div>
+        </div>
+        <div className="an-kpi-item">
+          <div className="an-kpi-lbl">Avg. Sale</div>
+          <div className="an-kpi-val violet">{fmt(Math.round(avgSale))}</div>
+          <div className="an-kpi-note">Per transaction</div>
+        </div>
+        <div className="an-kpi-item">
+          <div className="an-kpi-lbl">Highest Sale</div>
+          <div className="an-kpi-val amber">{fmt(maxSale)}</div>
+          <div className="an-kpi-note">Single transaction</div>
+        </div>
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 16 }}>
-        <ChartCard title="📈 Monthly Revenue"><RevenueChart data={sales} /></ChartCard>
-        <ChartCard title="📊 Sales Count by Month"><SalesBarChart data={sales} /></ChartCard>
-      </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-        <ChartCard title="🔵 Revenue by Category"><DonutChart data={sales} /></ChartCard>
-        <ChartCard title="⚡ Sale Amounts Over Time"><ScatterChart data={sales} /></ChartCard>
-      </div>
+
+      {sales.length === 0 ? (
+        <div className="an-card" style={{ textAlign: 'center', color: MUTED, padding: '48px 20px' }}>No sales recorded yet.</div>
+      ) : (
+        <>
+          <div className="an-grid half">
+            <ChartCard title="Monthly Revenue" sub="Sales amount per month">
+              <RevenueChart data={sales} />
+            </ChartCard>
+            <ChartCard title="Sales Count by Month" sub="Number of sales per month" accent={ACCENT5}>
+              <SalesBarChart data={sales} />
+            </ChartCard>
+          </div>
+          <div className="an-grid half">
+            <ChartCard title="Revenue by Payment Method" sub="Cash, UPI and card" accent={ACCENT4}>
+              <DonutChart data={sales} />
+            </ChartCard>
+            <ChartCard title="Sale Amounts Over Time" sub="Every sale as a dot" accent={ACCENT2}>
+              <ScatterChart data={sales} />
+            </ChartCard>
+          </div>
+        </>
+      )}
     </div>
   );
 };

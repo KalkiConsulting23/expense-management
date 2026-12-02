@@ -79,6 +79,7 @@ const employeeOnly = (req, res, next) => {
   return res.status(403).json({ error: 'This page is only for staff members' })
 }
 
+
 // ─── GET /me — which view should the frontend show? ───
 router.get('/me', resolveRole, (req, res) => {
   res.json({

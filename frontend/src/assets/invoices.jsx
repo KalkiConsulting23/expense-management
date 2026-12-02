@@ -1,0 +1,2032 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { flushSync } from 'react-dom'
+
+// ─────────────────────────────────────────────────────────────
+//  INVOICES
+//   • RaiseInvoiceModal — opened from the Projects table (⋯ → Raise invoice).
+//     Pre-fills the invoice from the project's month; you pick the customer.
+//   • InvoiceDocument   — the printed invoice (A4).
+//   • downloadInvoicePdf — saves an invoice as a PDF (needs: npm i html2pdf.js).
+//   • default export     — the Invoices page (/invoices): every invoice raised.
+// ─────────────────────────────────────────────────────────────
+
+const API_BASE = import.meta.env.VITE_API_BASE
+const MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD']
+const GST_RATES = [0, 5, 12, 18, 28]
+const UNITS = ['Days', 'Hours', 'Month', 'Nos', 'Lump sum']
+
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100
+const todayISO = () => {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+const addDaysISO = (iso, days) => {
+  const [y, m, d] = iso.split('-').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d + (Number(days) || 0)))
+  return dt.toISOString().slice(0, 10)
+}
+const fmtDate = (iso) => {
+  if (!iso) return '—'
+  const [y, m, d] = String(iso).split('-').map(Number)
+  return `${String(d).padStart(2, '0')} ${MONTH_FULL[m - 1].slice(0, 3)} ${y}`
+}
+
+export const money = (n, cur = 'INR') => {
+  const v = Number(n) || 0
+  try {
+    return new Intl.NumberFormat(cur === 'INR' ? 'en-IN' : 'en-US', { style: 'currency', currency: cur, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v)
+  } catch { return `${cur} ${v.toFixed(2)}` }
+}
+
+// Same maths as the server (models/invoice.js)
+export const computeTotals = ({ items = [], gstRate = 0, supplyType = 'intra', exportUnderLut = true }) => {
+  const clean = items.map(it => ({ ...it, amount: round2((Number(it.qty) || 0) * (Number(it.rate) || 0)) }))
+  const subtotal = round2(clean.reduce((s, it) => s + it.amount, 0))
+  const rate = supplyType === 'export' && exportUnderLut ? 0 : Math.max(0, Number(gstRate) || 0)
+  let cgst = 0, sgst = 0, igst = 0
+  if (supplyType === 'intra') { cgst = round2(subtotal * rate / 200); sgst = round2(subtotal * rate / 200) }
+  else igst = round2(subtotal * rate / 100)
+  const taxTotal = round2(cgst + sgst + igst)
+  return { items: clean, subtotal, cgst, sgst, igst, taxTotal, total: round2(subtotal + taxTotal), effectiveRate: rate }
+}
+
+// ─── Invoice font: Ubuntu, the same as Zoho invoices ───
+// Loaded from Google Fonts (no install needed). Falls back to Segoe UI / Arial if offline.
+export const INVOICE_FONT = "'Ubuntu', 'Segoe UI', Arial, sans-serif"
+const UBUNTU_CSS = 'https://fonts.googleapis.com/css2?family=Ubuntu:ital,wght@0,400;0,500;0,700;1,400;1,700&display=swap'
+const loadInvoiceFont = () => {
+  if (typeof document === 'undefined' || document.getElementById('invoice-font-ubuntu')) return
+  const link = document.createElement('link')
+  link.id = 'invoice-font-ubuntu'
+  link.rel = 'stylesheet'
+  link.href = UBUNTU_CSS
+  document.head.appendChild(link)
+}
+loadInvoiceFont()
+// Before a PDF is made: wait (up to 4 s) for Ubuntu so the PDF never uses a fallback font
+const waitForInvoiceFont = async () => {
+  loadInvoiceFont()
+  if (!document.fonts || !document.fonts.load) return
+  const load = Promise.all([
+    document.fonts.load("400 12px 'Ubuntu'"), document.fonts.load("700 12px 'Ubuntu'"),
+    document.fonts.load("italic 400 12px 'Ubuntu'"), document.fonts.load("italic 700 12px 'Ubuntu'"),
+  ]).then(() => document.fonts.ready)
+  await Promise.race([load, new Promise(r => setTimeout(r, 4000))]).catch(() => {})
+}
+
+const supplyTypeFor = (company, customer) => {
+  if (!company || !customer) return 'intra'
+  if (customer.type === 'international') return 'export'
+  const s = company.address?.stateCode, b = customer.address?.stateCode
+  return s && b && s === b ? 'intra' : 'inter'
+}
+
+// ─── Amount in words ───
+const ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen']
+const TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety']
+const under100 = (n) => (n < 20 ? ONES[n] : `${TENS[Math.floor(n / 10)]}${n % 10 ? ` ${ONES[n % 10]}` : ''}`)
+const under1000 = (n) => [n >= 100 ? `${ONES[Math.floor(n / 100)]} Hundred` : '', under100(n % 100)].filter(Boolean).join(' ')
+const indianWords = (n) => {
+  if (n === 0) return 'Zero'
+  const parts = []
+  const crore = Math.floor(n / 1e7); n %= 1e7
+  const lakh = Math.floor(n / 1e5); n %= 1e5
+  const thousand = Math.floor(n / 1e3); n %= 1e3
+  if (crore) parts.push(`${crore >= 100 ? indianWords(crore) : under100(crore)} Crore`)
+  if (lakh) parts.push(`${under100(lakh)} Lakh`)
+  if (thousand) parts.push(`${under100(thousand)} Thousand`)
+  if (n) parts.push(under1000(n))
+  return parts.join(' ')
+}
+const westernWords = (n) => {
+  if (n === 0) return 'Zero'
+  const scales = [[1e9, 'Billion'], [1e6, 'Million'], [1e3, 'Thousand']]
+  const parts = []
+  for (const [v, w] of scales) { if (n >= v) { parts.push(`${under1000(Math.floor(n / v))} ${w}`); n %= v } }
+  if (n) parts.push(under1000(n))
+  return parts.join(' ')
+}
+const CUR_WORDS = { INR: ['Rupees', 'Paise'], USD: ['US Dollars', 'Cents'], EUR: ['Euros', 'Cents'], GBP: ['Pounds', 'Pence'], AED: ['UAE Dirhams', 'Fils'], SGD: ['Singapore Dollars', 'Cents'] }
+export const amountInWords = (amount, cur = 'INR') => {
+  const total = Math.round((Number(amount) || 0) * 100)
+  const whole = Math.floor(total / 100), frac = total % 100
+  const [major, minor] = CUR_WORDS[cur] || [cur, 'Cents']
+  const toWords = cur === 'INR' ? indianWords : westernWords
+  return `${major} ${toWords(whole)}${frac ? ` and ${under100(frac)} ${minor}` : ''} Only`
+}
+
+// ─────────────────────────────────────────────────────────────
+//  THE INVOICE (A4, 794 × 1123 px). Inline styles so the PDF looks the same.
+// ─────────────────────────────────────────────────────────────
+const ModernTemplate = ({ invoice, logo, signature, pageHeight = 1123 }) => {
+  const s = invoice.seller || {}, b = invoice.buyer || {}
+  const accent = /^#[0-9a-fA-F]{6}$/.test(s.accentColor || '') && s.accentColor.toLowerCase() !== '#ffffff' ? s.accentColor : '#18181b'
+  const cur = invoice.currency || 'INR'
+  const isExport = invoice.supplyType === 'export'
+  const title = isExport ? 'EXPORT INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE'
+  const halfRate = round2((invoice.gstRate || 0) / 2)
+  const addr = (a = {}) => [a.line1, a.line2, [a.city, a.state].filter(Boolean).join(', ') + (a.pincode ? ` - ${a.pincode}` : ''), a.country && a.country !== 'India' ? a.country : ''].filter(x => x && x.trim())
+  const cell = { padding: '9px 10px', borderBottom: '1px solid #ececec', fontSize: 12, verticalAlign: 'top' }
+  const head = { ...cell, background: '#f7f7f8', fontSize: 10.5, fontWeight: 700, color: '#52525b', textTransform: 'uppercase', letterSpacing: 0.4, borderBottom: `2px solid ${accent}` }
+  const label = { fontSize: 10, fontWeight: 700, color: '#9ca3af', textTransform: 'uppercase', letterSpacing: 0.6, marginBottom: 6 }
+  const row = (k, v, bold) => (
+    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 16, padding: '5px 0', fontSize: bold ? 14 : 12, fontWeight: bold ? 700 : 400, color: bold ? '#18181b' : '#3f3f46', borderTop: bold ? `2px solid ${accent}` : 'none', marginTop: bold ? 4 : 0, paddingTop: bold ? 9 : 5 }}>
+      <span>{k}</span><span style={{ fontVariantNumeric: 'tabular-nums' }}>{v}</span>
+    </div>
+  )
+
+  return (
+    <div style={{ width: 794, minHeight: pageHeight, background: '#fff', color: '#18181b', fontFamily: INVOICE_FONT, padding: '44px 48px 36px', boxSizing: 'border-box', position: 'relative', display: 'flex', flexDirection: 'column' }}>
+      <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 8, background: accent }} />
+      {invoice.status === 'cancelled' && (
+        <div style={{ position: 'absolute', top: 430, left: 0, right: 0, textAlign: 'center', fontSize: 110, fontWeight: 800, color: 'rgba(220,38,38,0.12)', transform: 'rotate(-24deg)', letterSpacing: 8 }}>CANCELLED</div>
+      )}
+
+      {/* Seller + invoice details */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 24 }}>
+        <div style={{ maxWidth: 400 }}>
+          {logo && <img src={logo} alt="" style={{ maxHeight: 64, maxWidth: 220, objectFit: 'contain', marginBottom: 12, display: 'block' }} />}
+          <div style={{ fontSize: 18, fontWeight: 700 }}>{s.name}</div>
+          {s.tradeName && s.tradeName !== s.name && <div style={{ fontSize: 12, color: '#52525b' }}>{s.tradeName}</div>}
+          <div style={{ fontSize: 11.5, color: '#52525b', lineHeight: 1.55, marginTop: 6 }}>
+            {addr(s.address).map((l, i) => <div key={i}>{l}</div>)}
+            {s.gstin && <div><b style={{ color: '#18181b' }}>GSTIN:</b> {s.gstin}</div>}
+            {s.pan && <div><b style={{ color: '#18181b' }}>PAN:</b> {s.pan}</div>}
+            {[s.email, s.phone, s.website].filter(Boolean).join(' · ') && <div>{[s.email, s.phone, s.website].filter(Boolean).join(' · ')}</div>}
+          </div>
+        </div>
+        <div style={{ textAlign: 'right', minWidth: 230 }}>
+          <div style={{ fontSize: 24, fontWeight: 800, letterSpacing: 1, color: accent }}>{title}</div>
+          <div style={{ marginTop: 14, fontSize: 12, lineHeight: 1.75 }}>
+            <div><span style={{ color: '#71717a' }}>Invoice No.</span> <b>{invoice.invoiceNumber || '— (on save)'}</b></div>
+            <div><span style={{ color: '#71717a' }}>Date</span> <b>{fmtDate(invoice.invoiceDate)}</b></div>
+            {invoice.dueDate && <div><span style={{ color: '#71717a' }}>Due</span> <b>{fmtDate(invoice.dueDate)}</b></div>}
+            {invoice.placeOfSupply && <div><span style={{ color: '#71717a' }}>Place of supply</span> <b>{invoice.placeOfSupply}</b></div>}
+            {invoice.month !== null && invoice.month !== undefined && invoice.year && <div><span style={{ color: '#71717a' }}>Period</span> <b>{MONTH_FULL[invoice.month]} {invoice.year}</b></div>}
+          </div>
+        </div>
+      </div>
+
+      {/* Bill to */}
+      <div style={{ marginTop: 26, display: 'flex', gap: 16 }}>
+        <div style={{ flex: 1, background: '#fafafa', border: '1px solid #ececec', borderRadius: 10, padding: '14px 16px' }}>
+          <div style={label}>Bill to</div>
+          <div style={{ fontSize: 14, fontWeight: 700 }}>{b.legalName}</div>
+          {b.tradeName && b.tradeName !== b.legalName && <div style={{ fontSize: 11.5, color: '#52525b' }}>{b.tradeName}</div>}
+          <div style={{ fontSize: 11.5, color: '#52525b', lineHeight: 1.55, marginTop: 4 }}>
+            {addr(b.address).map((l, i) => <div key={i}>{l}</div>)}
+            {b.gstin && <div><b style={{ color: '#18181b' }}>GSTIN:</b> {b.gstin}</div>}
+            {!b.gstin && b.pan && <div><b style={{ color: '#18181b' }}>{b.type === 'international' ? 'Tax ID' : 'PAN'}:</b> {b.pan}</div>}
+            {b.address?.stateCode && <div><b style={{ color: '#18181b' }}>State code:</b> {b.address.stateCode}</div>}
+            {b.contactPerson && <div>Attn: {b.contactPerson}{b.email ? ` · ${b.email}` : ''}</div>}
+          </div>
+        </div>
+        {isExport && (
+          <div style={{ width: 250, background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: 10, padding: '14px 16px', fontSize: 11.5, color: '#075985', lineHeight: 1.55 }}>
+            <div style={{ ...label, color: '#0369a1' }}>Export of services</div>
+            {invoice.exportUnderLut
+              ? <>Supply meant for export under LUT without payment of IGST.{s.lutNumber && <div style={{ marginTop: 4 }}><b>LUT:</b> {s.lutNumber}</div>}</>
+              : <>Supply meant for export with payment of IGST.</>}
+          </div>
+        )}
+      </div>
+
+      {/* Items */}
+      <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 24 }}>
+        <thead>
+          <tr>
+            <th style={{ ...head, width: 28, textAlign: 'left' }}>#</th>
+            <th style={{ ...head, textAlign: 'left' }}>Description</th>
+            <th style={{ ...head, textAlign: 'left', width: 70 }}>SAC</th>
+            <th style={{ ...head, textAlign: 'right', width: 80 }}>Qty</th>
+            <th style={{ ...head, textAlign: 'right', width: 100 }}>Rate</th>
+            <th style={{ ...head, textAlign: 'right', width: 120 }}>Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(invoice.items || []).map((it, i) => (
+            <tr key={i}>
+              <td style={cell}>{i + 1}</td>
+              <td style={{ ...cell, whiteSpace: 'pre-wrap' }}>{it.description}</td>
+              <td style={cell}>{it.sac}</td>
+              <td style={{ ...cell, textAlign: 'right' }}>{round2(it.qty)}{it.unit ? ` ${it.unit}` : ''}</td>
+              <td style={{ ...cell, textAlign: 'right' }}>{money(it.rate, cur)}</td>
+              <td style={{ ...cell, textAlign: 'right', fontWeight: 600 }}>{money(it.amount, cur)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      {/* Totals */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 24, marginTop: 16 }}>
+        <div style={{ flex: 1, fontSize: 11.5, color: '#3f3f46', paddingTop: 6 }}>
+          <div style={label}>Amount in words</div>
+          <div style={{ fontWeight: 600, lineHeight: 1.5 }}>{amountInWords(invoice.total, cur)}</div>
+          {cur !== 'INR' && invoice.fxRate > 0 && (
+            <div style={{ marginTop: 8, color: '#71717a' }}>≈ {money(invoice.total * invoice.fxRate, 'INR')} at ₹{invoice.fxRate} per {cur}</div>
+          )}
+        </div>
+        <div style={{ width: 290 }}>
+          {row('Subtotal', money(invoice.subtotal, cur))}
+          {invoice.supplyType === 'intra' && invoice.gstRate > 0 && <>
+            {row(`CGST @ ${halfRate}%`, money(invoice.cgst, cur))}
+            {row(`SGST @ ${halfRate}%`, money(invoice.sgst, cur))}
+          </>}
+          {invoice.supplyType !== 'intra' && invoice.igst > 0 && row(`IGST @ ${invoice.gstRate}%`, money(invoice.igst, cur))}
+          {isExport && invoice.exportUnderLut && row('IGST (LUT)', money(0, cur))}
+          {row('Total', money(invoice.total, cur), true)}
+        </div>
+      </div>
+
+      {/* Bank + notes */}
+      <div style={{ display: 'flex', gap: 16, marginTop: 26 }}>
+        {(s.bank?.accountNumber || s.bank?.upi) && (
+          <div style={{ flex: 1, border: '1px solid #ececec', borderRadius: 10, padding: '12px 16px', fontSize: 11.5, lineHeight: 1.65, color: '#3f3f46' }}>
+            <div style={label}>Payment details</div>
+            {s.bank.accountName && <div>Account name: <b style={{ color: '#18181b' }}>{s.bank.accountName}</b></div>}
+            {s.bank.bankName && <div>Bank: <b style={{ color: '#18181b' }}>{s.bank.bankName}{s.bank.branch ? `, ${s.bank.branch}` : ''}</b></div>}
+            {s.bank.accountNumber && <div>A/c no.: <b style={{ color: '#18181b' }}>{s.bank.accountNumber}</b></div>}
+            {s.bank.ifsc && <div>IFSC: <b style={{ color: '#18181b' }}>{s.bank.ifsc}</b></div>}
+            {isIntlInvoice(invoice) && s.bank.swift && <div>SWIFT: <b style={{ color: '#18181b' }}>{s.bank.swift}</b></div>}
+            {s.bank.upi && <div>UPI: <b style={{ color: '#18181b' }}>{s.bank.upi}</b></div>}
+            {isIntlInvoice(invoice) && arnOf(s) && <div>ARN: <b style={{ color: '#18181b' }}>{arnOf(s)}</b></div>}
+            {isIntlInvoice(invoice) && s.purposeCode && <div>Purpose code: <b style={{ color: '#18181b' }}>{s.purposeCode}</b></div>}
+          </div>
+        )}
+        {(invoice.notes || invoice.terms) && (
+          <div style={{ flex: 1, fontSize: 11.5, lineHeight: 1.6, color: '#3f3f46' }}>
+            {invoice.notes && <><div style={label}>Notes</div><div style={{ whiteSpace: 'pre-wrap', marginBottom: 10 }}>{invoice.notes}</div></>}
+            {invoice.terms && <><div style={label}>Terms</div><div style={{ whiteSpace: 'pre-wrap' }}>{invoice.terms}</div></>}
+          </div>
+        )}
+      </div>
+
+      {/* Signature */}
+      <div style={{ marginTop: 'auto', paddingTop: 40, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end' }}>
+        <div style={{ fontSize: 10.5, color: '#9ca3af' }}>This is a computer-generated invoice.</div>
+        <div style={{ textAlign: 'center', minWidth: 210 }}>
+          <div style={{ fontSize: 11.5, color: '#52525b', marginBottom: signature ? 4 : 46 }}>For <b style={{ color: '#18181b' }}>{s.name}</b></div>
+          {signature && <img src={signature} alt="" style={{ maxHeight: 60, maxWidth: 200, objectFit: 'contain', display: 'block', margin: '0 auto 4px' }} />}
+          <div style={{ borderTop: '1px solid #a1a1aa', paddingTop: 6, fontSize: 11.5 }}>
+            {s.signatory && <div style={{ fontWeight: 600 }}>{s.signatory}</div>}
+            <div style={{ color: '#71717a' }}>Authorised Signatory</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ─────────────────────────────────────────────────────────────
+//  TEMPLATES — pick one per invoice (default comes from the company)
+// ─────────────────────────────────────────────────────────────
+export const TEMPLATES = [
+  { id: 'gst', name: 'GST Standard', hint: 'CGST/SGST per line, signature box' },
+  { id: 'modern', name: 'Modern', hint: 'Accent bar, cards, rounded boxes' },
+  { id: 'classic', name: 'Classic', hint: 'Clean lines, grey header rows' },
+  { id: 'boxed', name: 'Boxed', hint: 'Full border, coloured table header' },
+]
+const templateOf = (inv) => (TEMPLATES.some(t => t.id === inv.template) ? inv.template : 'modern')
+
+// '#4338ca' + 0.15 → 'rgba(67,56,202,0.15)'
+const tint = (hex, a) => {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex || '')
+  return m ? `rgba(${parseInt(m[1], 16)},${parseInt(m[2], 16)},${parseInt(m[3], 16)},${a})` : `rgba(24,24,27,${a})`
+}
+
+// Everything the templates print, worked out once
+const invoiceView = (invoice) => {
+  const s = invoice.seller || {}, b = invoice.buyer || {}
+  const accent = /^#[0-9a-fA-F]{6}$/.test(s.accentColor || '') && s.accentColor.toLowerCase() !== '#ffffff' ? s.accentColor : '#18181b'
+  const cur = invoice.currency || 'INR'
+  const isExport = invoice.supplyType === 'export'
+  const halfRate = round2((invoice.gstRate || 0) / 2)
+  const addr = (a = {}) => [a.line1, a.line2, [a.city, a.state].filter(Boolean).join(', ') + (a.pincode ? ` - ${a.pincode}` : ''), a.country && a.country !== 'India' ? a.country : ''].filter(x => x && x.trim())
+  const taxRows = []
+  if (invoice.supplyType === 'intra' && invoice.gstRate > 0) {
+    taxRows.push([`CGST @ ${halfRate}%`, invoice.cgst], [`SGST @ ${halfRate}%`, invoice.sgst])
+  } else if (invoice.supplyType !== 'intra' && invoice.igst > 0) {
+    taxRows.push([`IGST @ ${invoice.gstRate}%`, invoice.igst])
+  } else if (isExport && invoice.exportUnderLut) {
+    taxRows.push(['IGST (export under LUT)', 0])
+  }
+  const due = invoice.status === 'paid' ? 0 : invoice.total
+  const period = invoice.month !== null && invoice.month !== undefined && invoice.year ? `${MONTH_FULL[invoice.month]} ${invoice.year}` : ''
+  // First line of a description = item name, the rest = details
+  const items = (invoice.items || []).map(it => {
+    const [title, ...rest] = String(it.description || '').split('\n')
+    return { ...it, title, details: rest.join('\n') }
+  })
+  return {
+    s, b, accent, cur, isExport, taxRows, due, period, items, addr,
+    title: isExport ? 'EXPORT INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE',
+    contact: [s.email, s.phone, s.website].filter(Boolean).join(' · '),
+    terms: invoice.dueDate && invoice.dueDate !== invoice.invoiceDate ? `Net ${Math.max(0, Math.round((new Date(invoice.dueDate) - new Date(invoice.invoiceDate)) / 86400000))}` : 'Due on Receipt',
+  }
+}
+
+// International invoice (international project or customer outside India) → show SWIFT code and ARN.
+// Older invoices without the flag count as international when they are exports.
+// Unpaid and past its due date
+const isOverdue = (inv) => inv.status === 'issued' && Boolean(inv.dueDate) && inv.dueDate < todayISO()
+const isIntlInvoice = (inv) => inv.international === true || inv.supplyType === 'export'
+// ARN: its own field; older companies kept it in the LUT field
+const arnOf = (s = {}) => s.arn || s.lutNumber || ''
+
+const Cancelled = () => (
+  <div style={{ position: 'absolute', top: 430, left: 0, right: 0, textAlign: 'center', fontSize: 110, fontWeight: 800, color: 'rgba(220,38,38,0.12)', transform: 'rotate(-24deg)', letterSpacing: 8 }}>CANCELLED</div>
+)
+
+const BankLines = ({ bank = {}, strong = '#18181b', intl = false, arn = '', purposeCode = '' }) => (
+  <>
+    {bank.accountName && <div>Account name: <b style={{ color: strong }}>{bank.accountName}</b></div>}
+    {bank.bankName && <div>Bank: <b style={{ color: strong }}>{bank.bankName}{bank.branch ? `, ${bank.branch}` : ''}</b></div>}
+    {bank.accountNumber && <div>A/c no.: <b style={{ color: strong }}>{bank.accountNumber}</b></div>}
+    {bank.ifsc && <div>IFSC: <b style={{ color: strong }}>{bank.ifsc}</b></div>}
+    {intl && bank.swift && <div>SWIFT: <b style={{ color: strong }}>{bank.swift}</b></div>}
+    {bank.upi && <div>UPI: <b style={{ color: strong }}>{bank.upi}</b></div>}
+    {intl && arn && <div>ARN: <b style={{ color: strong }}>{arn}</b></div>}
+    {intl && purposeCode && <div>Purpose code: <b style={{ color: strong }}>{purposeCode}</b></div>}
+  </>
+)
+
+const hasBank = (bank = {}) => Boolean(bank.accountNumber || bank.upi)
+
+// ─── CLASSIC — logo top-left, big INVOICE, grey label rows, lined table ───
+const ClassicTemplate = ({ invoice, logo, signature, pageHeight }) => {
+  const v = invoiceView(invoice)
+  const { s, b, cur } = v
+  const ink = '#27272a', muted = '#71717a', line = '#d4d4d8', grey = '#f1f1f2'
+  const infoRow = (k, val) => val ? (
+    <div style={{ display: 'flex', fontSize: 11, lineHeight: '19px' }}>
+      <span style={{ width: 110, color: muted }}>{k}</span><span style={{ color: ink }}>: {val}</span>
+    </div>
+  ) : null
+  const greyBar = (label) => (
+    <div style={{ background: grey, borderTop: `1px solid ${line}`, borderBottom: `1px solid ${line}`, padding: '5px 8px', fontSize: 11, color: muted }}>{label}</div>
+  )
+  const th = { padding: '7px 8px', fontSize: 11, fontWeight: 500, color: ink, background: grey, borderTop: `1px solid ${line}`, borderBottom: `1px solid ${line}` }
+  const td = { padding: '7px 8px', fontSize: 11, color: ink, borderBottom: `1px solid ${line}`, verticalAlign: 'top' }
+  const sumRow = (k, val, big) => (
+    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 18, padding: '4px 8px', fontSize: big ? 12.5 : 11, fontWeight: big ? 600 : 400, color: ink }}>
+      <span style={{ textAlign: 'right' }}>{k}</span><span style={{ width: 120, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{val}</span>
+    </div>
+  )
+  return (
+    <div style={{ width: 794, minHeight: pageHeight, background: '#fff', color: ink, fontFamily: INVOICE_FONT, padding: '44px 52px 36px', boxSizing: 'border-box', position: 'relative', display: 'flex', flexDirection: 'column' }}>
+      {invoice.status === 'cancelled' && <Cancelled />}
+      {/* Header */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 24 }}>
+        <div style={{ maxWidth: 420 }}>
+          {logo
+            ? <img src={logo} alt="" style={{ maxHeight: 66, maxWidth: 220, objectFit: 'contain', display: 'block', marginBottom: 10 }} />
+            : <div style={{ width: 62, height: 62, borderRadius: '50%', background: v.accent === '#18181b' ? '#e06666' : v.accent, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 30, fontWeight: 700, marginBottom: 10 }}>{(s.name || '?')[0]}</div>}
+          <div style={{ fontSize: 16, color: ink }}>{s.name}</div>
+          <div style={{ fontSize: 10.5, color: '#3f3f46', lineHeight: 1.45 }}>
+            {v.addr(s.address).map((l, i) => <div key={i}>{l}</div>)}
+            {s.gstin && <div>GSTIN {s.gstin}</div>}
+            {v.contact && <div>{v.contact}</div>}
+          </div>
+        </div>
+        <div style={{ textAlign: 'right' }}>
+          <div style={{ fontSize: 31, letterSpacing: 0.5, color: '#111' }}>{v.isExport ? 'EXPORT INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE'}</div>
+        </div>
+      </div>
+
+      {/* Invoice details */}
+      <div style={{ display: 'flex', marginTop: 18, borderTop: `1px solid ${line}` }}>
+        <div style={{ flex: 1, padding: '8px 8px', borderRight: `1px solid ${line}` }}>
+          {infoRow('Invoice#', invoice.invoiceNumber || '— (on save)')}
+          {infoRow('Invoice Date', fmtDate(invoice.invoiceDate))}
+          {infoRow('Terms', v.terms)}
+          {infoRow('Due Date', invoice.dueDate ? fmtDate(invoice.dueDate) : '')}
+          {infoRow('Place of Supply', invoice.placeOfSupply)}
+        </div>
+        <div style={{ flex: 1, padding: '8px 8px' }}>
+          {infoRow('Period', v.period)}
+          {infoRow('Currency', v.cur !== 'INR' ? `${v.cur}${invoice.fxRate > 0 ? ` (₹${invoice.fxRate})` : ''}` : '')}
+          {infoRow('PAN', s.pan)}
+          {v.isExport && infoRow('LUT', invoice.exportUnderLut ? (s.lutNumber || 'Export under LUT') : '')}
+        </div>
+      </div>
+
+      {greyBar('Bill To')}
+      <div style={{ padding: '14px 8px 16px', borderBottom: `1px solid ${line}` }}>
+        <div style={{ fontSize: 13, color: ink, marginBottom: 4 }}>{b.legalName}</div>
+        <div style={{ fontSize: 11, color: '#3f3f46', lineHeight: 1.5 }}>
+          {v.addr(b.address).map((l, i) => <div key={i}>{l}</div>)}
+        </div>
+        <div style={{ fontSize: 10.5, color: '#3f3f46', marginTop: 4 }}>
+          {b.gstin && <span>GSTIN {b.gstin}</span>}
+          {!b.gstin && b.pan && <span>{b.type === 'international' ? 'Tax ID' : 'PAN'} {b.pan}</span>}
+          {b.address?.stateCode && <span> · State code {b.address.stateCode}</span>}
+        </div>
+      </div>
+
+      {v.isExport && (
+        <div style={{ fontSize: 10.5, color: muted, padding: '8px 8px 0' }}>
+          {invoice.exportUnderLut ? 'Supply meant for export under LUT without payment of IGST.' : 'Supply meant for export with payment of IGST.'}
+        </div>
+      )}
+
+      {/* Items */}
+      <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 16 }}>
+        <thead>
+          <tr>
+            <th style={{ ...th, width: 26, textAlign: 'left' }}>#</th>
+            <th style={{ ...th, textAlign: 'left', borderLeft: `1px solid ${line}` }}>Item &amp; Description</th>
+            <th style={{ ...th, width: 64, textAlign: 'left', borderLeft: `1px solid ${line}` }}>SAC</th>
+            <th style={{ ...th, width: 70, textAlign: 'right', borderLeft: `1px solid ${line}` }}>Qty</th>
+            <th style={{ ...th, width: 96, textAlign: 'right', borderLeft: `1px solid ${line}` }}>Rate</th>
+            <th style={{ ...th, width: 108, textAlign: 'right', borderLeft: `1px solid ${line}` }}>Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          {v.items.map((it, i) => (
+            <tr key={i}>
+              <td style={td}>{i + 1}</td>
+              <td style={{ ...td, borderLeft: `1px solid ${line}` }}>
+                <div style={{ fontWeight: 600 }}>{it.title}</div>
+                {it.details && <div style={{ color: muted, whiteSpace: 'pre-wrap', marginTop: 1 }}>{it.details}</div>}
+              </td>
+              <td style={{ ...td, borderLeft: `1px solid ${line}` }}>{it.sac}</td>
+              <td style={{ ...td, textAlign: 'right', borderLeft: `1px solid ${line}` }}>{round2(it.qty).toFixed(2)}<div style={{ color: muted }}>{it.unit}</div></td>
+              <td style={{ ...td, textAlign: 'right', borderLeft: `1px solid ${line}` }}>{money(it.rate, cur)}</td>
+              <td style={{ ...td, textAlign: 'right', borderLeft: `1px solid ${line}` }}>{money(it.amount, cur)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      {/* Notes + totals */}
+      <div style={{ display: 'flex', alignItems: 'flex-start' }}>
+        <div style={{ flex: 1, padding: '12px 8px', fontSize: 11 }}>
+          <div style={{ color: muted, marginBottom: 4 }}>Total in words</div>
+          <div style={{ fontWeight: 600, marginBottom: 14, lineHeight: 1.45 }}>{amountInWords(invoice.total, cur)}</div>
+          {invoice.notes && <><div style={{ color: muted, marginBottom: 4 }}>Notes</div><div style={{ fontWeight: 600, whiteSpace: 'pre-wrap', marginBottom: 14 }}>{invoice.notes}</div></>}
+          {hasBank(s.bank) && <><div style={{ color: muted, marginBottom: 4 }}>Payment Options</div><div style={{ lineHeight: 1.55, color: '#3f3f46' }}><BankLines bank={s.bank} strong={ink} intl={isIntlInvoice(invoice)} arn={arnOf(s)} purposeCode={s.purposeCode} /></div></>}
+        </div>
+        <div style={{ width: 330, borderLeft: `1px solid ${line}`, borderBottom: `1px solid ${line}`, padding: '8px 0' }}>
+          {sumRow('Sub Total', money(invoice.subtotal, cur))}
+          {v.taxRows.map(([k, val]) => <React.Fragment key={k}>{sumRow(k, money(val, cur))}</React.Fragment>)}
+          {sumRow('Total', money(invoice.total, cur), true)}
+          {invoice.status === 'paid' && <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 18, padding: '4px 8px', fontSize: 11, color: '#2563eb' }}><span>Payment Made</span><span style={{ width: 120, textAlign: 'right' }}>(-){money(invoice.total, cur)}</span></div>}
+          {sumRow('Balance Due', money(v.due, cur), true)}
+          {cur !== 'INR' && invoice.fxRate > 0 && <div style={{ textAlign: 'right', padding: '2px 8px', fontSize: 10, color: muted }}>≈ {money(invoice.total * invoice.fxRate, 'INR')}</div>}
+        </div>
+      </div>
+
+      {invoice.terms && (
+        <div style={{ padding: '14px 8px 0', fontSize: 10.5, color: '#3f3f46', lineHeight: 1.5 }}>
+          <div style={{ color: muted, marginBottom: 3 }}>Terms &amp; Conditions</div>
+          <div style={{ whiteSpace: 'pre-wrap' }}>{invoice.terms}</div>
+        </div>
+      )}
+
+      <div style={{ marginTop: 'auto', paddingTop: 36, display: 'flex', justifyContent: 'flex-end' }}>
+        <div style={{ textAlign: 'center', minWidth: 200, fontSize: 11 }}>
+          <div style={{ color: muted, marginBottom: signature ? 4 : 42 }}>For {s.name}</div>
+          {signature && <img src={signature} alt="" style={{ maxHeight: 60, maxWidth: 200, objectFit: 'contain', display: 'block', margin: '0 auto 4px' }} />}
+          <div style={{ borderTop: `1px solid ${line}`, paddingTop: 5 }}>{s.signatory && <div style={{ fontWeight: 600 }}>{s.signatory}</div>}<div style={{ color: muted }}>Authorised Signatory</div></div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ─── BOXED — the whole page in a border, coloured table header, tinted totals box ───
+const BoxedTemplate = ({ invoice, logo, signature, pageHeight }) => {
+  const v = invoiceView(invoice)
+  const { s, b, cur } = v
+  const accent = v.accent === '#18181b' ? '#1e3a8a' : v.accent   // navy unless the company picked a colour
+  const ink = '#1f2937', muted = '#6b7280', line = '#4b5563', soft = '#9ca3af'
+  const cellL = { borderLeft: `1px solid ${line}` }
+  const infoRow = (k, val) => val ? (
+    <div style={{ display: 'flex', fontSize: 11, lineHeight: '18px' }}>
+      <span style={{ width: 120, color: muted }}>{k}</span><span style={{ fontWeight: 600 }}>: {val}</span>
+    </div>
+  ) : null
+  const th = { padding: '9px 8px', fontSize: 11.5, fontWeight: 700, color: '#fff', background: accent }
+  const td = { padding: '9px 8px', fontSize: 11.5, color: ink, borderTop: `1px solid ${line}`, verticalAlign: 'top' }
+  const boxRow = (k, val, bold) => (
+    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 10px', fontSize: 12, fontWeight: bold ? 700 : 600, color: '#111827' }}>
+      <span>{k}</span><span style={{ fontVariantNumeric: 'tabular-nums' }}>{val}</span>
+    </div>
+  )
+  return (
+    <div style={{ width: 794, minHeight: pageHeight, background: '#fff', padding: '34px 36px', boxSizing: 'border-box', fontFamily: INVOICE_FONT, color: ink, position: 'relative', display: 'flex' }}>
+      {invoice.status === 'cancelled' && <Cancelled />}
+      <div style={{ flex: 1, border: `1.5px solid ${line}`, display: 'flex', flexDirection: 'column' }}>
+        {/* Header */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 14px 12px', borderBottom: `1px solid ${line}` }}>
+          <div>
+            {logo && <img src={logo} alt="" style={{ maxHeight: 54, maxWidth: 200, objectFit: 'contain', display: 'block', marginBottom: 8 }} />}
+            <div style={{ fontSize: 17, fontWeight: 700, color: '#111827' }}>{s.name}</div>
+            <div style={{ fontSize: 10.5, color: '#374151', lineHeight: 1.45, marginTop: 3 }}>
+              {v.addr(s.address).map((l, i) => <div key={i}>{l}</div>)}
+              {s.gstin && <div>GSTIN: {s.gstin}{s.pan ? ` · PAN: ${s.pan}` : ''}</div>}
+              {v.contact && <div>{v.contact}</div>}
+            </div>
+          </div>
+          <div style={{ fontSize: v.isExport ? 34 : 44, color: accent, letterSpacing: 1, textAlign: 'right', lineHeight: 1.05 }}>
+            {v.isExport ? <>EXPORT<br />INVOICE</> : s.gstin ? <>TAX INVOICE</> : 'INVOICE'}
+          </div>
+        </div>
+
+        {/* Details */}
+        <div style={{ display: 'flex', borderBottom: `1px solid ${line}` }}>
+          <div style={{ flex: 1, padding: '8px 12px', borderRight: `1px solid ${line}` }}>
+            {infoRow('Invoice#', invoice.invoiceNumber || '— (on save)')}
+            {infoRow('Invoice Date', fmtDate(invoice.invoiceDate))}
+            {infoRow('Terms', v.terms)}
+            {infoRow('Due Date', invoice.dueDate ? fmtDate(invoice.dueDate) : '')}
+          </div>
+          <div style={{ flex: 1, padding: '8px 12px' }}>
+            {infoRow('Place of Supply', invoice.placeOfSupply)}
+            {infoRow('Period', v.period)}
+            {v.cur !== 'INR' && infoRow('Exchange rate', invoice.fxRate > 0 ? `₹${invoice.fxRate} / ${v.cur}` : '')}
+            {v.isExport && infoRow('LUT', invoice.exportUnderLut ? (s.lutNumber || 'Under LUT') : 'With IGST')}
+          </div>
+        </div>
+
+        {/* Bill to + supply details */}
+        <div style={{ display: 'flex', borderBottom: `1px solid ${line}` }}>
+          <div style={{ flex: 1, borderRight: `1px solid ${line}` }}>
+            <div style={{ background: '#f3f4f6', borderBottom: `1px solid ${line}`, padding: '4px 12px', fontSize: 11, fontWeight: 700 }}>Bill To</div>
+            <div style={{ padding: '8px 12px 10px' }}>
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: '#111827' }}>{b.legalName}</div>
+              <div style={{ fontSize: 11, color: '#374151', lineHeight: 1.5 }}>
+                {v.addr(b.address).map((l, i) => <div key={i}>{l}</div>)}
+                {b.gstin && <div>GSTIN: {b.gstin}</div>}
+                {!b.gstin && b.pan && <div>{b.type === 'international' ? 'Tax ID' : 'PAN'}: {b.pan}</div>}
+              </div>
+            </div>
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ background: '#f3f4f6', borderBottom: `1px solid ${line}`, padding: '4px 12px', fontSize: 11, fontWeight: 700 }}>{v.isExport ? 'Export of Services' : 'Supply Details'}</div>
+            <div style={{ padding: '8px 12px 10px', fontSize: 11, color: '#374151', lineHeight: 1.6 }}>
+              {v.isExport
+                ? <div>{invoice.exportUnderLut ? 'Supply meant for export under LUT without payment of IGST.' : 'Supply meant for export with payment of IGST.'}</div>
+                : <div>{invoice.supplyType === 'intra' ? 'Intra-state supply — CGST + SGST' : 'Inter-state supply — IGST'}</div>}
+              {b.address?.stateCode && <div>State code: {b.address.stateCode}</div>}
+              {b.contactPerson && <div>Attn: {b.contactPerson}</div>}
+            </div>
+          </div>
+        </div>
+
+        {/* Items */}
+        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead>
+            <tr>
+              <th style={{ ...th, width: 26, textAlign: 'left' }}>#</th>
+              <th style={{ ...th, textAlign: 'left', ...cellL }}>Item &amp; Description</th>
+              <th style={{ ...th, width: 60, textAlign: 'left', ...cellL }}>SAC</th>
+              <th style={{ ...th, width: 60, textAlign: 'right', ...cellL }}>Qty</th>
+              <th style={{ ...th, width: 96, textAlign: 'right', ...cellL }}>Rate</th>
+              <th style={{ ...th, width: 116, textAlign: 'right', ...cellL }}>Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {v.items.map((it, i) => (
+              <tr key={i}>
+                <td style={td}>{i + 1}</td>
+                <td style={{ ...td, ...cellL }}>
+                  <div style={{ fontSize: 12.5 }}>{it.title}</div>
+                  {it.details && <div style={{ color: muted, fontSize: 10.5, whiteSpace: 'pre-wrap', marginTop: 2 }}>{it.details}</div>}
+                </td>
+                <td style={{ ...td, ...cellL }}>{it.sac}</td>
+                <td style={{ ...td, textAlign: 'right', ...cellL }}>{round2(it.qty).toFixed(2)}<div>{it.unit}</div></td>
+                <td style={{ ...td, textAlign: 'right', ...cellL }}>{money(it.rate, cur)}</td>
+                <td style={{ ...td, textAlign: 'right', ...cellL }}>{money(it.amount, cur)}</td>
+              </tr>
+            ))}
+            <tr>
+              <td colSpan={5} style={{ ...td, textAlign: 'right', fontWeight: 700 }}>Sub Total</td>
+              <td style={{ ...td, textAlign: 'right', ...cellL }}>{money(invoice.subtotal, cur)}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        {/* Notes + tax box */}
+        <div style={{ display: 'flex', borderTop: `1px solid ${line}` }}>
+          <div style={{ flex: 1, padding: '12px 12px', fontSize: 11, color: '#374151', lineHeight: 1.55 }}>
+            <div style={{ fontWeight: 600, color: '#111827' }}>{amountInWords(invoice.total, cur)}</div>
+            {invoice.notes && <div style={{ marginTop: 12, whiteSpace: 'pre-wrap' }}>{invoice.notes}</div>}
+            {invoice.terms && <div style={{ marginTop: 12 }}><div style={{ color: muted }}>Terms &amp; Conditions</div><div style={{ whiteSpace: 'pre-wrap' }}>{invoice.terms}</div></div>}
+          </div>
+          <div style={{ width: 300, background: tint(accent, 0.22), borderLeft: `1px solid ${line}`, borderBottom: `1px solid ${line}`, padding: '6px 0', alignSelf: 'flex-start' }}>
+            {invoice.gstRate > 0 && !(v.isExport && invoice.exportUnderLut) && boxRow('Tax Rate', `${round2(invoice.gstRate).toFixed(2)}%`)}
+            {v.taxRows.map(([k, val]) => <React.Fragment key={k}>{boxRow(k, money(val, cur))}</React.Fragment>)}
+            {boxRow('Total', money(invoice.total, cur))}
+            {invoice.status === 'paid' && boxRow('Payment Made', `(-)${money(invoice.total, cur)}`)}
+            {boxRow('Balance Due', money(v.due, cur), true)}
+            {cur !== 'INR' && invoice.fxRate > 0 && <div style={{ textAlign: 'right', padding: '0 10px 2px', fontSize: 10, color: '#374151' }}>≈ {money(invoice.total * invoice.fxRate, 'INR')}</div>}
+          </div>
+        </div>
+
+        {/* Bank + signature */}
+        <div style={{ marginTop: 'auto', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', padding: '16px 12px 14px', gap: 16 }}>
+          <div style={{ fontSize: 10.5, color: '#374151', lineHeight: 1.55 }}>
+            {hasBank(s.bank) && <><div style={{ fontWeight: 700, color: '#111827', marginBottom: 2 }}>Payment details</div><BankLines bank={s.bank} strong="#111827" intl={isIntlInvoice(invoice)} arn={arnOf(s)} purposeCode={s.purposeCode} /></>}
+          </div>
+          <div style={{ textAlign: 'center', minWidth: 200, fontSize: 11 }}>
+            <div style={{ color: muted, marginBottom: signature ? 4 : 40 }}>For {s.name}</div>
+            {signature && <img src={signature} alt="" style={{ maxHeight: 60, maxWidth: 200, objectFit: 'contain', display: 'block', margin: '0 auto 4px' }} />}
+            <div style={{ borderTop: `1px solid ${soft}`, paddingTop: 5 }}>{s.signatory && <div style={{ fontWeight: 600 }}>{s.signatory}</div>}<div style={{ color: muted }}>Authorised Signatory</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// "01/09/2026"
+const fmtDateDMY = (iso) => {
+  if (!iso) return ''
+  const [y, m, d] = String(iso).split('-')
+  return `${d}/${m}/${y}`
+}
+// 1234567.5 → "12,34,567.50" (no currency sign)
+const num2 = (n, cur = 'INR') =>
+  (Number(n) || 0).toLocaleString(cur === 'INR' ? 'en-IN' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+// "Rupees One Lakh Thirty Four … Only" → "Indian Rupee One Lakh Thirty-Four … Only"
+const gstWords = (amount, cur) => amountInWords(amount, cur)
+  .replace(/^Rupees /, 'Indian Rupee ')
+  .replace(/\b(Twenty|Thirty|Forty|Fifty|Sixty|Seventy|Eighty|Ninety) (One|Two|Three|Four|Five|Six|Seven|Eight|Nine)\b/g, '$1-$2')
+
+// ─── GST STANDARD — bordered page, CGST/SGST columns per line, signature box ───
+const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
+  const v = invoiceView(invoice)
+  const { s, b, cur } = v
+  const ink = '#000', muted = '#333', line = '#9a9a9a', head = '#f2f2f2'   // Zoho-style: black text, dark-grey labels
+  const font = INVOICE_FONT
+  const split = invoice.supplyType === 'intra'
+  const rate = v.isExport && invoice.exportUnderLut ? 0 : Number(invoice.gstRate) || 0
+  const half = round2(rate / 2)
+  const paid = Number(invoice.amountPaid) || 0
+  const withheld = Number(invoice.amountWithheld) || 0
+  const balance = invoice.status === 'cancelled' ? 0 : round2(Math.max(0, invoice.total - paid - withheld))
+  const B = (x) => `1px solid ${x || line}`
+
+  const info = (k, val) => (
+    <div style={{ display: 'flex', fontSize: 13, lineHeight: '19px' }}>
+      <span style={{ width: 175, color: muted, flexShrink: 0 }}>{k}</span><span style={{ fontWeight: 700 }}>: {val}</span>
+    </div>
+  )
+  const bar = (label) => <div style={{ background: head, borderBottom: B(), padding: '3px 6px', fontSize: 12, fontWeight: 700 }}>{label}</div>
+  const th = { background: head, fontSize: 11.5, fontWeight: 700, padding: '4px 6px', borderLeft: B(), borderBottom: B(), verticalAlign: 'bottom' }
+  const td = { fontSize: 12, padding: '5px 6px', borderLeft: B(), verticalAlign: 'top' }
+  const sumRow = (k, val, opt = {}) => (
+    <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '2px 8px', fontSize: opt.big ? 12 : 11, fontWeight: opt.bold ? 700 : 400, color: opt.red ? '#d32f2f' : ink }}>
+      <span style={{ textAlign: 'right' }}>{k}</span><span style={{ width: 150, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{val}</span>
+    </div>
+  )
+  const taxLabel = (name, r) => `${name}${r} (${r}%)`
+  // "Bhopal Madhya Pradesh 462038" — as on the GST invoice format
+  const sellerAddr = [s.address?.line1, s.address?.line2, [s.address?.city, s.address?.state, s.address?.pincode].filter(Boolean).join(' ')].filter(x => x && String(x).trim())
+  const buyerAddr = (a = {}) => [a.line1, a.line2, a.city, `${a.pincode || ''} ${a.state || ''}`.trim(), a.country].filter(x => x && String(x).trim())
+
+  return (
+    <div style={{ width: 794, minHeight: pageHeight, background: '#fff', color: ink, fontFamily: font, padding: '54px 52px 40px', boxSizing: 'border-box', position: 'relative', display: 'flex', flexDirection: 'column' }}>
+      {invoice.status === 'cancelled' && <Cancelled />}
+      <div style={{ flex: 1, border: B(), display: 'flex', flexDirection: 'column' }}>
+        {/* Header */}
+        <div style={{ display: 'flex', alignItems: 'flex-start', padding: '8px 8px 6px', borderBottom: B(), minHeight: 150 }}>
+          {logo && <img src={logo} alt="" style={{ width: 140, maxHeight: 150, objectFit: 'contain', marginRight: 16, flexShrink: 0 }} />}
+          <div style={{ flex: 1, paddingTop: logo ? 10 : 6 }}>
+            <div style={{ fontSize: 17, fontWeight: 700 }}>{s.name}</div>
+            {/* same size as Banking Details */}
+            <div style={{ fontSize: 13, lineHeight: '18px', marginTop: 4 }}>
+              {sellerAddr.map((l, i) => <div key={i}>{l}</div>)}
+              {s.address?.country && s.address.country === 'India' && <div>India</div>}
+              {s.gstin && <div>GSTIN {s.gstin}</div>}
+              {s.phone && <div>{s.phone}</div>}
+              {s.email && <div>{s.email}</div>}
+              {s.website && <div>{s.website}</div>}
+            </div>
+          </div>
+          <div style={{ alignSelf: 'flex-end', fontSize: 28, fontWeight: 400, letterSpacing: 0.3, whiteSpace: 'nowrap' }}>
+            {v.isExport ? 'EXPORT INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE'}
+          </div>
+        </div>
+
+        {/* Invoice details */}
+        <div style={{ display: 'flex', borderBottom: B(), minHeight: 78 }}>
+          <div style={{ flex: 1, padding: '4px 6px', borderRight: B() }}>
+            {info('Invoice Number', invoice.invoiceNumber || '— (on save)')}
+            {info('Invoice Date', fmtDateDMY(invoice.invoiceDate))}
+            {info('Terms', v.terms)}
+            {invoice.dueDate && info('Due Date', fmtDateDMY(invoice.dueDate))}
+          </div>
+          <div style={{ flex: 1, padding: '4px 6px' }}>
+            {invoice.placeOfSupply && info('Place Of Supply', invoice.placeOfSupply)}
+            {v.cur !== 'INR' && invoice.fxRate > 0 && info('Exchange Rate', `₹${invoice.fxRate} / ${v.cur}`)}
+            {v.isExport && invoice.exportUnderLut && s.lutNumber && s.lutNumber !== arnOf(s) && info('LUT', s.lutNumber)}
+          </div>
+        </div>
+
+        {/* Bill to / Ship to */}
+        <div style={{ display: 'flex', borderBottom: B() }}>
+          <div style={{ flex: 1, borderRight: B() }}>
+            {bar('Bill To')}
+            <div style={{ padding: '6px 6px 10px', fontSize: 13, lineHeight: '18px' }}>
+              <div style={{ fontSize: 14.5, fontWeight: 700 }}>{b.legalName}</div>
+              {buyerAddr(b.address).map((l, i) => <div key={i}>{l}</div>)}
+              {b.gstin && <div>GSTIN {b.gstin}</div>}
+              {!b.gstin && b.pan && <div>{b.type === 'international' ? 'Tax ID' : 'PAN'} {b.pan}</div>}
+            </div>
+          </div>
+          <div style={{ flex: 1 }}>
+            {bar('Ship To')}
+            <div style={{ padding: '6px 6px 10px', fontSize: 13, lineHeight: '18px' }}>
+              {buyerAddr(b.address).map((l, i) => <div key={i}>{l}</div>)}
+            </div>
+          </div>
+        </div>
+
+        {/* Subject */}
+        {invoice.subject && (
+          <div style={{ padding: '10px 10px 12px', fontSize: 13, borderBottom: B() }}>
+            <div style={{ color: muted, marginBottom: 10 }}>Subject :</div>
+            <div style={{ whiteSpace: 'pre-wrap' }}>{invoice.subject}</div>
+          </div>
+        )}
+        {v.isExport && (
+          <div style={{ padding: '6px 10px', fontSize: 10.5, borderBottom: B(), color: muted }}>
+            {invoice.exportUnderLut ? 'Supply meant for export under LUT without payment of IGST.' : 'Supply meant for export with payment of IGST.'}
+          </div>
+        )}
+
+        {/* Items */}
+        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead>
+            <tr>
+              <th rowSpan={2} style={{ ...th, borderLeft: 'none', width: 22, textAlign: 'center' }}>#</th>
+              <th rowSpan={2} style={{ ...th, textAlign: 'left' }}>Item &amp; Description</th>
+              <th rowSpan={2} style={{ ...th, width: 56, textAlign: 'left' }}>HSN<br />/SAC</th>
+              <th rowSpan={2} style={{ ...th, width: 62, textAlign: 'right' }}>Qty</th>
+              <th rowSpan={2} style={{ ...th, width: 66, textAlign: 'right' }}>Rate</th>
+              {split
+                ? <><th colSpan={2} style={{ ...th, textAlign: 'center' }}>CGST</th><th colSpan={2} style={{ ...th, textAlign: 'center' }}>SGST</th></>
+                : <th colSpan={2} style={{ ...th, textAlign: 'center' }}>IGST</th>}
+              <th rowSpan={2} style={{ ...th, width: 82, textAlign: 'right' }}>Amount</th>
+            </tr>
+            <tr>
+              {(split ? [0, 1] : [0]).map(k => (
+                <React.Fragment key={k}>
+                  <th style={{ ...th, width: 40, textAlign: 'right' }}>%</th>
+                  <th style={{ ...th, width: 70, textAlign: 'right' }}>Amt</th>
+                </React.Fragment>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {v.items.map((it, i) => {
+              const tax = split ? round2(it.amount * half / 100) : round2(it.amount * rate / 100)
+              return (
+                <tr key={i}>
+                  <td style={{ ...td, borderLeft: 'none', textAlign: 'center' }}>{i + 1}</td>
+                  <td style={{ ...td, fontSize: 13, lineHeight: '18px' }}>{it.title}{it.details && <div style={{ whiteSpace: 'pre-wrap' }}>{it.details}</div>}</td>
+                  <td style={td}>{it.sac}</td>
+                  <td style={{ ...td, textAlign: 'right' }}>{round2(it.qty).toFixed(2)}<div>{it.unit === 'Days' ? 'Day' : it.unit}</div></td>
+                  <td style={{ ...td, textAlign: 'right' }}>{num2(it.rate, cur)}</td>
+                  {(split ? [half, half] : [rate]).map((r, k) => (
+                    <React.Fragment key={k}>
+                      <td style={{ ...td, textAlign: 'right' }}>{r}%</td>
+                      <td style={{ ...td, textAlign: 'right' }}>{num2(tax, cur)}</td>
+                    </React.Fragment>
+                  ))}
+                  <td style={{ ...td, textAlign: 'right' }}>{num2(it.amount, cur)}</td>
+                </tr>
+              )
+            })}
+            <tr><td colSpan={split ? 10 : 8} style={{ borderBottom: B(), height: 10, padding: 0 }} /></tr>
+          </tbody>
+        </table>
+
+        {/* Words + bank | totals + signature */}
+        <div style={{ display: 'flex', flex: 1 }}>
+          <div style={{ flex: 1, padding: '12px 8px', fontSize: 13, lineHeight: '18px' }}>
+            <div>Total In Words</div>
+            <div style={{ fontWeight: 700, fontStyle: 'italic', lineHeight: '18px', marginBottom: 14 }}>{gstWords(invoice.total, cur)}</div>
+            {hasBank(s.bank) && (
+              <div style={{ fontSize: 13, lineHeight: '18px' }}>
+                <div style={{ fontWeight: 700, fontStyle: 'italic', textDecoration: 'underline', marginBottom: 2 }}>Banking Details:</div>
+                {s.bank.accountName && <div>Name: {s.bank.accountName.toUpperCase()}</div>}
+                {s.bank.bankName && <div>Bank: {s.bank.bankName}{s.bank.branch ? `, ${s.bank.branch}` : ''}</div>}
+                {s.bank.accountNumber && <div>A/c number: {s.bank.accountNumber}</div>}
+                {s.bank.ifsc && <div>IFSC code: {s.bank.ifsc}</div>}
+                {isIntlInvoice(invoice) && s.bank.swift && <div>SWIFT Code: {s.bank.swift}</div>}
+                {s.bank.upi && <div>UPI: {s.bank.upi}</div>}
+                {isIntlInvoice(invoice) && arnOf(s) && <div>ARN: {arnOf(s)}</div>}
+                {isIntlInvoice(invoice) && s.purposeCode && <div>Purpose Code: {s.purposeCode}</div>}
+              </div>
+            )}
+            {invoice.notes && <div style={{ marginTop: 14, whiteSpace: 'pre-wrap' }}>{invoice.notes}</div>}
+            {invoice.terms && <div style={{ marginTop: 10, whiteSpace: 'pre-wrap', color: muted }}><div style={{ color: ink }}>Terms &amp; Conditions</div>{invoice.terms}</div>}
+          </div>
+          <div style={{ width: 350, borderLeft: B(), alignSelf: 'flex-start' }}>
+            <div style={{ padding: '6px 0', borderBottom: B() }}>
+              {sumRow('Sub Total', num2(invoice.subtotal, cur))}
+              {split && rate > 0 && <>{sumRow(taxLabel('CGST', half), num2(invoice.cgst, cur))}{sumRow(taxLabel('SGST', half), num2(invoice.sgst, cur))}</>}
+              {!split && rate > 0 && sumRow(taxLabel('IGST', rate), num2(invoice.igst, cur))}
+              {v.isExport && invoice.exportUnderLut && sumRow('IGST (LUT)', num2(0, cur))}
+              {sumRow('Total', money(invoice.total, cur), { bold: true })}
+              {paid > 0 && sumRow('Payment Made', `(-) ${num2(paid, cur)}`, { red: true })}
+              {withheld > 0 && sumRow('Amount Withheld', `(-) ${num2(withheld, cur)}`, { red: true })}
+              {sumRow('Balance Due', money(balance, cur), { bold: true, big: true })}
+              {cur !== 'INR' && invoice.fxRate > 0 && <div style={{ textAlign: 'right', padding: '0 8px', fontSize: 10, color: muted }}>≈ {money(invoice.total * invoice.fxRate, 'INR')}</div>}
+            </div>
+            <div style={{ borderTop: B(), marginTop: 8, borderBottom: B(), textAlign: 'center', padding: '6px 8px 8px', fontSize: 11 }}>
+              <div>For {s.name}</div>
+              <div style={{ height: 92, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                {signature && <img src={signature} alt="" style={{ maxHeight: 84, maxWidth: 220, objectFit: 'contain' }} />}
+              </div>
+              {s.signatory && <div style={{ fontWeight: 600 }}>{s.signatory}</div>}
+              <div>Authorized Signature</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div style={{ position: 'absolute', right: 52, bottom: 16, fontSize: 10, color: muted }}>1</div>
+    </div>
+  )
+}
+
+// The printed invoice — draws the chosen template
+export const InvoiceDocument = ({ invoice, logo, signature = '', pageHeight = 1123 }) => {
+  const t = templateOf(invoice)
+  const props = { invoice, logo, signature, pageHeight }
+  if (t === 'gst') return <GstTemplate {...props} />
+  if (t === 'classic') return <ClassicTemplate {...props} />
+  if (t === 'boxed') return <BoxedTemplate {...props} />
+  return <ModernTemplate {...props} />
+}
+
+// Small sketch of each template for the picker
+const TemplateThumb = ({ id, accent }) => {
+  const a = accent && accent !== '#18181b' ? accent : (id === 'boxed' ? '#1e3a8a' : id === 'classic' ? '#e06666' : '#4338ca')
+  const bar = (w, h = 3, c = '#d4d4d8', mt = 3) => <div style={{ width: w, height: h, background: c, borderRadius: 1, marginTop: mt }} />
+  if (id === 'gst') return (
+    <div style={{ padding: 6 }}>
+      <div style={{ border: '1px solid #9a9a9a', height: 92, boxSizing: 'border-box' }}>
+        <div style={{ display: 'flex', gap: 4, padding: 3, borderBottom: '1px solid #9a9a9a' }}>
+          <div style={{ width: 14, height: 14, background: a, borderRadius: 2 }} /><div style={{ flex: 1 }}>{bar(26, 3, '#18181b', 0)}{bar(20, 2)}</div>{bar(26, 4, '#333', 10)}
+        </div>
+        <div style={{ display: 'flex' }}><div style={{ flex: 1, borderRight: '1px solid #9a9a9a', padding: 2 }}>{bar('70%', 2, '#999', 1)}{bar('60%', 2, '#999')}</div><div style={{ flex: 1 }} /></div>
+        {bar('100%', 4, '#e5e5e5', 0)}
+        <div style={{ display: 'flex', gap: 2, padding: '0 2px' }}>{[30, 10, 8, 8, 8, 8, 8, 12].map((w, i) => <div key={i} style={{ flex: w, height: 6, background: '#eee', marginTop: 2 }} />)}</div>
+        <div style={{ display: 'flex', marginTop: 4 }}><div style={{ flex: 1, padding: 2 }}>{bar('80%', 2, '#999', 1)}{bar('60%', 2, '#999')}</div>
+          <div style={{ width: '46%', borderLeft: '1px solid #9a9a9a', padding: 2 }}>{bar('100%', 2, '#ccc', 1)}{bar('100%', 2, '#d32f2f')}{bar('100%', 3, '#18181b')}<div style={{ height: 10, borderTop: '1px solid #9a9a9a', marginTop: 3, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><div style={{ width: 20, height: 2, background: '#1e3a8a', transform: 'rotate(-12deg)' }} /></div></div>
+        </div>
+      </div>
+    </div>
+  )
+  if (id === 'classic') return (
+    <div style={{ padding: 8 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end' }}>
+        <div><div style={{ width: 14, height: 14, borderRadius: '50%', background: a }} />{bar(28, 3, '#71717a')}</div>
+        {bar(34, 6, '#27272a', 0)}
+      </div>
+      {bar('100%', 1, '#d4d4d8', 6)}{bar('60%')}{bar('50%')}
+      {bar('100%', 5, '#ececec', 5)}{bar('40%')}
+      {bar('100%', 5, '#ececec', 6)}{bar('100%', 2)}{bar('100%', 2)}
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>{bar('45%', 10, '#f4f4f5', 4)}</div>
+    </div>
+  )
+  if (id === 'boxed') return (
+    <div style={{ padding: 6 }}>
+      <div style={{ border: '1px solid #6b7280', padding: 4, height: 92, boxSizing: 'border-box' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}>{bar(30, 3, '#111827', 0)}{bar(30, 6, a, 0)}</div>
+        {bar('100%', 1, '#6b7280', 5)}
+        <div style={{ display: 'flex', gap: 3 }}>{bar('50%', 10, '#f3f4f6')}{bar('50%', 10, '#f3f4f6')}</div>
+        {bar('100%', 6, a, 4)}{bar('100%', 2)}{bar('100%', 2)}
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>{bar('45%', 12, tint(a, 0.3), 4)}</div>
+      </div>
+    </div>
+  )
+  return (
+    <div style={{ padding: 0 }}>
+      {bar('100%', 4, a, 0)}
+      <div style={{ padding: '6px 8px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}>{bar(26, 4, '#18181b', 0)}{bar(30, 5, a, 0)}</div>
+        <div style={{ height: 14, background: '#fafafa', border: '1px solid #ececec', borderRadius: 3, marginTop: 6 }} />
+        {bar('100%', 3, '#f4f4f5', 6)}<div style={{ height: 1, background: a }} />{bar('100%', 2)}{bar('100%', 2)}
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>{bar('40%', 3, '#d4d4d8', 5)}</div>
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>{bar('40%', 2, a, 2)}</div>
+      </div>
+    </div>
+  )
+}
+
+export const TemplatePicker = ({ value, onChange, accent, disabled }) => (
+  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 }}>
+    {TEMPLATES.map(t => {
+      const on = (value || 'modern') === t.id
+      return (
+        <button key={t.id} type="button" disabled={disabled} onClick={() => onChange(t.id)} aria-pressed={on}
+          style={{ textAlign: 'left', padding: 0, borderRadius: 10, border: on ? '2px solid #4f46e5' : '1px solid #e2e8f0', background: '#fff', cursor: disabled ? 'not-allowed' : 'pointer', overflow: 'hidden', font: 'inherit', boxShadow: on ? '0 0 0 3px rgba(79,70,229,0.14)' : 'none' }}>
+          <div style={{ height: 104, background: '#fff', borderBottom: '1px solid #f1f1f1', overflow: 'hidden' }}>
+            <TemplateThumb id={t.id} accent={accent} />
+          </div>
+          <div style={{ padding: '7px 9px' }}>
+            <div style={{ fontSize: 12.5, fontWeight: 600, color: on ? '#4338ca' : '#0f172a' }}>{on ? '✓ ' : ''}{t.name}</div>
+            <div style={{ fontSize: 10.5, color: '#9ca3af' }}>{t.hint}</div>
+          </div>
+        </button>
+      )
+    })}
+  </div>
+)
+
+// ─── Save an invoice as a PDF file ───
+export const downloadInvoicePdf = async (invoice, logo, signature = '') => {
+  let html2pdf
+  try {
+    html2pdf = (await import('html2pdf.js')).default
+  } catch (e) {
+    throw new Error('PDF download needs the html2pdf.js package — run: npm i html2pdf.js')
+  }
+  const host = document.createElement('div')
+  host.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;background:#fff;z-index:-1'
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    // a little under A4's 1123px so a one-page invoice doesn't spill onto a blank 2nd page
+    await waitForInvoiceFont()
+    flushSync(() => root.render(<InvoiceDocument invoice={invoice} logo={logo} signature={signature} pageHeight={1110} />))
+    // wait for the logo to load
+    await Promise.all([...host.querySelectorAll('img')].map(img => (img.complete ? null : new Promise(r => { img.onload = r; img.onerror = r }))))
+    const safe = String(invoice.invoiceNumber || 'invoice').replace(/[^A-Za-z0-9-]+/g, '_')
+    await html2pdf().set({
+      margin: 0,
+      filename: `${safe}.pdf`,
+      image: { type: 'jpeg', quality: 0.98 },
+      html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
+      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      pagebreak: { mode: ['css', 'legacy'] },
+    }).from(host.firstChild).save()
+  } finally {
+    root.unmount()
+    host.remove()
+  }
+}
+
+// Shared look for the popup and the page
+const STYLES = `
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap');
+  .iv-root, .iv-overlay { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; color: #0f172a; }
+  .iv-root *, .iv-overlay * { box-sizing: border-box; }
+  .iv-mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+  @keyframes ivFade { from { opacity: 0 } to { opacity: 1 } }
+  @keyframes ivPop { from { opacity: 0; transform: translateY(8px) scale(0.98) } to { opacity: 1; transform: none } }
+  .iv-overlay {
+    position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center;
+    padding: clamp(8px, 3vw, 28px); background: rgba(15,23,42,0.45);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: ivFade 0.15s ease-out;
+  }
+  .iv-modal {
+    background: #fff; border-radius: 20px; width: 100%; max-width: 1000px; max-height: min(92vh, 960px);
+    display: flex; flex-direction: column; overflow: hidden; border: 1px solid #e2e8f0;
+    box-shadow: 0 30px 80px rgba(15,23,42,0.28); animation: ivPop 0.18s ease-out;
+  }
+  .iv-mhead {
+    padding: 18px 24px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-shrink: 0;
+    background: linear-gradient(135deg, #f8fafc 0%, #eef2ff 100%);
+  }
+  .iv-mtitle { font-size: 18px; font-weight: 700; letter-spacing: -0.3px; color: #0f172a; }
+  .iv-msub { font-size: 13px; color: #64748b; margin-top: 3px; }
+  .iv-x { width: 36px; height: 36px; flex-shrink: 0; border: 1px solid #e2e8f0; background: #fff; font-size: 20px; color: #64748b; cursor: pointer; line-height: 1; border-radius: 10px; }
+  .iv-x:hover { background: #f8fafc; color: #0f172a; }
+  .iv-tabs { display: inline-flex; gap: 2px; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 10px; padding: 3px; }
+  .iv-tab { border: none; background: transparent; padding: 7px 15px; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 500; color: #64748b; cursor: pointer; }
+  .iv-tab.on { background: #fff; color: #4338ca; font-weight: 600; box-shadow: 0 1px 2px rgba(15,23,42,0.08); }
+  .iv-mbody { padding: 4px 24px 20px; overflow-y: auto; flex: 1; min-height: 0; }
+  .iv-mfoot { padding: 14px 24px; border-top: 1px solid #f1f5f9; background: #f8fafc; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; flex-shrink: 0; }
+  .iv-section {
+    font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #4338ca;
+    margin: 22px 0 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  }
+  .iv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 16px; }
+  .iv-field { display: flex; flex-direction: column; min-width: 0; }
+  .iv-field.span2 { grid-column: span 2; }
+  .iv-field label { font-size: 12.5px; font-weight: 600; color: #475569; margin-bottom: 6px; }
+  .iv-input, .iv-select, .iv-textarea {
+    font: inherit; font-size: 13.5px; color: #0f172a; border: 1px solid #e2e8f0; border-radius: 10px; padding: 9px 12px;
+    background: #f8fafc; outline: none; width: 100%; transition: border-color 0.13s, box-shadow 0.13s, background 0.13s;
+  }
+  .iv-input:focus, .iv-select:focus, .iv-textarea:focus { border-color: #4f46e5; background: #fff; box-shadow: 0 0 0 3px rgba(79,70,229,0.14); }
+  .iv-input:disabled, .iv-select:disabled, .iv-textarea:disabled { color: #64748b; }
+  .iv-textarea { resize: vertical; min-height: 56px; }
+  .iv-hint { font-size: 11.5px; color: #94a3b8; margin-top: 5px; }
+  .iv-hint a { color: #4338ca; font-weight: 600; }
+  .iv-link { border: none; background: none; color: #4338ca; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 0; text-transform: none; letter-spacing: 0; }
+  .iv-link:hover { text-decoration: underline; }
+  .iv-items { width: 100%; border-collapse: collapse; }
+  .iv-items th { font-size: 11.5px; font-weight: 700; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.7px; text-align: left; padding: 0 6px 8px; }
+  .iv-items td { padding: 4px 6px; vertical-align: top; }
+  .iv-items .num { text-align: right; }
+  .iv-amt { padding-top: 11px !important; font-weight: 700; font-size: 13.5px; text-align: right; white-space: nowrap; }
+  .iv-del { border: none; background: none; color: #cbd5e1; font-size: 20px; cursor: pointer; padding: 6px 2px; }
+  .iv-del:hover { color: #e11d48; }
+  .iv-sum { margin-left: auto; width: 320px; max-width: 100%; margin-top: 14px; font-size: 13.5px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 10px 16px; }
+  .iv-sum div { display: flex; justify-content: space-between; padding: 4px 0; color: #475569; }
+  .iv-sum .tot { border-top: 2px solid #4338ca; margin-top: 6px; padding-top: 9px; font-weight: 800; font-size: 16px; color: #0f172a; }
+  .iv-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 3px 11px; border-radius: 999px; border: 1px solid; white-space: nowrap; }
+  .iv-badge.intra { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+  .iv-badge.inter { background: #eef2ff; color: #4338ca; border-color: #c7d2fe; }
+  .iv-badge.export { background: #f0f9ff; color: #0369a1; border-color: #bae6fd; }
+  .iv-badge.issued { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+  .iv-badge.overdue { background: #fff1f2; color: #e11d48; border-color: #fecdd3; }
+  .iv-badge.paid { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+  .iv-badge.cancelled { background: #f1f5f9; color: #64748b; border-color: #e2e8f0; }
+  .iv-note { margin-top: 14px; padding: 11px 14px; border-radius: 11px; font-size: 13px; line-height: 1.5; background: #fffbeb; color: #92400e; border: 1px solid #fde68a; }
+  .iv-note a { color: inherit; font-weight: 700; }
+  .iv-note.err { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+  .iv-note.ok { background: #ecfdf5; color: #166534; border-color: #a7f3d0; }
+  .iv-preview { background: #e2e8f0; border-radius: 14px; padding: 16px; overflow: auto; margin-top: 16px; }
+  .iv-preview-inner { margin: 0 auto; box-shadow: 0 10px 30px rgba(15,23,42,0.15); transform-origin: top left; }
+  .iv-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border: 1px solid #e2e8f0; background: #fff; color: #334155; border-radius: 10px; padding: 9px 16px;
+    font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background 0.13s, border-color 0.13s;
+  }
+  .iv-btn:hover:not(:disabled) { background: #f8fafc; border-color: #cbd5e1; }
+  .iv-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .iv-btn.primary { background: #0f172a; color: #fff; border-color: #0f172a; box-shadow: 0 2px 6px rgba(15,23,42,0.18); }
+  .iv-btn.primary:hover:not(:disabled) { background: #000; }
+  .iv-btn.green { background: #059669; color: #fff; border-color: #059669; }
+  .iv-btn.green:hover:not(:disabled) { background: #047857; border-color: #047857; }
+  .iv-btn.danger { color: #e11d48; border-color: #fecdd3; background: #fff; }
+  .iv-btn.danger:hover:not(:disabled) { background: #fff1f2; border-color: #fda4af; }
+  .iv-btn.sm { padding: 5px 11px; font-size: 12.5px; font-weight: 500; border-radius: 8px; }
+  @media (max-width: 720px) {
+    .iv-grid { grid-template-columns: 1fr 1fr; }
+    .iv-field.span2 { grid-column: 1 / -1; }
+    .iv-items thead { display: none; }
+    .iv-items tr { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 6px; border-bottom: 1px solid #f1f5f9; padding: 8px 0; }
+    .iv-items td { padding: 0; }
+    .iv-items td.desc { grid-column: 1 / -1; }
+  }
+  @media (max-width: 520px) {
+    .iv-grid { grid-template-columns: 1fr; }
+    .iv-mhead { flex-wrap: wrap; }
+    .iv-mhead > div:first-child { flex: 1 1 100%; }
+  }
+`
+
+// Reads an image file and shrinks it to fit maxW × maxH (PNG keeps transparency)
+const readImageFile = (file, maxW, maxH) => new Promise((resolve, reject) => {
+  if (!file) return resolve('')
+  if (!/^image\/(png|jpe?g|webp|svg\+xml)$/.test(file.type)) return reject(new Error('Use a PNG, JPG, WEBP or SVG image'))
+  const reader = new FileReader()
+  reader.onerror = () => reject(new Error('Could not read the image'))
+  reader.onload = () => {
+    const src = reader.result
+    if (file.type === 'image/svg+xml') return src.length > 300 * 1024 ? reject(new Error('Image is too large')) : resolve(src)
+    const img = new Image()
+    img.onerror = () => reject(new Error('Could not read the image'))
+    img.onload = () => {
+      const scale = Math.min(1, maxW / img.width, maxH / img.height)
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(img.width * scale))
+      canvas.height = Math.max(1, Math.round(img.height * scale))
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height)
+      resolve(canvas.toDataURL('image/png'))
+    }
+    img.src = src
+  }
+  reader.readAsDataURL(file)
+})
+
+// Fits the 794px-wide invoice into the space available
+const ScaledPreview = ({ invoice, logo, signature }) => {
+  const ref = useRef(null)
+  const [scale, setScale] = useState(1)
+  useEffect(() => {
+    const fit = () => { if (ref.current) setScale(Math.min(1, (ref.current.clientWidth - 32) / 794)) }
+    fit()
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [])
+  return (
+    <div className="iv-preview" ref={ref}>
+      <div style={{ width: 794 * scale, height: 1123 * scale, margin: '0 auto', overflow: 'hidden' }}>
+        <div className="iv-preview-inner" style={{ width: 794, transform: `scale(${scale})` }}>
+          <InvoiceDocument invoice={invoice} logo={logo} signature={signature} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// Line items to start with, from the project's month in the Projects table
+const itemsFromProject = (project, month, year, row, sac) => {
+  if (!project) return [{ description: '', sac, qty: 1, unit: 'Nos', rate: 0 }]
+  const r = row || {}
+  const period = month !== null && month !== undefined ? `${MONTH_FULL[month]} ${year}` : ''
+  const base = `${project.projectName} — professional services${period ? ` for ${period}` : ''}`
+  const type = (project.projectType || 'monthly').toLowerCase()
+  if (type === 'daily') return [{ description: base, sac, qty: round2(r.days || 0), unit: 'Days', rate: round2(r.rate || project.defaultDailyRate || 0) }]
+  if (type === 'hourly') {
+    return [{ description: base, sac, qty: round2((r.days || 0) * (r.hoursPerDay || 8)), unit: 'Hours', rate: round2(r.rate || project.defaultHourlyRate || 0) }]
+  }
+  // Monthly: the full amount, or the share for the days worked
+  const expected = Number(project.expectedAmount) || 0
+  const full = r.fullMonth || !r.loaded || !(r.workingDays > 0) || !(r.staffCount > 0)
+  if (full) return [{ description: base, sac, qty: 1, unit: 'Month', rate: round2(expected) }]
+  const possible = r.workingDays * r.staffCount
+  const gross = r.foreign ? r.grossForeign : r.gross
+  if (round2(r.days) >= possible) return [{ description: base, sac, qty: 1, unit: 'Month', rate: round2(expected) }]
+  return [{ description: `${base}\n(${r.days} of ${possible} working days)`, sac, qty: 1, unit: 'Month', rate: round2(gross) }]
+}
+
+// The company's terms for this kind of invoice
+const termsFor = (company, international) =>
+  (international ? (company?.termsInternational || company?.terms) : company?.terms) || ''
+
+// Saved invoice → popup form values
+const invoiceToForm = (inv) => ({
+  companyId: String(inv.companyId), customerId: String(inv.customerId),
+  invoiceNumber: inv.invoiceNumber, invoiceDate: inv.invoiceDate, dueDate: inv.dueDate || '',
+  currency: inv.currency || 'INR', fxRate: inv.currency === 'INR' ? '' : (inv.fxRate || ''), gstRate: inv.gstRate ?? 18,
+  exportUnderLut: inv.exportUnderLut !== false, items: (inv.items || []).map(it => ({ ...it })),
+  template: inv.template || 'modern',
+  subject: inv.subject || '', amountPaid: inv.amountPaid || 0, amountWithheld: inv.amountWithheld || 0, paidDate: inv.paidDate || '',
+  notes: inv.notes || '', terms: inv.terms || '', tdsPercent: inv.tdsPercent || 0,
+})
+
+// ═════════════════════════════════════════════════════════════
+//  RAISE / EDIT INVOICE POPUP
+//   New:  <RaiseInvoiceModal project={p} month={9} year={2026} row={r} onClose onSaved />
+//   Edit: <RaiseInvoiceModal invoice={inv} onClose onSaved />
+// ═════════════════════════════════════════════════════════════
+export const RaiseInvoiceModal = ({ project, month = null, year = null, row = null, invoice: existing = null, onClose, onSaved }) => {
+  const [companies, setCompanies] = useState([])
+  const [customers, setCustomers] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [tab, setTab] = useState('details')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [dupInvoice, setDupInvoice] = useState(null)
+  const [saved, setSaved] = useState(existing)
+  const [downloading, setDownloading] = useState(false)
+  const [autoNumber, setAutoNumber] = useState('')
+
+  const [justSaved, setJustSaved] = useState(false)
+  const [termsTouched, setTermsTouched] = useState(Boolean(existing)) // typed by hand → stop filling them in
+  // Billed in the project's own currency? (from the Projects table row, or from the project itself)
+  const foreign = row ? Boolean(row.foreign)
+    : Boolean(project && project.projectScope === 'international' && project.amountsInForeignCurrency)
+  const projectCurrency = (row && row.currency) || (project && project.currency) || 'USD'
+  const projectFx = row ? row.fxRate : Number(project && project.defaultFxRate) || 0
+  const [form, setForm] = useState(() => existing ? invoiceToForm(existing) : {
+    companyId: project?.billingCompanyId ? String(project.billingCompanyId) : '',
+    customerId: project?.customerId ? String(project.customerId) : '',
+    invoiceNumber: '', invoiceDate: todayISO(), dueDate: '',
+    currency: foreign ? projectCurrency : 'INR',
+    fxRate: foreign && projectFx > 0 ? projectFx : '',
+    gstRate: project?.gstApplicable ? 18 : 0,
+    template: '',
+    subject: month !== null && month !== undefined && year ? `Invoice for the month of ${MONTH_FULL[month]} ${year}` : '',
+    amountPaid: 0, amountWithheld: 0, paidDate: '',
+    exportUnderLut: true, items: [], notes: '', terms: '',
+    tdsPercent: Number(project?.tdsPercent) || 0,
+  })
+  const set = (k, v) => { setForm(f => ({ ...f, [k]: v })); setError(''); setJustSaved(false) }
+
+  // Load companies + customers; fill in the defaults
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const [coRes, cuRes] = await Promise.all([fetch(`${API_BASE}/companies/all`), fetch(`${API_BASE}/customers/all`)])
+        const [co, cu] = await Promise.all([coRes.json().catch(() => []), cuRes.json().catch(() => [])])
+        if (!coRes.ok) throw new Error(co.error || 'Could not load your companies')
+        if (!cuRes.ok) throw new Error(cu.error || 'Could not load customers')
+        if (cancelled) return
+        setCompanies(co); setCustomers(cu)
+        if (!existing) {
+          setForm(f => {
+            const company = co.find(c => c._id === f.companyId) || co.find(c => c.isDefault) || co[0]
+            const customerOk = cu.some(c => c._id === f.customerId)
+            return {
+              ...f,
+              companyId: company ? company._id : '',
+              customerId: customerOk ? f.customerId : '',
+              dueDate: company ? addDaysISO(f.invoiceDate, company.paymentTermsDays ?? 15) : f.dueDate,
+              items: itemsFromProject(project, month, year, row, company?.defaultSac || '998311'),
+              notes: company?.notes || '',
+              template: f.template || company?.invoiceTemplate || 'gst',
+              terms: termsFor(company, project?.projectScope === 'international'),
+            }
+          })
+        }
+      } catch (err) { if (!cancelled) setLoadError(err.message) } finally { if (!cancelled) setLoading(false) }
+    })()
+    return () => { cancelled = true }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const company = companies.find(c => c._id === form.companyId)
+  const customer = customers.find(c => c._id === form.customerId)
+  const supplyType = supplyTypeFor(company, customer)
+
+  // Next automatic number for the chosen company + date
+  useEffect(() => {
+    if (existing || !form.companyId) return
+    let cancelled = false
+    fetch(`${API_BASE}/invoices/next-number?companyId=${form.companyId}&date=${form.invoiceDate}`)
+      .then(r => r.json()).then(d => { if (!cancelled && d.invoiceNumber) setAutoNumber(d.invoiceNumber) }).catch(() => {})
+    return () => { cancelled = true }
+  }, [form.companyId, form.invoiceDate, existing])
+
+  // Upload / change the signature of the company raising the invoice (saved on the company)
+  const [sigBusy, setSigBusy] = useState(false)
+  const saveSignature = async (signature) => {
+    if (!company) return
+    setSigBusy(true); setError('')
+    try {
+      const res = await fetch(`${API_BASE}/companies/update/${company._id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...company, signature }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Could not save the signature')
+      setCompanies(list => list.map(c => (c._id === data._id ? data : c)))
+    } catch (err) { setError(err.message) } finally { setSigBusy(false) }
+  }
+  const onSignatureFile = async (e) => {
+    const file = e.target.files && e.target.files[0]
+    e.target.value = ''
+    try { const sig = await readImageFile(file, 520, 180); if (sig) await saveSignature(sig) } catch (err) { setError(err.message) }
+  }
+
+  const onCompany = (id) => {
+    const c = companies.find(x => x._id === id)
+    setForm(f => ({
+      ...f, companyId: id,
+      dueDate: c ? addDaysISO(f.invoiceDate, c.paymentTermsDays ?? 15) : f.dueDate,
+      notes: f.notes || c?.notes || '',
+      template: c?.invoiceTemplate || f.template || 'gst',
+    }))
+  }
+  const onCustomer = (id) => {
+    const c = customers.find(x => x._id === id)
+    setForm(f => ({
+      ...f, customerId: id,
+      // International customers are usually billed in their currency
+      currency: c && c.type === 'international' && f.currency === 'INR' && foreign ? projectCurrency : f.currency,
+    }))
+    setError(''); setDupInvoice(null)
+  }
+  const setItem = (i, k, v) => setForm(f => ({ ...f, items: f.items.map((it, j) => (j === i ? { ...it, [k]: v } : it)) }))
+  const addItem = () => setForm(f => ({ ...f, items: [...f.items, { description: '', sac: company?.defaultSac || '', qty: 1, unit: 'Nos', rate: 0 }] }))
+  const removeItem = (i) => setForm(f => ({ ...f, items: f.items.filter((_, j) => j !== i) }))
+
+  // Domestic or international? (international project, or customer outside India)
+  const isIntl = supplyType === 'export' || Boolean(project && project.projectScope === 'international')
+  // Fill in that kind of terms from the company — until they're edited by hand
+  useEffect(() => {
+    if (termsTouched || !company) return
+    const t = termsFor(company, isIntl)
+    setForm(f => (f.terms === t ? f : { ...f, terms: t }))
+  }, [company, isIntl, termsTouched])
+
+  const totals = computeTotals({ items: form.items, gstRate: form.gstRate, supplyType, exportUnderLut: form.exportUnderLut })
+  const cur = form.currency
+
+  // What the preview / PDF shows
+  const draft = useMemo(() => {
+    const placeOfSupply = !customer ? '' : customer.type === 'international'
+      ? `${customer.address?.country || 'Outside India'} (export)`
+      : customer.address?.state ? `${customer.address.state}${customer.address.stateCode ? ` (${customer.address.stateCode})` : ''}` : ''
+    return {
+      ...(saved || {}),
+      ...form, ...totals, supplyType, placeOfSupply,
+      international: supplyType === 'export' || Boolean(project && project.projectScope === 'international'),
+      invoiceNumber: saved?.invoiceNumber || form.invoiceNumber || autoNumber,
+      month: existing ? existing.month : month, year: existing ? existing.year : year,
+      fxRate: cur === 'INR' ? 1 : Number(form.fxRate) || 0,
+      seller: company ? { ...company, logo: undefined } : (saved?.seller || {}),
+      buyer: customer || saved?.buyer || {},
+      status: saved?.status || 'issued',
+    }
+  }, [form, totals, supplyType, company, customer, saved, autoNumber, existing, month, year, cur])
+
+  const close = () => { if (!saving && !downloading) onClose() }
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') close() }
+    document.addEventListener('keydown', onKey)
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => { document.removeEventListener('keydown', onKey); document.body.style.overflow = prev }
+  })
+
+  const save = async () => {
+    setError(''); setDupInvoice(null)
+    if (!form.companyId) { setError('Choose the company raising this invoice'); return }
+    if (!form.customerId) { setError('Choose the customer to bill'); return }
+    if (cur !== 'INR' && !(Number(form.fxRate) > 0)) { setError(`Enter the exchange rate (₹ per 1 ${cur})`); return }
+    if (!(totals.subtotal > 0)) { setError('The invoice total must be more than 0 — check the quantity and rate'); return }
+    const settled = (Number(form.amountPaid) || 0) + (Number(form.amountWithheld) || 0) >= totals.total - 0.01
+    if (settled && !form.paidDate) { setError('Enter the date the payment was received'); return }
+    if (form.paidDate && form.paidDate < form.invoiceDate) { setError('Payment date is before the invoice date'); return }
+    setSaving(true)
+    try {
+      const isEdit = Boolean(saved && saved._id)
+      const body = {
+        ...form,
+        invoiceNumber: form.invoiceNumber.trim(),
+        projectId: project?._id || null, month, year,
+        fxRate: cur === 'INR' ? 1 : Number(form.fxRate),
+      }
+      const res = await fetch(`${API_BASE}/invoices/${isEdit ? `update/${saved._id}` : 'add'}`, {
+        method: isEdit ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        if (res.status === 409 && data.invoice) setDupInvoice(data.invoice)
+        throw new Error(data.error || 'Could not save the invoice')
+      }
+      setSaved(data)
+      setJustSaved(true)
+      setForm(f => ({ ...f, invoiceNumber: data.invoiceNumber }))
+      setTab('preview')
+      onSaved && onSaved(data)
+    } catch (err) { setError(err.message) } finally { setSaving(false) }
+  }
+
+  const download = async () => {
+    setDownloading(true); setError('')
+    try { await downloadInvoicePdf(saved || draft, company?.logo || '', company?.signature || '') } catch (err) { setError(err.message) } finally { setDownloading(false) }
+  }
+
+  const periodText = (existing ? existing.month : month) !== null && (existing ? existing.month : month) !== undefined
+    ? `${MONTH_FULL[existing ? existing.month : month]} ${existing ? existing.year : year}` : ''
+
+  return (
+    <div className="iv-overlay" onMouseDown={e => { if (e.target === e.currentTarget) close() }}>
+      <style>{STYLES}</style>
+      <div className="iv-modal" role="dialog" aria-modal="true">
+        <div className="iv-mhead">
+          <div>
+            <div className="iv-mtitle">{saved ? `Invoice ${saved.invoiceNumber}` : 'Raise Invoice'}</div>
+            <div className="iv-msub">{[project?.projectName, periodText].filter(Boolean).join(' · ') || 'Invoice'}</div>
+          </div>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+            <div className="iv-tabs">
+              <button type="button" className={`iv-tab${tab === 'details' ? ' on' : ''}`} onClick={() => setTab('details')}>Details</button>
+              <button type="button" className={`iv-tab${tab === 'preview' ? ' on' : ''}`} onClick={() => setTab('preview')}>Preview</button>
+            </div>
+            <button type="button" className="iv-x" onClick={close} aria-label="Close">×</button>
+          </div>
+        </div>
+
+        <div className="iv-mbody">
+          {loading ? <div style={{ padding: 40, textAlign: 'center', color: '#9ca3af' }}>Loading…</div>
+            : loadError ? <div className="iv-note err">{loadError}</div>
+            : companies.length === 0 ? (
+              <div className="iv-note" style={{ marginTop: 18 }}>
+                Add your company first (name, GSTIN, address, bank) — it's printed at the top of the invoice.{' '}
+                <a href="/companies" target="_blank" rel="noreferrer">Open Companies ↗</a>, then close and reopen this popup.
+              </div>
+            )
+            : tab === 'preview' ? <ScaledPreview invoice={draft} logo={company?.logo || ''} signature={company?.signature || ''} />
+            : (
+              <>
+                <div className="iv-section">Who</div>
+                <div className="iv-grid">
+                  <div className="iv-field">
+                    <label>From (your company)</label>
+                    <select className="iv-select" value={form.companyId} onChange={e => onCompany(e.target.value)} disabled={saving}>
+                      {companies.map(c => <option key={c._id} value={c._id}>{c.name}{c.isDefault ? ' (default)' : ''}</option>)}
+                    </select>
+                    {company && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                        {company.signature
+                          ? <img src={company.signature} alt="Your signature" style={{ height: 34, maxWidth: 120, objectFit: 'contain', border: '1px solid #ececec', borderRadius: 6, background: '#fff', padding: 2 }} />
+                          : <span style={{ fontSize: 11.5, color: '#b45309' }}>No signature yet</span>}
+                        <label className="iv-btn sm" style={{ display: 'inline-block', opacity: sigBusy || saving ? 0.5 : 1 }}>
+                          {sigBusy ? 'Saving…' : company.signature ? 'Change signature' : '✍ Upload signature'}
+                          <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={onSignatureFile} hidden disabled={sigBusy || saving} aria-label="Upload signature" />
+                        </label>
+                        {company.signature && <button type="button" className="iv-btn sm danger" onClick={() => saveSignature('')} disabled={sigBusy || saving}>Remove</button>}
+                      </div>
+                    )}
+                  </div>
+                  <div className="iv-field span2">
+                    <label>Bill to (customer) *</label>
+                    <select className="iv-select" value={form.customerId} onChange={e => onCustomer(e.target.value)} disabled={saving} aria-label="Customer">
+                      <option value="">Select the customer to bill…</option>
+                      {customers.map(c => (
+                        <option key={c._id} value={c._id}>
+                          {c.legalName}{c.gstin ? ` · ${c.gstin}` : c.type === 'international' ? ` · ${c.address?.country || 'International'}` : ' · Unregistered'}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="iv-hint">
+                      {customers.length === 0 ? 'No customers yet. ' : 'Not in the list? '}
+                      <a href="/customers?add=1" target="_blank" rel="noreferrer">Add a customer ↗</a>, then reopen this popup.
+                    </span>
+                  </div>
+                </div>
+                {customer && company && (
+                  <div style={{ marginTop: 10, fontSize: 12, color: '#4b5563', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span className={`iv-badge ${supplyType}`}>
+                      {supplyType === 'intra' ? 'Same state → CGST + SGST' : supplyType === 'inter' ? 'Other state → IGST' : 'Export of services'}
+                    </span>
+                    <span>{company.address?.state || 'Your state not set'} → {customer.type === 'international' ? customer.address?.country : (customer.address?.state || 'state not set')}</span>
+                    {!company.address?.stateCode && supplyType !== 'export' && <span style={{ color: '#b45309' }}>· Set your company's state to get CGST/SGST right</span>}
+                  </div>
+                )}
+
+                <div className="iv-section">Invoice</div>
+                <div className="iv-grid">
+                  <div className="iv-field">
+                    <label>Invoice number</label>
+                    <input className="iv-input" value={form.invoiceNumber} onChange={e => set('invoiceNumber', e.target.value)} placeholder={autoNumber || 'Automatic'} disabled={saving} />
+                    <span className="iv-hint">{existing || saved ? 'Change only if needed' : `Leave empty for ${autoNumber || 'the next number'}`}</span>
+                  </div>
+                  <div className="iv-field">
+                    <label>Invoice date</label>
+                    <input type="date" className="iv-input" value={form.invoiceDate} onChange={e => { const v = e.target.value; setForm(f => ({ ...f, invoiceDate: v, dueDate: company ? addDaysISO(v, company.paymentTermsDays ?? 15) : f.dueDate })) }} disabled={saving} />
+                  </div>
+                  <div className="iv-field">
+                    <label>Due date</label>
+                    <input type="date" className="iv-input" value={form.dueDate} min={form.invoiceDate} onChange={e => set('dueDate', e.target.value)} disabled={saving} />
+                  </div>
+                  <div className="iv-field">
+                    <label>Currency</label>
+                    <select className="iv-select" value={cur} onChange={e => set('currency', e.target.value)} disabled={saving}>
+                      {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  </div>
+                  {cur !== 'INR' && (
+                    <div className="iv-field">
+                      <label>Exchange rate (₹ per 1 {cur})</label>
+                      <input type="number" min="0" step="any" className="iv-input" value={form.fxRate} onChange={e => set('fxRate', e.target.value)} placeholder="e.g. 84.50" disabled={saving} />
+                    </div>
+                  )}
+                  <div className="iv-field">
+                    <label>GST rate</label>
+                    <select className="iv-select" value={form.gstRate} onChange={e => set('gstRate', Number(e.target.value))} disabled={saving || (supplyType === 'export' && form.exportUnderLut)}>
+                      {GST_RATES.map(r => <option key={r} value={r}>{r}%</option>)}
+                    </select>
+                    {supplyType === 'export' && (
+                      <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, marginTop: 6, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={form.exportUnderLut} onChange={e => set('exportUnderLut', e.target.checked)} disabled={saving} />
+                        Export under LUT (no GST)
+                      </label>
+                    )}
+                  </div>
+                </div>
+
+                <div className="iv-section">
+                  <span>Template</span>
+                  <button type="button" className="iv-link" onClick={() => setTab('preview')}>Preview →</button>
+                </div>
+                <TemplatePicker value={form.template} onChange={v => set('template', v)} accent={company?.accentColor} disabled={saving} />
+
+                <div className="iv-section">
+                  <span>Items {row && project ? '(filled in from the project)' : ''}</span>
+                  <button type="button" className="iv-link" onClick={addItem} disabled={saving}>+ Add line</button>
+                </div>
+                <table className="iv-items">
+                  <thead>
+                    <tr><th>Description</th><th style={{ width: 90 }}>SAC</th><th style={{ width: 90 }}>Qty</th><th style={{ width: 100 }}>Unit</th><th style={{ width: 120 }}>Rate ({cur})</th><th style={{ width: 120, textAlign: 'right' }}>Amount</th><th style={{ width: 24 }}></th></tr>
+                  </thead>
+                  <tbody>
+                    {form.items.map((it, i) => (
+                      <tr key={i}>
+                        <td className="desc"><textarea className="iv-textarea" rows={1} style={{ minHeight: 36 }} value={it.description} onChange={e => setItem(i, 'description', e.target.value)} placeholder="Description" disabled={saving} aria-label="Description" /></td>
+                        <td><input className="iv-input" value={it.sac} onChange={e => setItem(i, 'sac', e.target.value)} placeholder="SAC" disabled={saving} /></td>
+                        <td><input type="number" step="any" className="iv-input num" value={it.qty} onChange={e => setItem(i, 'qty', e.target.value)} disabled={saving} aria-label="Quantity" /></td>
+                        <td>
+                          <select className="iv-select" value={it.unit} onChange={e => setItem(i, 'unit', e.target.value)} disabled={saving}>
+                            {[...new Set([...UNITS, it.unit].filter(Boolean))].map(u => <option key={u} value={u}>{u}</option>)}
+                          </select>
+                        </td>
+                        <td><input type="number" step="any" className="iv-input num" value={it.rate} onChange={e => setItem(i, 'rate', e.target.value)} disabled={saving} aria-label="Rate" /></td>
+                        <td className="iv-amt">{money(round2((Number(it.qty) || 0) * (Number(it.rate) || 0)), cur)}</td>
+                        <td>{form.items.length > 1 && <button type="button" className="iv-del" onClick={() => removeItem(i)} aria-label="Remove line">×</button>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <div className="iv-sum">
+                  <div><span>Subtotal</span><span>{money(totals.subtotal, cur)}</span></div>
+                  {supplyType === 'intra' && totals.effectiveRate > 0 && <>
+                    <div><span>CGST @ {round2(form.gstRate / 2)}%</span><span>{money(totals.cgst, cur)}</span></div>
+                    <div><span>SGST @ {round2(form.gstRate / 2)}%</span><span>{money(totals.sgst, cur)}</span></div>
+                  </>}
+                  {supplyType !== 'intra' && totals.effectiveRate > 0 && <div><span>IGST @ {form.gstRate}%</span><span>{money(totals.igst, cur)}</span></div>}
+                  {supplyType === 'export' && form.exportUnderLut && <div><span>IGST (export under LUT)</span><span>{money(0, cur)}</span></div>}
+                  <div className="tot"><span>Total</span><span>{money(totals.total, cur)}</span></div>
+                  {cur !== 'INR' && Number(form.fxRate) > 0 && <div style={{ fontSize: 12, color: '#6b7280' }}><span>In ₹ (@ {form.fxRate})</span><span>{money(totals.total * Number(form.fxRate), 'INR')}</span></div>}
+                  {form.tdsPercent > 0 && <div style={{ fontSize: 12, color: '#6b7280' }}><span>Client deducts TDS {form.tdsPercent}%</span><span>− {money(totals.subtotal * form.tdsPercent / 100, cur)}</span></div>}
+                </div>
+
+                <div className="iv-section">Subject</div>
+                <input className="iv-input" value={form.subject} onChange={e => set('subject', e.target.value)} placeholder="e.g. Invoice for the month of August 2026" disabled={saving} />
+
+                <div className="iv-section">
+                  <span>Payment received</span>
+                  <span style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+                    <button type="button" className="iv-link" disabled={saving} onClick={() => {
+                      setForm(f => ({ ...f, amountWithheld: 0, amountPaid: round2(totals.total), paidDate: f.paidDate || todayISO() }))
+                    }}>Received in full</button>
+                    {Number(form.tdsPercent) > 0 && (
+                      <button type="button" className="iv-link" disabled={saving} onClick={() => {
+                        const tds = round2(totals.subtotal * (Number(form.tdsPercent) || 0) / 100)
+                        setForm(f => ({ ...f, amountWithheld: tds, amountPaid: round2(totals.total - tds), paidDate: f.paidDate || todayISO() }))
+                      }}>Received, TDS {form.tdsPercent}% withheld</button>
+                    )}
+                  </span>
+                </div>
+                <div className="iv-grid">
+                  <div className="iv-field">
+                    <label>Payment made ({cur})</label>
+                    <input type="number" min="0" step="any" className="iv-input" value={form.amountPaid} onChange={e => set('amountPaid', e.target.value)} disabled={saving} />
+                  </div>
+                  <div className="iv-field">
+                    <label>Amount withheld / TDS ({cur})</label>
+                    <input type="number" min="0" step="any" className="iv-input" value={form.amountWithheld} onChange={e => set('amountWithheld', e.target.value)} disabled={saving} />
+                  </div>
+                  <div className="iv-field">
+                    <label>Payment received on</label>
+                    <input type="date" className="iv-input" value={form.paidDate} min={form.invoiceDate} onChange={e => set('paidDate', e.target.value)} disabled={saving} aria-label="Payment received on" />
+                    <span className="iv-hint">Shown in this month in the Income Tracker</span>
+                  </div>
+                  <div className="iv-field">
+                    <label>Balance due</label>
+                    <div className="iv-input" style={{ background: '#f9fafb', fontWeight: 600 }}>{money(Math.max(0, totals.total - (Number(form.amountPaid) || 0) - (Number(form.amountWithheld) || 0)), cur)}</div>
+                  </div>
+                </div>
+
+                <div className="iv-section">Notes &amp; terms</div>
+                <div className="iv-grid">
+                  <div className="iv-field span2"><label>Notes</label><textarea className="iv-textarea" value={form.notes} onChange={e => set('notes', e.target.value)} disabled={saving} /></div>
+                  <div className="iv-field"><label>Terms {!termsTouched && company && <span style={{ color: '#9ca3af', fontWeight: 400 }}>· {isIntl ? '🌍 international' : '🏠 domestic'} terms</span>}</label><textarea className="iv-textarea" value={form.terms} onChange={e => { setTermsTouched(true); set('terms', e.target.value) }} disabled={saving} /></div>
+                </div>
+              </>
+            )}
+
+          {justSaved && saved && !saving && !error && (
+            <div className="iv-note ok">✓ Saved as <b>{saved.invoiceNumber}</b>. Download the PDF below — you can also find it any time on the <b>Invoices</b> page.</div>
+          )}
+          {error && (
+            <div className="iv-note err">
+              {error}
+              {dupInvoice && <> — <button type="button" className="iv-link" onClick={() => { setSaved(dupInvoice); setForm(invoiceToForm(dupInvoice)); setTab('preview'); setError(''); setDupInvoice(null) }}>Open {dupInvoice.invoiceNumber}</button></>}
+            </div>
+          )}
+        </div>
+
+        <div className="iv-mfoot">
+          <span style={{ fontSize: 13, fontWeight: 600 }}>Total {money(totals.total, cur)}</span>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="iv-btn" onClick={close} disabled={saving || downloading}>Close</button>
+            {saved && <button type="button" className="iv-btn" onClick={download} disabled={downloading || saving}>{downloading ? 'Preparing PDF…' : '⬇ Download PDF'}</button>}
+            {companies.length > 0 && !loadError && (
+              <button type="button" className="iv-btn primary" onClick={save} disabled={saving || loading}>
+                {saving ? 'Saving…' : saved ? 'Save Changes' : 'Save Invoice'}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ═════════════════════════════════════════════════════════════
+//  INVOICES PAGE  (/invoices)
+// ═════════════════════════════════════════════════════════════
+const Invoices = () => {
+  const [invoices, setInvoices] = useState([])
+  const [companies, setCompanies] = useState([])
+  const [projects, setProjects] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [editing, setEditing] = useState(null)
+  const [viewing, setViewing] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [confirm, setConfirm] = useState(null) // { type: 'cancel' | 'delete', invoice }
+  const [toast, setToast] = useState(null)
+
+  const showToast = (type, msg) => { setToast({ type, msg }); setTimeout(() => setToast(null), 2800) }
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [iv, co, pr] = await Promise.all([
+          fetch(`${API_BASE}/invoices/all`), fetch(`${API_BASE}/companies/all`), fetch(`${API_BASE}/project/all`),
+        ])
+        const ivData = await iv.json().catch(() => [])
+        if (!iv.ok) throw new Error(ivData.error || 'Could not load invoices')
+        setInvoices(Array.isArray(ivData) ? ivData : [])
+        setCompanies(await co.json().catch(() => []))
+        setProjects(await pr.json().catch(() => []))
+      } catch (err) { setError(err.message) } finally { setLoading(false) }
+    })()
+  }, [])
+
+  const logoFor = (inv) => (companies.find(c => c._id === String(inv.companyId)) || {}).logo || ''
+  const signatureFor = (inv) => (companies.find(c => c._id === String(inv.companyId)) || {}).signature || ''
+  const projectName = (inv) => (projects.find(p => p._id === String(inv.projectId)) || {}).projectName || ''
+  const replace = (inv) => setInvoices(list => list.map(x => (x._id === inv._id ? inv : x)))
+
+  const shown = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return invoices.filter(inv =>
+      (statusFilter === 'all' || (statusFilter === 'overdue' ? isOverdue(inv) : inv.status === statusFilter)) &&
+      (!q || [inv.invoiceNumber, inv.buyer?.legalName, inv.buyer?.gstin, projectName(inv)].filter(Boolean).join(' ').toLowerCase().includes(q)))
+  }, [invoices, search, statusFilter, projects]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const totalsByCur = useMemo(() => {
+    const t = {}
+    invoices.filter(i => i.status !== 'cancelled').forEach(i => {
+      t[i.currency] = t[i.currency] || { billed: 0, unpaid: 0 }
+      t[i.currency].billed += i.total
+      if (i.status === 'issued') t[i.currency].unpaid += i.total
+    })
+    return t
+  }, [invoices])
+  const liveCount = invoices.filter(i => i.status !== 'cancelled').length
+  const overdueCount = invoices.filter(isOverdue).length
+  const currentFY = (() => {
+    const d = new Date(), fy = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1
+    return `FY ${fy}-${String((fy + 1) % 100).padStart(2, '0')}`
+  })()
+
+  const download = async (inv) => {
+    setBusy(inv._id)
+    try { await downloadInvoicePdf(inv, logoFor(inv), signatureFor(inv)) } catch (err) { showToast('error', err.message) } finally { setBusy('') }
+  }
+  // Mark paid: asks for the date the money came in and how much
+  const [paying, setPaying] = useState(null) // { invoice, paidDate, amountPaid, amountWithheld, error }
+  const [rowDates, setRowDates] = useState({}) // invoice id → "Received on" date typed in the row
+  const openPaid = (inv) => setPaying({
+    invoice: inv, paidDate: rowDates[inv._id] || todayISO(), error: '',
+    amountWithheld: round2(inv.amountWithheld || 0),
+    amountPaid: round2(inv.total - (inv.amountWithheld || 0)),
+  })
+  const confirmPaid = async () => {
+    const p = paying
+    if (!p.paidDate) { setPaying({ ...p, error: 'Enter the date the payment was received' }); return }
+    if (p.paidDate < p.invoice.invoiceDate) { setPaying({ ...p, error: 'Payment date is before the invoice date' }); return }
+    if (!(Number(p.amountPaid) > 0)) { setPaying({ ...p, error: 'Enter the amount received' }); return }
+    const ok = await setStatus(p.invoice, 'paid', { paidDate: p.paidDate, amountPaid: Number(p.amountPaid), amountWithheld: Number(p.amountWithheld) || 0 })
+    if (ok) setPaying(null)
+  }
+
+  const setStatus = async (inv, status, extra = {}) => {
+    setBusy(inv._id)
+    try {
+      const res = await fetch(`${API_BASE}/invoices/status/${inv._id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status, ...extra }) })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Could not update')
+      replace(data)
+      showToast('success', status === 'paid' ? `${data.invoiceNumber} paid · ${money(data.amountPaid, data.currency)} on ${fmtDate(data.paidDate)}` : `${data.invoiceNumber} marked ${status}`)
+      return true
+    } catch (err) { showToast('error', err.message); return false } finally { setBusy(''); setConfirm(null) }
+  }
+  const remove = async (inv) => {
+    setBusy(inv._id)
+    try {
+      const res = await fetch(`${API_BASE}/invoices/delete/${inv._id}`, { method: 'DELETE' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Could not delete')
+      setInvoices(list => list.filter(x => x._id !== inv._id))
+      showToast('success', `${inv.invoiceNumber} deleted`)
+    } catch (err) { showToast('error', err.message) } finally { setBusy(''); setConfirm(null) }
+  }
+
+  return (
+    <div className="iv-root ivp-page">
+      <style>{STYLES}{`
+        .ivp-page { width: 100%; min-height: 100vh; background: #f8fafc; padding: clamp(16px, 2.2vw, 32px) clamp(14px, 2.4vw, 36px) 60px; }
+        .ivp-crumb { font-size: 12px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; color: #4f46e5; }
+        .ivp-title { font-size: clamp(26px, 2.4vw, 32px); font-weight: 800; color: #0f172a; margin: 6px 0 0; letter-spacing: -0.7px; }
+        .ivp-sub { font-size: 14.5px; color: #64748b; margin: 6px 0 0; }
+        .ivp-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 22px; }
+
+        .ivp-kpi {
+          display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap;
+          border-radius: 18px; padding: clamp(18px, 2vw, 26px) clamp(20px, 2.2vw, 30px); margin-bottom: 22px; color: #fff;
+          background: linear-gradient(90deg, #1e1b4b 0%, #312e81 55%, #3730a3 100%);
+          box-shadow: 0 12px 28px rgba(30,27,75,0.2);
+        }
+        .ivp-kpi-figs { display: flex; align-items: center; flex-wrap: wrap; gap: clamp(18px, 3vw, 48px); }
+        .ivp-kpi-sep { width: 1px; height: 46px; background: rgba(99,102,241,0.55); }
+        .ivp-kpi-label { font-size: 12.5px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; color: #c7d2fe; }
+        .ivp-kpi-label.amber { color: #fcd34d; }
+        .ivp-kpi-val { font-size: clamp(24px, 2.3vw, 32px); font-weight: 800; letter-spacing: -0.6px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+        .ivp-kpi-val.amber { color: #fcd34d; }
+        .ivp-kpi-val.rose { color: #fda4af; }
+        .ivp-kpi-cur { font-size: 11px; font-weight: 600; color: #a5b4fc; margin-left: 6px; letter-spacing: 0.5px; }
+        .ivp-kpi-pills { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .ivp-kpi-pill { padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.16); color: #e0e7ff; white-space: nowrap; }
+        .ivp-kpi-pill.indigo { background: rgba(99,102,241,0.3); border-color: rgba(129,140,248,0.35); color: #fff; }
+        .ivp-kpi-pill.rose { background: rgba(244,63,94,0.2); border-color: rgba(251,113,133,0.35); color: #fecdd3; }
+
+        .ivp-tools { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+        .ivp-search { position: relative; flex: 1 1 320px; }
+        .ivp-search svg { position: absolute; left: 15px; top: 50%; transform: translateY(-50%); color: #94a3b8; }
+        .ivp-search input, .ivp-status {
+          width: 100%; height: 48px; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff; font: inherit; font-size: 15px;
+          color: #0f172a; outline: none; box-shadow: 0 1px 2px rgba(15,23,42,0.04); transition: border-color 0.13s, box-shadow 0.13s;
+        }
+        .ivp-search input { padding: 0 38px 0 44px; }
+        .ivp-search input::placeholder { color: #94a3b8; }
+        .ivp-search input:focus, .ivp-status:focus { border-color: #4f46e5; box-shadow: 0 0 0 3px rgba(79,70,229,0.14); }
+        .ivp-search .clear { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; border: none; border-radius: 7px; background: #f1f5f9; color: #64748b; cursor: pointer; font-size: 15px; line-height: 1; }
+        .ivp-status-wrap { position: relative; flex: 0 0 240px; }
+        .ivp-status { appearance: none; -webkit-appearance: none; padding: 0 40px 0 18px; font-weight: 500; cursor: pointer; }
+        .ivp-status-wrap svg { position: absolute; right: 15px; top: 50%; transform: translateY(-50%); pointer-events: none; color: #64748b; }
+        @media (max-width: 560px) { .ivp-status-wrap { flex: 1 1 100%; } }
+
+        .ivp-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 18px; overflow: hidden; box-shadow: 0 1px 3px rgba(15,23,42,0.04); }
+        .ivp-scroll { overflow-x: auto; }
+        .ivp-table { width: 100%; border-collapse: collapse; min-width: 980px; }
+        .ivp-table th { text-align: left; font-size: 12.5px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.9px; padding: 18px 20px; background: rgba(248,250,252,0.8); border-bottom: 1px solid #e2e8f0; }
+        .ivp-table td { padding: 20px; border-bottom: 1px solid #f1f5f9; font-size: 14.5px; vertical-align: top; color: #1e293b; }
+        .ivp-table tbody tr { transition: background 0.12s; }
+        .ivp-table tbody tr:hover td { background: rgba(248,250,252,0.7); }
+        .ivp-table tr:last-child td { border-bottom: none; }
+        .ivp-table tr.cancelled td { opacity: 0.55; }
+        .ivp-inv { font-family: 'JetBrains Mono', ui-monospace, monospace; font-weight: 600; font-size: 14.5px; color: #0f172a; }
+        .ivp-cust { font-weight: 600; color: #1e293b; text-transform: uppercase; letter-spacing: 0.2px; }
+        .ivp-small { display: block; font-size: 13px; color: #64748b; margin-top: 4px; }
+        .ivp-small.mono { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12.5px; }
+        .ivp-total { font-weight: 700; font-size: 15px; color: #0f172a; }
+        .ivp-recv { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 13px; color: #64748b; margin-top: 6px; }
+        .ivp-date-inline { width: 128px; border: 1px solid transparent; background: transparent; border-radius: 7px; padding: 2px 4px; font: inherit; font-size: 13px; color: #334155; cursor: pointer; }
+        .ivp-date-inline:hover { border-color: #e2e8f0; background: #fff; }
+        .ivp-date-inline:focus { outline: none; border-color: #4f46e5; background: #fff; }
+        .ivp-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+        .ivp-actions-row { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+        .ivp-pay { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #a7f3d0; background: #ecfdf5; border-radius: 10px; padding: 3px 3px 3px 10px; }
+        .ivp-pay span { font-size: 12.5px; font-weight: 500; color: #047857; white-space: nowrap; }
+        .ivp-pay input { width: 140px; padding: 4px 8px; font-size: 13px; background: #fff; border-radius: 7px; }
+        .ivp-empty { padding: 56px 20px; text-align: center; color: #94a3b8; font-size: 14.5px; line-height: 1.7; }
+        .ivp-empty b { color: #334155; }
+        .ivp-count { padding: 14px 20px; border-top: 1px solid #f1f5f9; font-size: 13.5px; color: #64748b; background: #fff; }
+        .ivp-count b { color: #0f172a; }
+        .ivp-toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); padding: 12px 18px; border-radius: 11px; font-size: 13.5px; font-weight: 500; z-index: 1100; background: #0f172a; color: #fff; box-shadow: 0 10px 30px rgba(15,23,42,0.25); }
+        .ivp-toast.error { background: #fff; color: #dc2626; border: 1px solid #fecaca; }
+      `}</style>
+
+      <div className="ivp-head">
+        <div>
+          <div className="ivp-crumb">Invoicing / Invoice Ledger</div>
+          <h1 className="ivp-title">Invoices</h1>
+          <p className="ivp-sub">Raise invoices from the Projects table: ⋯ next to a project → Raise invoice</p>
+        </div>
+      </div>
+
+      {/* ─── Summary banner ─── */}
+      <div className="ivp-kpi">
+        <div className="ivp-kpi-figs">
+          {Object.keys(totalsByCur).length === 0 ? (
+            <div>
+              <div className="ivp-kpi-label">Billed</div>
+              <div className="ivp-kpi-val">{money(0, 'INR')}</div>
+            </div>
+          ) : Object.entries(totalsByCur).map(([c, t], idx) => (
+            <React.Fragment key={c}>
+              {idx > 0 && <div className="ivp-kpi-sep" />}
+              <div>
+                <div className="ivp-kpi-label">Billed{Object.keys(totalsByCur).length > 1 && <span className="ivp-kpi-cur">{c}</span>}</div>
+                <div className="ivp-kpi-val">{money(t.billed, c)}</div>
+              </div>
+              <div className="ivp-kpi-sep" />
+              <div>
+                <div className="ivp-kpi-label amber">Unpaid{Object.keys(totalsByCur).length > 1 && <span className="ivp-kpi-cur">{c}</span>}</div>
+                <div className="ivp-kpi-val amber">{money(t.unpaid, c)}</div>
+              </div>
+            </React.Fragment>
+          ))}
+        </div>
+        <div className="ivp-kpi-pills">
+          {overdueCount > 0 && <span className="ivp-kpi-pill rose">{overdueCount} Overdue</span>}
+          <span className="ivp-kpi-pill">{liveCount} Invoice{liveCount !== 1 ? 's' : ''}</span>
+          <span className="ivp-kpi-pill indigo">{currentFY}</span>
+        </div>
+      </div>
+
+      {/* ─── Search + status ─── */}
+      <div className="ivp-tools">
+        <div className="ivp-search">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.35-4.35" /></svg>
+          <input placeholder="Search invoice no., customer, project…" value={search} onChange={e => setSearch(e.target.value)} aria-label="Search invoices" />
+          {search && <button className="clear" onClick={() => setSearch('')} aria-label="Clear search">×</button>}
+        </div>
+        <div className="ivp-status-wrap">
+          <select className="ivp-status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} aria-label="Filter by invoice status">
+            <option value="all">All statuses</option>
+            <option value="issued">Unpaid</option>
+            <option value="overdue">Overdue</option>
+            <option value="paid">Paid</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 9l-7 7-7-7" /></svg>
+        </div>
+      </div>
+
+      <div className="ivp-card">
+        {loading ? <div className="ivp-empty">Loading…</div>
+          : error ? <div className="ivp-empty" style={{ color: '#dc2626' }}>{error}</div>
+          : invoices.length === 0 ? <div className="ivp-empty">No invoices yet.<br />Go to <b>Projects</b>, click <b>⋯</b> next to a project and choose <b>Raise invoice</b>.</div>
+          : shown.length === 0 ? <div className="ivp-empty">No invoices match. <button className="iv-link" onClick={() => { setSearch(''); setStatusFilter('all') }}>Clear filters</button></div>
+          : (
+            <>
+              <div className="ivp-scroll">
+                <table className="ivp-table">
+                  <thead><tr><th>Invoice</th><th>Customer</th><th>Project / Period</th><th style={{ textAlign: 'right' }}>Total</th><th>Status</th><th style={{ textAlign: 'right' }}>Actions</th></tr></thead>
+                  <tbody>
+                    {shown.map(inv => {
+                      const overdue = isOverdue(inv)
+                      return (
+                        <tr key={inv._id} className={inv.status}>
+                          <td>
+                            <div className="ivp-inv">{inv.invoiceNumber}</div>
+                            <span className="ivp-small">{fmtDate(inv.invoiceDate)}{inv.dueDate ? ` • due ${fmtDate(inv.dueDate)}` : ''}</span>
+                          </td>
+                          <td>
+                            <div className="ivp-cust">{inv.buyer?.legalName}</div>
+                            <span className={`ivp-small${inv.buyer?.gstin ? ' mono' : ''}`}>{inv.buyer?.gstin || (inv.buyer?.type === 'international' ? inv.buyer?.address?.country : '')}</span>
+                          </td>
+                          <td>
+                            <div style={{ fontWeight: 500 }}>{projectName(inv) || <span style={{ color: '#cbd5e1' }}>—</span>}</div>
+                            <span className="ivp-small">{inv.month !== null && inv.month !== undefined ? `${MONTH_FULL[inv.month]} ${inv.year}` : ''}</span>
+                          </td>
+                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <div className="ivp-total">{money(inv.total, inv.currency)}</div>
+                            <span className="ivp-small">{inv.taxTotal ? `incl. GST ${money(inv.taxTotal, inv.currency)}` : inv.supplyType === 'export' ? 'Export' : 'No GST'}</span>
+                          </td>
+                          <td>
+                            <span className={`iv-badge ${overdue ? 'overdue' : inv.status}`}>
+                              {inv.status === 'issued' ? (overdue ? 'Overdue' : 'Unpaid') : inv.status === 'paid' ? 'Paid' : 'Cancelled'}
+                            </span>
+                            {inv.status === 'paid' && (
+                              <span className="ivp-recv">
+                                {money(inv.amountPaid, inv.currency)} received on
+                                <input type="date" className="ivp-date-inline" value={inv.paidDate || ''} min={inv.invoiceDate}
+                                  title="Change the date the payment was received"
+                                  aria-label={`Received on ${inv.invoiceNumber}`} disabled={busy === inv._id}
+                                  onChange={e => e.target.value && setStatus(inv, 'paid', { paidDate: e.target.value, amountPaid: inv.amountPaid, amountWithheld: inv.amountWithheld })} />
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            <div className="ivp-actions">
+                              <div className="ivp-actions-row">
+                                <button className="iv-btn sm" onClick={() => setViewing(inv)}>View</button>
+                                <button className="iv-btn sm" onClick={() => download(inv)} disabled={busy === inv._id}>{busy === inv._id ? '…' : 'PDF'}</button>
+                                {inv.status !== 'cancelled' && <button className="iv-btn sm" onClick={() => setEditing(inv)}>Edit</button>}
+                              </div>
+                              {inv.status === 'issued' && (
+                                <div className="ivp-pay">
+                                  <span>Received on</span>
+                                  <input type="date" className="iv-input" min={inv.invoiceDate}
+                                    value={rowDates[inv._id] || todayISO()} aria-label={`Received on ${inv.invoiceNumber}`}
+                                    onChange={e => setRowDates(d => ({ ...d, [inv._id]: e.target.value }))} />
+                                </div>
+                              )}
+                              <div className="ivp-actions-row">
+                                {inv.status === 'issued' && <button className="iv-btn sm green" onClick={() => openPaid(inv)} disabled={busy === inv._id}>Mark paid</button>}
+                                {inv.status === 'paid' && <button className="iv-btn sm" onClick={() => setStatus(inv, 'issued')} disabled={busy === inv._id}>Mark unpaid</button>}
+                                {inv.status !== 'cancelled'
+                                  ? <button className="iv-btn sm danger" onClick={() => setConfirm({ type: 'cancel', invoice: inv })}>Cancel</button>
+                                  : <button className="iv-btn sm danger" onClick={() => setConfirm({ type: 'delete', invoice: inv })}>Delete</button>}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="ivp-count">Showing <b>{shown.length}</b> of <b>{invoices.length}</b> invoice{invoices.length !== 1 ? 's' : ''}</div>
+            </>
+          )}
+      </div>
+
+      {viewing && (
+        <div className="iv-overlay" onMouseDown={e => { if (e.target === e.currentTarget) setViewing(null) }}>
+          <div className="iv-modal" role="dialog" aria-modal="true">
+            <div className="iv-mhead">
+              <div><div className="iv-mtitle">{viewing.invoiceNumber}</div><div className="iv-msub">{viewing.buyer?.legalName}</div></div>
+              <button className="iv-x" onClick={() => setViewing(null)} aria-label="Close">×</button>
+            </div>
+            <div className="iv-mbody"><ScaledPreview invoice={viewing} logo={logoFor(viewing)} signature={signatureFor(viewing)} /></div>
+            <div className="iv-mfoot">
+              <span />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="iv-btn" onClick={() => setViewing(null)}>Close</button>
+                <button className="iv-btn primary" onClick={() => download(viewing)} disabled={busy === viewing._id}>{busy === viewing._id ? 'Preparing PDF…' : '⬇ Download PDF'}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editing && (
+        <RaiseInvoiceModal
+          invoice={editing}
+          project={projects.find(p => p._id === String(editing.projectId)) || null}
+          month={editing.month} year={editing.year}
+          onClose={() => setEditing(null)}
+          onSaved={(inv) => { replace(inv); showToast('success', `${inv.invoiceNumber} saved`) }}
+        />
+      )}
+
+      {paying && (() => {
+        const inv = paying.invoice
+        const balance = round2(inv.total - (Number(paying.amountPaid) || 0) - (Number(paying.amountWithheld) || 0))
+        const tds = round2(inv.tdsAmount || 0)
+        return (
+          <div className="iv-overlay" onMouseDown={e => { if (e.target === e.currentTarget && !busy) setPaying(null) }}>
+            <div className="iv-modal" style={{ maxWidth: 460 }} role="dialog" aria-modal="true">
+              <div className="iv-mhead">
+                <div><div className="iv-mtitle">Mark {inv.invoiceNumber} as paid</div><div className="iv-msub">{inv.buyer?.legalName} · Total {money(inv.total, inv.currency)}</div></div>
+                <button className="iv-x" onClick={() => setPaying(null)} aria-label="Close">×</button>
+              </div>
+              <div className="iv-mbody" style={{ paddingTop: 12 }}>
+                <div className="iv-field" style={{ marginBottom: 12 }}>
+                  <label>Payment received on *</label>
+                  <input type="date" className="iv-input" value={paying.paidDate} min={inv.invoiceDate} onChange={e => setPaying({ ...paying, paidDate: e.target.value, error: '' })} aria-label="Payment received on" autoFocus />
+                  <span className="iv-hint">The Income Tracker shows this payment in this month</span>
+                </div>
+                <div className="iv-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
+                  <div className="iv-field">
+                    <label>Amount received ({inv.currency})</label>
+                    <input type="number" min="0" step="any" className="iv-input" value={paying.amountPaid} onChange={e => setPaying({ ...paying, amountPaid: e.target.value, error: '' })} aria-label="Amount received" />
+                  </div>
+                  <div className="iv-field">
+                    <label>TDS withheld ({inv.currency})</label>
+                    <input type="number" min="0" step="any" className="iv-input" value={paying.amountWithheld} onChange={e => setPaying({ ...paying, amountWithheld: e.target.value, error: '' })} aria-label="TDS withheld" />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 14, marginTop: 8, flexWrap: 'wrap' }}>
+                  <button type="button" className="iv-link" onClick={() => setPaying({ ...paying, amountPaid: round2(inv.total), amountWithheld: 0, error: '' })}>Full amount</button>
+                  {tds > 0 && <button type="button" className="iv-link" onClick={() => setPaying({ ...paying, amountPaid: round2(inv.total - tds), amountWithheld: tds, error: '' })}>Client deducted TDS {inv.tdsPercent}% ({money(tds, inv.currency)})</button>}
+                </div>
+                <div style={{ marginTop: 12, fontSize: 12.5, color: balance > 0.009 ? '#b45309' : '#15803d' }}>
+                  {balance > 0.009 ? `Balance left: ${money(balance, inv.currency)}` : balance < -0.009 ? `Received ${money(-balance, inv.currency)} more than the total` : '✓ Fully settled'}
+                  {inv.currency !== 'INR' && inv.fxRate > 0 && <span style={{ color: '#6b7280' }}> · ≈ {money((Number(paying.amountPaid) || 0) * inv.fxRate, 'INR')} in the Income Tracker</span>}
+                </div>
+                {paying.error && <div className="iv-note err">{paying.error}</div>}
+              </div>
+              <div className="iv-mfoot">
+                <span />
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button className="iv-btn" onClick={() => setPaying(null)} disabled={busy === inv._id}>Cancel</button>
+                  <button className="iv-btn green" onClick={confirmPaid} disabled={busy === inv._id}>{busy === inv._id ? 'Saving…' : 'Mark paid'}</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
+      {confirm && (
+        <div className="iv-overlay" onMouseDown={e => { if (e.target === e.currentTarget) setConfirm(null) }}>
+          <div className="iv-modal" style={{ maxWidth: 420 }}>
+            <div className="iv-mhead"><div className="iv-mtitle">{confirm.type === 'cancel' ? 'Cancel invoice?' : 'Delete invoice?'}</div></div>
+            <div className="iv-mbody" style={{ paddingTop: 14, fontSize: 13.5, color: '#4b5563', lineHeight: 1.55 }}>
+              {confirm.type === 'cancel'
+                ? <><b style={{ color: '#18181b' }}>{confirm.invoice.invoiceNumber}</b> will be marked cancelled (it stays in the list and its number is not reused). The project month can then be invoiced again.</>
+                : <><b style={{ color: '#18181b' }}>{confirm.invoice.invoiceNumber}</b> will be deleted permanently. This can't be undone.</>}
+            </div>
+            <div className="iv-mfoot">
+              <span />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="iv-btn" onClick={() => setConfirm(null)}>Keep it</button>
+                <button className="iv-btn primary" style={{ background: '#dc2626', borderColor: '#dc2626' }}
+                  onClick={() => (confirm.type === 'cancel' ? setStatus(confirm.invoice, 'cancelled') : remove(confirm.invoice))}>
+                  {confirm.type === 'cancel' ? 'Cancel invoice' : 'Delete'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && <div className={`ivp-toast ${toast.type}`}>{toast.msg}</div>}
+    </div>
+  )
+}
+
+export default Invoices

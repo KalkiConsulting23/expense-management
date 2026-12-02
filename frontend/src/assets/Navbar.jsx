@@ -10,10 +10,14 @@ const Navbar = () => {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const dropdownRef = useRef(null)
   const analyticsRef = useRef(null)
+  // Top bar menus (Analytics links + Quick Entry)
+  const [topMenu, setTopMenu] = useState(null) // null | 'analytics' | 'quick'
+  const topAnalyticsRef = useRef(null)
+  const topQuickRef = useRef(null)
   const { user } = useUser()
 
   const TITLE_MAP = {
-    '/': 'Dashboard',
+    '/': 'Home',
     '/employeetable': 'Expense',
     '/employee': 'Add Expense',
     '/expensemaster': 'Expense Master',
@@ -31,11 +35,53 @@ const Navbar = () => {
     '/staff': 'Staff',
     '/staffform': 'Add Staff',
     '/attendance': 'Attendance',
+    '/customers': 'Customers',
+    '/companies': 'Companies',
+    '/invoices': 'Invoices',
+    '/support': 'Support',
   }
 
-  const pageTitle = TITLE_MAP[location.pathname] || 'Dashboard'
+  const pageTitle = TITLE_MAP[location.pathname] || 'Home'
+
+  // ─── Top bar links ───
+  const TOP_LINKS = [
+    { label: 'Expense',  path: '/employeetable', also: ['/employee', '/expensemaster'] },
+    { label: 'Sales',    path: '/salestable',    also: ['/salesform'] },
+    { label: 'Staff',    path: '/staff',         also: ['/staffform', '/attendance'] },
+    { label: 'Invoices', path: '/invoices',      also: ['/customers', '/companies'] },
+  ]
+  const ANALYTICS_LINKS = [
+    { label: 'Project Analytics', path: '/projectanl', icon: '📊' },
+    { label: 'Sales Analytics',   path: '/salesanl',   icon: '📈' },
+    { label: 'Expense Analytics', path: '/expenseanl', icon: '🧾' },
+  ]
+  const QUICK_LINKS = [
+    { label: 'Add expense',  path: '/employee',        icon: '🧾' },
+    { label: 'Add sale',     path: '/salesform',       icon: '🛒' },
+    { label: 'Add project',  path: '/project',         icon: '📁' },
+    { label: 'Add customer', path: '/customers?add=1', icon: '🏢' },
+    { label: 'Add staff',    path: '/staffform',       icon: '👤' },
+  ]
+  const isActive = (l) => location.pathname === l.path || (l.also || []).includes(location.pathname)
+
+  // "FY 2026-27 • December"
+  const fyNow = (() => {
+    const d = new Date()
+    const fy = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1
+    return `FY ${fy}-${String((fy + 1) % 100).padStart(2, '0')} • ${d.toLocaleString('en-IN', { month: 'long' })}`
+  })()
 
   const mainNavItems = [
+    {
+      label: 'Home',
+      path: '/',
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 10.5L12 3l9 7.5"/>
+          <path d="M5 9.5V21h5v-6h4v6h5V9.5"/>
+        </svg>
+      ),
+    },
     {
       label: 'Expense',
       path: '/employeetable',
@@ -113,6 +159,46 @@ const Navbar = () => {
       ),
     },
     {
+      label: 'Customers',
+      path: '/customers',
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 21h18"/>
+          <path d="M5 21V7l7-4 7 4v14"/>
+          <line x1="9" y1="10" x2="9" y2="10.01"/>
+          <line x1="15" y1="10" x2="15" y2="10.01"/>
+          <line x1="9" y1="14" x2="9" y2="14.01"/>
+          <line x1="15" y1="14" x2="15" y2="14.01"/>
+          <path d="M10 21v-3h4v3"/>
+        </svg>
+      ),
+    },
+    {
+      label: 'Invoices',
+      path: '/invoices',
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6 2h12v20l-3-2-3 2-3-2-3 2z"/>
+          <line x1="9" y1="7" x2="15" y2="7"/>
+          <line x1="9" y1="11" x2="15" y2="11"/>
+          <line x1="9" y1="15" x2="13" y2="15"/>
+        </svg>
+      ),
+    },
+    {
+      label: 'Companies',
+      path: '/companies',
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="4" y="2" width="16" height="20" rx="2"/>
+          <line x1="9" y1="6" x2="9" y2="6.01"/><line x1="15" y1="6" x2="15" y2="6.01"/>
+          <line x1="9" y1="10" x2="9" y2="10.01"/><line x1="15" y1="10" x2="15" y2="10.01"/>
+          <line x1="9" y1="14" x2="9" y2="14.01"/><line x1="15" y1="14" x2="15" y2="14.01"/>
+          <path d="M10 22v-4h4v4"/>
+        </svg>
+      ),
+    },
+    {
       label: 'Attendance',
       path: '/attendance',
       icon: (
@@ -158,10 +244,15 @@ const Navbar = () => {
     function handleClickOutside(e) {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target)) setDropdownOpen(false)
       if (analyticsRef.current && !analyticsRef.current.contains(e.target)) setAnalyticsOpen(false)
+      const inTop = (topAnalyticsRef.current && topAnalyticsRef.current.contains(e.target)) ||
+                    (topQuickRef.current && topQuickRef.current.contains(e.target))
+      if (!inTop) setTopMenu(null)
     }
     document.addEventListener('mousedown', handleClickOutside)
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
+
+  useEffect(() => { setTopMenu(null) }, [location.pathname])
 
   const handleOverlayClick = () => {
     setSidebarOpen(false)
@@ -204,6 +295,49 @@ const Navbar = () => {
         }
 
         .topbar-spacer { height: 56px; width: 100%; flex-shrink: 0; }
+
+        /* Quick links in the top bar */
+        .topnav { display: flex; align-items: center; gap: 4px; margin-left: 18px; padding-left: 18px; border-left: 1px solid #e2e8f0; height: 28px; }
+        .topnav-link {
+          display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 12px; border: none; border-radius: 9px;
+          background: none; font-family: inherit; font-size: 13.5px; font-weight: 500; color: #475569; cursor: pointer;
+          transition: background 0.13s, color 0.13s; white-space: nowrap;
+        }
+        .topnav-link:hover { background: #f1f5f9; color: #0f172a; }
+        .topnav-link.active { background: #eef2ff; color: #3730a3; font-weight: 600; }
+        .topnav-caret { transition: transform 0.15s ease; }
+        .topnav-caret.open { transform: rotate(180deg); }
+        .topnav-menu-wrap { position: relative; }
+        .topnav-menu {
+          position: absolute; top: calc(100% + 8px); left: 0; z-index: 300; min-width: 210px;
+          background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 6px;
+          box-shadow: 0 16px 40px rgba(15,23,42,0.16); animation: fadeDown 0.12s ease;
+        }
+        .topnav-menu.right { left: auto; right: 0; }
+        .topnav-menu-item {
+          display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: none; border-radius: 9px;
+          background: none; font-family: inherit; font-size: 13.5px; font-weight: 500; color: #334155; cursor: pointer; text-align: left;
+        }
+        .topnav-menu-item:hover { background: #eef2ff; color: #3730a3; }
+        .topnav-menu-item.active { background: #eef2ff; color: #3730a3; font-weight: 600; }
+        .topnav-menu-item .ic { width: 20px; text-align: center; }
+
+        .topbar-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+        .topbar-fy {
+          display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px; border-radius: 9px;
+          background: #eef2ff; border: 1px solid #e0e7ff; color: #3730a3; font-size: 12.5px; font-weight: 700; white-space: nowrap;
+        }
+        .topbar-quick {
+          display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 14px; border: none; border-radius: 9px;
+          background: #4f46e5; color: #fff; font-family: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer;
+          box-shadow: 0 6px 16px -6px rgba(79,70,229,0.6); transition: background 0.13s;
+        }
+        .topbar-quick:hover { background: #4338ca; }
+        .topbar-user { display: flex; align-items: center; }
+
+        @media (max-width: 1180px) { .topbar-fy { display: none; } }
+        @media (max-width: 980px)  { .topnav { display: none; } }
+        @media (max-width: 520px)  { .topbar-quick-label { display: none; } .topbar-quick { padding: 0 10px; } .topbar-title { font-size: 15px; } }
 
         .topbar-title {
           font-size: 16px;
@@ -348,6 +482,12 @@ const Navbar = () => {
         .nav-add-dropdown-item:hover svg { color: #18181b; }
         .nav-add-dropdown-divider { height: 1px; background: #f1f1f1; }
 
+        .nav-support-tag {
+          margin-left: auto; font-size: 10px; font-weight: 700; letter-spacing: 0.3px;
+          color: #4338ca; background: #eef2ff; border: 1px solid #e0e7ff;
+          border-radius: 999px; padding: 1px 7px;
+        }
+
         .sidebar-user {
           display: flex; align-items: center; gap: 10px;
           padding: 12px 16px; border-top: 1px solid #f1f1f1; flex-shrink: 0;
@@ -374,6 +514,70 @@ const Navbar = () => {
           </div>
         </button>
         <span className="topbar-title">{pageTitle}</span>
+
+        {/* Quick links */}
+        <nav className="topnav" aria-label="Quick links">
+          {TOP_LINKS.map(l => (
+            <button
+              key={l.path}
+              className={`topnav-link${isActive(l) ? ' active' : ''}`}
+              onClick={() => { setTopMenu(null); navigate(l.path) }}
+            >
+              {l.label}
+            </button>
+          ))}
+          <div className="topnav-menu-wrap" ref={topAnalyticsRef}>
+            <button
+              className={`topnav-link${ANALYTICS_LINKS.some(a => a.path === location.pathname) ? ' active' : ''}`}
+              onClick={() => setTopMenu(m => (m === 'analytics' ? null : 'analytics'))}
+              aria-haspopup="menu"
+              aria-expanded={topMenu === 'analytics'}
+            >
+              Analytics
+              <svg className={`topnav-caret${topMenu === 'analytics' ? ' open' : ''}`} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            {topMenu === 'analytics' && (
+              <div className="topnav-menu" role="menu">
+                {ANALYTICS_LINKS.map(a => (
+                  <button key={a.path} role="menuitem"
+                    className={`topnav-menu-item${location.pathname === a.path ? ' active' : ''}`}
+                    onClick={() => { setTopMenu(null); navigate(a.path) }}>
+                    <span className="ic">{a.icon}</span>{a.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </nav>
+
+        <div className="topbar-right">
+          <span className="topbar-fy" title="Current financial year and month">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            {fyNow}
+          </span>
+          <div className="topnav-menu-wrap" ref={topQuickRef}>
+            <button
+              className="topbar-quick"
+              onClick={() => setTopMenu(m => (m === 'quick' ? null : 'quick'))}
+              aria-haspopup="menu"
+              aria-expanded={topMenu === 'quick'}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span className="topbar-quick-label">Quick Entry</span>
+            </button>
+            {topMenu === 'quick' && (
+              <div className="topnav-menu right" role="menu">
+                {QUICK_LINKS.map(q => (
+                  <button key={q.path} role="menuitem" className="topnav-menu-item"
+                    onClick={() => { setTopMenu(null); navigate(q.path) }}>
+                    <span className="ic">{q.icon}</span>{q.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="topbar-user"><UserButton fallbackRedirectUrl="/" /></div>
+        </div>
       </div>
       <div className="topbar-spacer" />
 
@@ -473,6 +677,16 @@ const Navbar = () => {
                   </svg>
                   Sales
                 </button>
+                <div className="nav-add-dropdown-divider" />
+                <button className="nav-add-dropdown-item" onClick={() => handleAddNavigate('/customers?add=1')}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 21h18"/>
+                    <path d="M5 21V7l7-4 7 4v14"/>
+                    <line x1="12" y1="9" x2="12" y2="15"/>
+                    <line x1="9" y1="12" x2="15" y2="12"/>
+                  </svg>
+                  Customer
+                </button>
               </div>
             )}
           </div>
@@ -521,6 +735,22 @@ const Navbar = () => {
               </div>
             )}
           </div>
+
+          <div className="nav-divider" />
+          <span className="nav-section-label" style={{ paddingTop: 0 }}>Help</span>
+
+          <button
+            className={`nav-btn${location.pathname === '/support' ? ' active' : ''}`}
+            onClick={() => { navigate('/support'); setSidebarOpen(false) }}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+              <line x1="8" y1="9" x2="16" y2="9"/>
+              <line x1="8" y1="13" x2="13" y2="13"/>
+            </svg>
+            Support
+            <span className="nav-support-tag">Chat</span>
+          </button>
         </div>
 
         <div className="sidebar-user">
