@@ -42,16 +42,66 @@ const buyerSnapshot = (c) => ({
   address: c.address, contactPerson: c.contactPerson, email: c.email, phone: c.phone,
 })
 
+// GST state codes by state name (used when a state code isn't saved)
+const STATE_CODES = {
+  'jammu and kashmir': '01', 'himachal pradesh': '02', 'punjab': '03', 'chandigarh': '04', 'uttarakhand': '05',
+  'haryana': '06', 'delhi': '07', 'rajasthan': '08', 'uttar pradesh': '09', 'bihar': '10', 'sikkim': '11',
+  'arunachal pradesh': '12', 'nagaland': '13', 'manipur': '14', 'mizoram': '15', 'tripura': '16', 'meghalaya': '17',
+  'assam': '18', 'west bengal': '19', 'jharkhand': '20', 'odisha': '21', 'orissa': '21', 'chhattisgarh': '22',
+  'madhya pradesh': '23', 'gujarat': '24', 'dadra and nagar haveli and daman and diu': '26', 'maharashtra': '27',
+  'karnataka': '29', 'goa': '30', 'lakshadweep': '31', 'kerala': '32', 'tamil nadu': '33', 'puducherry': '34',
+  'andaman and nicobar islands': '35', 'telangana': '36', 'andhra pradesh': '37', 'ladakh': '38',
+}
+
+// A party's 2-digit GST state code: saved state code → first 2 digits of the GSTIN → state name
+const stateCodeOf = (party) => {
+  const a = (party && party.address) || {}
+  const code = str(a.stateCode).replace(/\D/g, '')
+  if (code) return code.padStart(2, '0').slice(-2)
+  const gst = str(party && party.gstin)
+  if (/^\d{2}/.test(gst)) return gst.slice(0, 2)
+  const name = str(a.state).toLowerCase().replace(/&/g, 'and').replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim()
+  return STATE_CODES[name] || ''
+}
+
+// Same state → CGST + SGST. IGST only when both states are known and different.
 const supplyTypeFor = (company, customer) => {
   if (customer.type === 'international') return 'export'
-  const s = str(company.address && company.address.stateCode)
-  const b = str(customer.address && customer.address.stateCode)
-  return s && b && s === b ? 'intra' : 'inter'
+  const s = stateCodeOf(company)
+  const b = stateCodeOf(customer)
+  return s && b && s !== b ? 'inter' : 'intra'
 }
 const placeOfSupplyFor = (customer) => {
   const a = customer.address || {}
   if (customer.type === 'international') return `${a.country || 'Outside India'} (export)`
-  return a.state ? `${a.state}${a.stateCode ? ` (${a.stateCode})` : ''}` : ''
+  const code = stateCodeOf(customer)
+  return a.state ? `${a.state}${code ? ` (${code})` : ''}` : ''
+}
+
+// ─── Correct invoices saved with IGST by mistake ───
+// Older saves picked IGST whenever a state code wasn't saved. Same-state invoices are
+// switched to CGST + SGST (same 18% in total). Runs once per user after each server start.
+const igstChecked = new Set()
+const fixSameStateIgst = async (userId) => {
+  if (igstChecked.has(userId)) return
+  igstChecked.add(userId)
+  try {
+    const list = await Invoice.find({ userId, supplyType: 'inter' })
+    for (const inv of list) {
+      const buyer = inv.buyer || {}
+      if (buyer.type === 'international' || inv.taxMode === 'inter') continue // export, or IGST picked on purpose
+      const s = stateCodeOf(inv.seller || {}), b = stateCodeOf(buyer)
+      if (s && b && s !== b) continue // really another state → IGST is right
+      const totals = computeTotals({ items: inv.items || [], gstRate: inv.gstRate, supplyType: 'intra', exportUnderLut: false, tdsPercent: inv.tdsPercent })
+      await Invoice.updateOne({ _id: inv._id, userId }, { $set: {
+        supplyType: 'intra', cgst: totals.cgst, sgst: totals.sgst, igst: 0,
+        taxTotal: totals.taxTotal, total: totals.total, placeOfSupply: placeOfSupplyFor(buyer),
+      } })
+    }
+  } catch (err) {
+    igstChecked.delete(userId) // try again next time
+    console.error('Could not correct IGST invoices:', err.message)
+  }
 }
 
 // ─── Read the form → { error } or { values, company, customer } ───
@@ -76,7 +126,10 @@ const readInvoice = async (userId, body = {}) => {
   const year = Number.isInteger(Number(body.year)) && body.year !== null && body.year !== '' ? Number(body.year) : null
   if (month !== null && (month < 0 || month > 11)) return { error: 'Invalid month' }
 
-  const supplyType = supplyTypeFor(company, customer)
+  // GST type chosen in the popup: 'intra' (CGST + SGST) / 'inter' (IGST) / 'auto' (from the two states)
+  const taxMode = ['intra', 'inter', 'auto'].includes(body.taxMode) ? body.taxMode : 'auto'
+  const autoType = supplyTypeFor(company, customer)
+  const supplyType = autoType !== 'export' && taxMode !== 'auto' ? taxMode : autoType
   const exportUnderLut = supplyType === 'export' ? body.exportUnderLut !== false : false
   const gstRate = Math.max(0, Math.min(28, Number(body.gstRate) || 0))
   const tdsPercent = Math.max(0, Math.min(100, Number(body.tdsPercent) || 0))
@@ -92,7 +145,7 @@ const readInvoice = async (userId, body = {}) => {
     values: {
       companyId: company._id, customerId: customer._id, projectId, month, year,
       invoiceDate, dueDate, currency, fxRate,
-      supplyType, placeOfSupply: placeOfSupplyFor(customer), exportUnderLut, gstRate,
+      supplyType, taxMode, placeOfSupply: placeOfSupplyFor(customer), exportUnderLut, gstRate,
       // International → the invoice shows SWIFT code and ARN; domestic invoices don't
       international: supplyType === 'export' || Boolean(project && project.projectScope === 'international'),
       ...totals, tdsPercent,
@@ -126,6 +179,7 @@ const rememberOnProject = (values) =>
 router.get('/all', async (req, res) => {
   try {
     const { userId } = getAuth(req)
+    await fixSameStateIgst(userId)
     const filter = { userId }
     if (isValidId(req.query.projectId)) filter.projectId = req.query.projectId
     const invoices = await Invoice.find(filter).sort({ invoiceDate: -1, createdAt: -1 })
@@ -155,6 +209,7 @@ router.get('/:id', async (req, res) => {
   try {
     const { userId } = getAuth(req)
     if (!isValidId(req.params.id)) return res.status(400).json({ error: 'Invalid invoice' })
+    await fixSameStateIgst(userId)
     const invoice = await Invoice.findOne({ _id: req.params.id, userId })
     if (!invoice) return res.status(404).json({ error: 'Invoice not found' })
     res.json(invoice)

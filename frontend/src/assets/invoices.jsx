@@ -76,11 +76,33 @@ const waitForInvoiceFont = async () => {
   await Promise.race([load, new Promise(r => setTimeout(r, 4000))]).catch(() => {})
 }
 
+// GST state codes by state name (used when a state code isn't saved)
+const STATE_CODES = {
+  'jammu and kashmir': '01', 'himachal pradesh': '02', 'punjab': '03', 'chandigarh': '04', 'uttarakhand': '05',
+  'haryana': '06', 'delhi': '07', 'rajasthan': '08', 'uttar pradesh': '09', 'bihar': '10', 'sikkim': '11',
+  'arunachal pradesh': '12', 'nagaland': '13', 'manipur': '14', 'mizoram': '15', 'tripura': '16', 'meghalaya': '17',
+  'assam': '18', 'west bengal': '19', 'jharkhand': '20', 'odisha': '21', 'orissa': '21', 'chhattisgarh': '22',
+  'madhya pradesh': '23', 'gujarat': '24', 'dadra and nagar haveli and daman and diu': '26', 'maharashtra': '27',
+  'karnataka': '29', 'goa': '30', 'lakshadweep': '31', 'kerala': '32', 'tamil nadu': '33', 'puducherry': '34',
+  'andaman and nicobar islands': '35', 'telangana': '36', 'andhra pradesh': '37', 'ladakh': '38',
+}
+
+// A party's 2-digit GST state code: saved state code → first 2 digits of the GSTIN → state name
+const stateCodeOf = (party) => {
+  const code = String(party?.address?.stateCode ?? '').replace(/\D/g, '')
+  if (code) return code.padStart(2, '0').slice(-2)
+  const gst = String(party?.gstin || '').trim()
+  if (/^\d{2}/.test(gst)) return gst.slice(0, 2)
+  const name = String(party?.address?.state || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim()
+  return STATE_CODES[name] || ''
+}
+
+// Same state → CGST + SGST. IGST only when both states are known and different.
 const supplyTypeFor = (company, customer) => {
   if (!company || !customer) return 'intra'
   if (customer.type === 'international') return 'export'
-  const s = company.address?.stateCode, b = customer.address?.stateCode
-  return s && b && s === b ? 'intra' : 'inter'
+  const s = stateCodeOf(company), b = stateCodeOf(customer)
+  return s && b && s !== b ? 'inter' : 'intra'
 }
 
 // ─── Amount in words ───
@@ -1149,6 +1171,94 @@ const itemsFromProject = (project, month, year, row, sac) => {
   return [{ description: `${base}\n(${r.days} of ${possible} working days)`, sac, qty: 1, unit: 'Month', rate: round2(gross) }]
 }
 
+// ─── One line per person on the team ───
+// Projects with staff rates (models/project.js → staffRates) are billed person by person:
+//   monthly → rate × days worked ÷ working days (full rate for a full month)
+//   daily   → rate × days worked
+//   hourly  → rate × hours a day × days worked
+// Days worked come from the project attendance sheet: Present / Late = 1, Half Day = ½
+// (weekends left out, a holiday counts only if they were marked as working).
+
+// Adds the Clerk login token when one is available (other calls in this file work without it)
+const authFetch = async (url) => {
+  let token = null
+  try { token = await window.Clerk?.session?.getToken() } catch { token = null }
+  return fetch(url, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined)
+}
+
+const WORKED_VALUE = { present: 1, late: 1, halfday: 0.5 }
+const isWeekendDay = (year, month, day) => { const w = new Date(year, month, day).getDay(); return w === 0 || w === 6 }
+
+// Mon–Fri in the month minus holidays
+const workingDaysIn = (year, month, holidays) => {
+  const hol = new Set((holidays || []).map(h => Number(h.day)))
+  const last = new Date(year, month + 1, 0).getDate()
+  let n = 0
+  for (let d = 1; d <= last; d++) if (!isWeekendDay(year, month, d) && !hol.has(d)) n++
+  return n
+}
+
+// Days one person worked on the project this month
+const daysWorked = (sheet, year, month) => {
+  let n = 0
+  Object.entries((sheet && sheet.days) || {}).forEach(([d, v]) => {
+    if (isWeekendDay(year, month, Number(d))) return
+    const st = typeof v === 'string' ? v : v && v.status
+    n += WORKED_VALUE[st] || 0
+  })
+  return n
+}
+
+// Returns the per-person lines, or null to use the single project line instead
+const staffLinesFromProject = async (project, month, year, row, sac) => {
+  const rates = (project && project.staffRates) || []
+  if (!rates.length || month === null || month === undefined || !year) return null
+  const [stRes, atRes] = await Promise.all([
+    authFetch(`${API_BASE}/staff/all`),
+    authFetch(`${API_BASE}/attendance/month?year=${year}&month=${month}`),
+  ])
+  if (!stRes.ok || !atRes.ok) return null
+  const [staffList, monthData] = await Promise.all([stRes.json(), atRes.json()])
+  // Staff records keep the name as firstName + lastName
+  const fullName = (s) => [s.firstName, s.lastName].map(x => String(x || '').trim()).filter(Boolean).join(' ') || s.name || 'Staff'
+  const nameOf = new Map((Array.isArray(staffList) ? staffList : []).map(s => [String(s._id), fullName(s)]))
+  const sheets = (monthData.projectAttendance || []).filter(a => String(a.projectId) === String(project._id))
+  const daysOf = new Map(sheets.map(a => [String(a.staffId), daysWorked(a, year, month)]))
+
+  const r = row || {}
+  const type = (project.projectType || 'monthly').toLowerCase()
+  const working = r.workingDays > 0 ? r.workingDays : workingDaysIn(year, month, monthData.holidays)
+  const hoursPerDay = r.hoursPerDay || 8
+  const period = `${MONTH_FULL[month]} ${year}`
+  const anyMarked = [...daysOf.values()].some(d => d > 0)
+
+  // Active team, plus anyone taken off the project who still worked days this month
+  const people = rates.filter(p => p.active !== false || (daysOf.get(String(p.staffId)) || 0) > 0)
+  const lines = []
+  people.forEach(p => {
+    const id = String(p.staffId)
+    const rate = round2(p.rate)
+    const days = round2(daysOf.get(id) || 0)
+    const description = `${project.projectName} — professional services for ${period} — ${nameOf.get(id) || 'Staff'}`
+    if (type === 'daily') {
+      if (anyMarked && days <= 0) return
+      lines.push({ description, sac, qty: days, unit: 'Days', rate })
+    } else if (type === 'hourly') {
+      if (anyMarked && days <= 0) return
+      lines.push({ description, sac, qty: round2(days * hoursPerDay), unit: 'Hours', rate })
+    } else {
+      // Monthly: nothing marked yet or "full month" → the full rate
+      if (r.fullMonth || !anyMarked || !(working > 0) || days >= working) {
+        if (p.active === false && days <= 0) return
+        lines.push({ description, sac, qty: 1, unit: 'Month', rate })
+      } else if (days > 0) {
+        lines.push({ description: `${description}\n(${days} of ${working} working days)`, sac, qty: 1, unit: 'Month', rate: round2(rate * days / working) })
+      }
+    }
+  })
+  return lines.length ? lines : null
+}
+
 // The company's terms for this kind of invoice
 const termsFor = (company, international) =>
   (international ? (company?.termsInternational || company?.terms) : company?.terms) || ''
@@ -1159,6 +1269,8 @@ const invoiceToForm = (inv) => ({
   invoiceNumber: inv.invoiceNumber, invoiceDate: inv.invoiceDate, dueDate: inv.dueDate || '',
   currency: inv.currency || 'INR', fxRate: inv.currency === 'INR' ? '' : (inv.fxRate || ''), gstRate: inv.gstRate ?? 18,
   exportUnderLut: inv.exportUnderLut !== false, items: (inv.items || []).map(it => ({ ...it })),
+  // Older invoices without a choice open as CGST + SGST (export invoices ignore it)
+  taxMode: inv.taxMode || 'intra',
   template: inv.template || 'modern',
   subject: inv.subject || '', amountPaid: inv.amountPaid || 0, amountWithheld: inv.amountWithheld || 0, paidDate: inv.paidDate || '',
   notes: inv.notes || '', terms: inv.terms || '', tdsPercent: inv.tdsPercent || 0,
@@ -1200,6 +1312,7 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
     subject: month !== null && month !== undefined && year ? `Invoice for the month of ${MONTH_FULL[month]} ${year}` : '',
     amountPaid: 0, amountWithheld: 0, paidDate: '',
     exportUnderLut: true, items: [], notes: '', terms: '',
+    taxMode: 'intra', // 'intra' (CGST + SGST, default) | 'inter' (IGST) | 'auto' (from the two states)
     tdsPercent: Number(project?.tdsPercent) || 0,
   })
   const set = (k, v) => { setForm(f => ({ ...f, [k]: v })); setError(''); setJustSaved(false) }
@@ -1211,6 +1324,10 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
       try {
         const [coRes, cuRes] = await Promise.all([fetch(`${API_BASE}/companies/all`), fetch(`${API_BASE}/customers/all`)])
         const [co, cu] = await Promise.all([coRes.json().catch(() => []), cuRes.json().catch(() => [])])
+        // One line per person (falls back to the single project line if it can't be worked out)
+        const firstCompany = co.find?.(c => c._id === form.companyId) || co.find?.(c => c.isDefault) || co[0]
+        const staffLines = existing ? null
+          : await staffLinesFromProject(project, month, year, row, firstCompany?.defaultSac || '998311').catch(() => null)
         if (!coRes.ok) throw new Error(co.error || 'Could not load your companies')
         if (!cuRes.ok) throw new Error(cu.error || 'Could not load customers')
         if (cancelled) return
@@ -1224,7 +1341,7 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
               companyId: company ? company._id : '',
               customerId: customerOk ? f.customerId : '',
               dueDate: company ? addDaysISO(f.invoiceDate, company.paymentTermsDays ?? 15) : f.dueDate,
-              items: itemsFromProject(project, month, year, row, company?.defaultSac || '998311'),
+              items: staffLines || itemsFromProject(project, month, year, row, company?.defaultSac || '998311'),
               notes: company?.notes || '',
               template: f.template || company?.invoiceTemplate || 'gst',
               terms: termsFor(company, project?.projectScope === 'international'),
@@ -1238,7 +1355,9 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
 
   const company = companies.find(c => c._id === form.companyId)
   const customer = customers.find(c => c._id === form.customerId)
-  const supplyType = supplyTypeFor(company, customer)
+  // GST type: worked out from the two states, unless chosen in the popup
+  const autoSupplyType = supplyTypeFor(company, customer)
+  const supplyType = autoSupplyType !== 'export' && (form.taxMode === 'intra' || form.taxMode === 'inter') ? form.taxMode : autoSupplyType
 
   // Next automatic number for the chosen company + date
   useEffect(() => {
@@ -1309,7 +1428,7 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
   const draft = useMemo(() => {
     const placeOfSupply = !customer ? '' : customer.type === 'international'
       ? `${customer.address?.country || 'Outside India'} (export)`
-      : customer.address?.state ? `${customer.address.state}${customer.address.stateCode ? ` (${customer.address.stateCode})` : ''}` : ''
+      : customer.address?.state ? `${customer.address.state}${stateCodeOf(customer) ? ` (${stateCodeOf(customer)})` : ''}` : ''
     return {
       ...(saved || {}),
       ...form, ...totals, supplyType, placeOfSupply,
@@ -1447,8 +1566,19 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
                     <span className={`iv-badge ${supplyType}`}>
                       {supplyType === 'intra' ? 'Same state → CGST + SGST' : supplyType === 'inter' ? 'Other state → IGST' : 'Export of services'}
                     </span>
-                    <span>{company.address?.state || 'Your state not set'} → {customer.type === 'international' ? customer.address?.country : (customer.address?.state || 'state not set')}</span>
-                    {!company.address?.stateCode && supplyType !== 'export' && <span style={{ color: '#b45309' }}>· Set your company's state to get CGST/SGST right</span>}
+                    <span>
+                      {company.address?.state || 'Your state not set'}{stateCodeOf(company) ? ` (${stateCodeOf(company)})` : ''} → {customer.type === 'international' ? customer.address?.country : `${customer.address?.state || 'state not set'}${stateCodeOf(customer) ? ` (${stateCodeOf(customer)})` : ''}`}
+                    </span>
+                    {autoSupplyType !== 'export' && (
+                      <select className="iv-select" style={{ width: 'auto', height: 30, fontSize: 12, padding: '0 8px' }}
+                        value={form.taxMode || 'auto'} onChange={e => set('taxMode', e.target.value)} disabled={saving} aria-label="GST type">
+                        <option value="intra">GST: CGST + SGST</option>
+                        <option value="inter">GST: IGST</option>
+                        <option value="auto">GST: Auto from states ({autoSupplyType === 'intra' ? 'CGST + SGST' : 'IGST'})</option>
+                      </select>
+                    )}
+                    {form.taxMode === 'intra' && autoSupplyType === 'inter' && <span style={{ color: '#b45309' }}>· The saved states differ, check the customer's state if IGST should apply</span>}
+                    {!stateCodeOf(company) && supplyType !== 'export' && <span style={{ color: '#b45309' }}>· Set your company's state to get CGST/SGST right</span>}
                   </div>
                 )}
 

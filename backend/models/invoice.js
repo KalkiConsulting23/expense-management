@@ -49,6 +49,8 @@ const invoiceSchema = new mongoose.Schema(
     fxRate: { type: Number, default: 1 },               // ₹ per 1 unit of currency (foreign invoices)
 
     supplyType: { type: String, enum: ['intra', 'inter', 'export'], default: 'intra' },
+    // GST type picked in the popup: intra (CGST + SGST) | inter (IGST) | auto (from the two states)
+    taxMode: { type: String, enum: ['auto', 'intra', 'inter'], default: 'auto' },
     // International invoice (international project or customer outside India) → shows SWIFT code and ARN
     international: { type: Boolean, default: false },
     placeOfSupply: { type: String, default: '' },
