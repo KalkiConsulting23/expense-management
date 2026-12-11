@@ -73,6 +73,10 @@ app.get("/api/health", (req, res) => {
 //   GET   /api/me                    → { role: 'admin' | 'employee', staff, rules }
 //   GET   /api/my-attendance         → employee's own month
 //   PATCH /api/my-attendance/mark    → employee marks today (Present / Half Day / WFH)
+// Past-day access (must come before myAttendanceRoutes):
+//   GET   /api/my-attendance/access     → employee's active access from the admin
+//   PATCH /api/my-attendance/mark-past  → employee marks a past day inside that access
+app.use("/api", attendanceRoutes.staffRouter); // from routes/attendanceRoutes.js
 app.use("/api", myAttendanceRoutes);
 
 // Admin-only routes (employees get 403)

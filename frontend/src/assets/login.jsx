@@ -1,14 +1,15 @@
-import React from 'react'
+import React, { useEffect, useMemo, useRef } from 'react'
 import { SignIn } from '@clerk/clerk-react'
 
-/* ---- Indigo / slate palette (same as the rest of the app) ---- */
-const INDIGO = '#4f46e5'
-const INDIGO_DARK = '#4338ca'
-const INK = '#0f172a'
-const BORDER = '#e2e8f0'
-const BORDER_DARK = '#cbd5e1'
-const MUTED = '#475569'
-const LIGHT = '#94a3b8'
+/* ---- Mercury / monochrome palette ---- */
+const BG = '#050505'
+const MERCURY = '#e0e0e0'
+const ACCENT = '#ffffff'
+const TEXT_DIM = 'rgba(255,255,255,0.5)'
+const LINE = 'rgba(255,255,255,0.12)'
+const LINE_STRONG = 'rgba(255,255,255,0.22)'
+
+const MONO = "'Space Mono', ui-monospace, monospace"
 
 const clerkAppearance = {
   layout: {
@@ -16,19 +17,20 @@ const clerkAppearance = {
     socialButtonsVariant: 'blockButton',
   },
   variables: {
-    colorPrimary: INDIGO,
-    colorText: INK,
-    colorTextSecondary: MUTED,
-    colorBackground: '#ffffff',
-    colorInputBackground: '#ffffff',
-    colorInputText: INK,
-    colorNeutral: INK,
-    borderRadius: '12px',
+    colorPrimary: ACCENT,
+    colorTextOnPrimaryBackground: '#000000',
+    colorText: ACCENT,
+    colorTextSecondary: TEXT_DIM,
+    colorBackground: 'transparent',
+    colorInputBackground: 'transparent',
+    colorInputText: ACCENT,
+    colorNeutral: ACCENT,
+    colorDanger: '#ff6b6b',
+    borderRadius: '0px',
     fontFamily: "'Inter', system-ui, sans-serif",
   },
   elements: {
     rootBox: { width: '100%' },
-    // Clerk v5 wraps card + footer in a cardBox with a fixed 25rem width — this is what overflowed
     cardBox: {
       width: '100%',
       maxWidth: '100%',
@@ -36,6 +38,7 @@ const clerkAppearance = {
       border: 'none',
       borderRadius: 0,
       overflow: 'visible',
+      background: 'transparent',
     },
     card: {
       boxShadow: 'none',
@@ -46,293 +49,377 @@ const clerkAppearance = {
       width: '100%',
     },
     header: { display: 'none' },
-    formFieldLabelRow: { padding: 0, margin: '0 0 6px 0' },
+    logoBox: { display: 'none' },
+    badge: { display: 'none' },
+    footerPages: { display: 'none' },
+
+    formFieldLabelRow: { padding: 0, margin: '0 0 10px 0' },
     formFieldLabel: {
-      fontSize: '11.5px',
-      fontWeight: 700,
-      color: MUTED,
+      fontFamily: MONO,
+      fontSize: '11px',
+      fontWeight: 400,
+      letterSpacing: '1px',
+      textTransform: 'uppercase',
+      color: TEXT_DIM,
       margin: 0,
-      paddingLeft: '2px',
     },
     formFieldInput: {
-      background: '#ffffff',
-      border: `1px solid ${BORDER_DARK}`,
-      borderRadius: '12px',
-      fontSize: '14px',
+      background: 'transparent',
+      border: 'none',
+      borderBottom: `1px solid ${LINE}`,
+      borderRadius: 0,
+      boxShadow: 'none',
+      color: ACCENT,
+      fontSize: '17px',
       height: '46px',
-      padding: '0 14px',
-      color: INK,
-      fontWeight: 500,
-      boxShadow: '0 1px 2px rgba(15,23,42,0.04)',
+      padding: '0 2px',
       '&:focus': {
-        borderColor: INDIGO,
-        boxShadow: '0 0 0 4px rgba(99,102,241,0.14)',
+        borderBottomColor: MERCURY,
+        boxShadow: `0 1px 0 0 ${MERCURY}, 0 8px 18px -10px rgba(224,224,224,0.6)`,
       },
     },
-    formFieldAction: { color: INDIGO, fontWeight: 600, fontSize: '12.5px' },
+    formFieldAction: { fontFamily: MONO, fontSize: '10.5px', color: TEXT_DIM, textTransform: 'uppercase' },
+    formFieldInputShowPasswordButton: { color: TEXT_DIM },
+
     formButtonPrimary: {
-      background: INDIGO,
-      borderRadius: '12px',
-      fontSize: '15px',
-      fontWeight: 700,
-      textTransform: 'none',
-      height: '48px',
-      color: '#ffffff',
-      boxShadow: '0 12px 30px -5px rgba(79,70,229,0.40)',
-      '&:hover': { background: INDIGO_DARK },
-      '&:focus': { boxShadow: '0 0 0 4px rgba(99,102,241,0.25)' },
+      background: ACCENT,
+      color: '#000000',
+      borderRadius: '40px',
+      height: '56px',
+      fontSize: '13px',
+      fontWeight: 800,
+      letterSpacing: '2px',
+      textTransform: 'uppercase',
+      boxShadow: '0 0 0 0 rgba(255,255,255,0)',
+      transition: 'letter-spacing .3s, box-shadow .4s, transform .4s',
+      '&:hover': {
+        background: ACCENT,
+        letterSpacing: '4px',
+        boxShadow: '0 0 40px -6px rgba(224,224,224,0.55)',
+      },
+      '&:focus': { boxShadow: '0 0 0 3px rgba(255,255,255,0.25)' },
     },
+
     socialButtonsBlockButton: {
-      border: `1px solid ${BORDER_DARK}`,
-      background: '#ffffff',
-      borderRadius: '12px',
-      fontSize: '13.5px',
-      fontWeight: 600,
-      color: INK,
-      height: '46px',
-      boxShadow: '0 1px 2px rgba(15,23,42,0.04)',
-      '&:hover': { background: '#f8fafc', borderColor: LIGHT },
+      background: 'rgba(255,255,255,0.03)',
+      border: `1px solid ${LINE_STRONG}`,
+      borderRadius: '40px',
+      height: '48px',
+      color: ACCENT,
+      boxShadow: 'none',
+      '&:hover': { background: 'rgba(255,255,255,0.08)', borderColor: MERCURY },
     },
-    socialButtonsBlockButtonText: { fontWeight: 600, color: INK },
-    badge: { display: 'none' },
-    dividerLine: { background: BORDER },
-    dividerText: { color: '#9ca3af', fontSize: '12px', fontWeight: 500 },
-    footer: { background: 'transparent', borderTop: 'none', marginTop: '8px' },
-    footerActionText: { color: MUTED, fontSize: '13px' },
-    footerActionLink: { color: INDIGO, fontWeight: 700, fontSize: '13px' },
-    identityPreviewEditButton: { color: INDIGO },
-    otpCodeFieldInput: { borderColor: BORDER_DARK, borderRadius: '10px' },
-    alert: { borderRadius: '12px' },
-    logoBox: { display: 'none' },
-    footerPages: { display: 'none' },
+    socialButtonsBlockButtonText: { fontFamily: MONO, fontSize: '11.5px', fontWeight: 400, letterSpacing: '1px', color: ACCENT },
+
+    dividerLine: { background: LINE },
+    dividerText: { fontFamily: MONO, color: TEXT_DIM, fontSize: '10px', textTransform: 'uppercase', letterSpacing: '2px' },
+
+    footer: { background: 'transparent', borderTop: 'none', marginTop: '6px' },
+    footerActionText: { color: TEXT_DIM, fontSize: '12.5px' },
+    footerActionLink: { color: ACCENT, fontWeight: 700, fontSize: '12.5px' },
+
+    identityPreview: { background: 'rgba(255,255,255,0.04)', border: `1px solid ${LINE}` },
+    identityPreviewText: { color: ACCENT },
+    identityPreviewEditButton: { color: ACCENT },
+    otpCodeFieldInput: { borderColor: LINE_STRONG, color: ACCENT, borderRadius: '8px' },
+    alert: { borderRadius: '10px', background: 'rgba(255,107,107,0.08)' },
   },
 }
 
 const Login = () => {
   const year = new Date().getFullYear()
 
+  // Random blob layout, generated once per mount
+  const blobs = useMemo(
+    () =>
+      Array.from({ length: 6 }).map(() => ({
+        size: Math.random() * 200 + 150,
+        left: Math.random() * 80 + 10,
+        top: Math.random() * 80 + 10,
+        delay: Math.random() * -20,
+        duration: Math.random() * 15 + 15,
+      })),
+    []
+  )
+
+  const blobRefs = useRef([])
+
+  // Mouse parallax — desktop / fine pointers only, and off for reduced motion
+  useEffect(() => {
+    const finePointer = window.matchMedia('(pointer: fine)').matches
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (!finePointer || reduced) return undefined
+
+    let frame = 0
+    const onMove = (e) => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const x = e.clientX / window.innerWidth
+        const y = e.clientY / window.innerHeight
+        blobRefs.current.forEach((blob, i) => {
+          if (!blob) return
+          const speed = (i + 1) * 20
+          blob.style.marginLeft = `${x * speed}px`
+          blob.style.marginTop = `${y * speed}px`
+        })
+      })
+    }
+    document.addEventListener('mousemove', onMove)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('mousemove', onMove)
+    }
+  }, [])
+
   return (
     <div className="kl-root">
-      {/* Background: dot grid + soft indigo glows */}
-      <div className="kl-dots" aria-hidden="true" />
-      <div className="kl-glow kl-glow-top" aria-hidden="true" />
-      <div className="kl-glow kl-glow-bottom" aria-hidden="true" />
+      {/* Gooey SVG filter */}
+      <svg className="kl-svg-hidden" aria-hidden="true">
+        <defs>
+          <filter id="kl-gooey">
+            <feGaussianBlur in="SourceGraphic" stdDeviation="12" result="blur" />
+            <feColorMatrix in="blur" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 19 -9" result="goo" />
+            <feComposite in="SourceGraphic" in2="goo" operator="atop" />
+          </filter>
+        </defs>
+      </svg>
+
+      {/* Liquid mercury background */}
+      <div className="kl-stage" aria-hidden="true">
+        {blobs.map((b, i) => (
+          <div
+            key={i}
+            ref={(el) => {
+              blobRefs.current[i] = el
+            }}
+            className="kl-blob"
+            style={{
+              '--size': `${b.size}px`,
+              left: `${b.left}%`,
+              top: `${b.top}%`,
+              animationDelay: `${b.delay}s`,
+              animationDuration: `${b.duration}s`,
+            }}
+          />
+        ))}
+      </div>
+      <div className="kl-vignette" aria-hidden="true" />
 
       {/* ===== Top bar ===== */}
       <header className="kl-topbar">
         <div className="kl-status">
           <span className="kl-status-dot" />
-          Kalki Consulting · Business Portal
+          KALKI CONSULTING
         </div>
         <div className="kl-top-links">
-          <a href="mailto:prasang@kalki-consulting.com">Support</a>
-          <span className="kl-sep">|</span>
-          <a href="mailto:prasang@kalki-consulting.com" className="kl-mono">prasang@kalki-consulting.com</a>
+          <a href="mailto:prasang@kalki-consulting.com">SUPPORT</a>
+          <span className="kl-sep">/</span>
         </div>
       </header>
 
-      {/* ===== Centered card ===== */}
+      {/* ===== Auth ===== */}
       <main className="kl-main">
-        <div className="kl-card">
-          <div className="kl-card-head">
-            <div className="kl-logo">K</div>
-            <div className="kl-brand-row">
-              <h1 className="kl-brand">Kalki</h1>
-              <span className="kl-badge">INDIA</span>
-            </div>
-            <div className="kl-tagline">Business Management Portal</div>
-            <div className="kl-secure">
-              <svg width="13" height="13" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                <path fillRule="evenodd" clipRule="evenodd" d="M10 1.944A11.954 11.954 0 012.166 5C2.056 5.649 2 6.319 2 7c0 5.225 3.34 9.67 8 11.317C14.66 16.67 18 12.225 18 7c0-.682-.057-1.35-.166-2.001A11.954 11.954 0 0110 1.944zM11 14a1 1 0 11-2 0 1 1 0 012 0zm0-7a1 1 0 10-2 0v3a1 1 0 102 0V7z" />
-              </svg>
-              Secure sign-in · Budgets, expenses &amp; invoicing
-            </div>
+        <div className="kl-auth">
+          <header className="kl-head">
+            <span className="kl-brand-id">Business Portal · India</span>
+            <h1>
+              KALKI
+              <br />
+              CONSULTING
+            </h1>
+            <p className="kl-sub">Budgets, expenses &amp; invoicing — sign in to continue.</p>
+          </header>
+
+          <div className="kl-clerk">
+            <SignIn routing="hash" appearance={clerkAppearance} />
           </div>
 
-          <div className="kl-welcome">
-            <h2>Welcome back</h2>
-            <p>Sign in to manage your budgets, track expenses, and stay on top of your finances.</p>
-          </div>
-
-          <SignIn routing="hash" appearance={clerkAppearance} />
-
-          <div className="kl-card-foot">
-            <span className="kl-foot-pill">
-              <span className="kl-foot-dot" />
-              Access is by invitation · ask your admin if you can't sign in
-            </span>
+          <div className="kl-note">
+            <span className="kl-note-dot" />
+            Access by invitation · ask your admin if you can't sign in
           </div>
         </div>
       </main>
 
       {/* ===== Footer ===== */}
       <footer className="kl-footer">
-        <div className="kl-footer-in">
-          <span className="kl-copy">&copy; {year} Kalki Consulting, Bhopal</span>
-          <div className="kl-footer-links">
-            <span>Privacy Policy</span>
-            <a href="mailto:prasang@kalki-consulting.com">Contact</a>
-          </div>
+        <span>&copy; {year} Kalki Consulting, Bhopal</span>
+        <div className="kl-footer-links">
+          <span>PRIVACY</span>
+          <a href="mailto:prasang@kalki-consulting.com">CONTACT</a>
         </div>
       </footer>
 
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500&display=swap');
-        html, body, #root { margin: 0; padding: 0; min-height: 100%; }
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800&family=Space+Mono&display=swap');
+        html, body, #root { margin: 0; padding: 0; min-height: 100%; background: ${BG}; }
 
-        .kl-root, .kl-root * { box-sizing: border-box; }
+        .kl-root, .kl-root * { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
         .kl-root {
-          position: relative; min-height: 100vh; width: 100%; overflow-x: hidden;
-          display: flex; flex-direction: column; justify-content: space-between;
-          background: #f8fafc; color: ${INK};
+          position: relative;
+          min-height: 100vh;
+          min-height: 100dvh;
+          width: 100%;
+          overflow-x: hidden;
+          display: flex;
+          flex-direction: column;
+          background: ${BG};
+          color: ${ACCENT};
           font-family: 'Inter', system-ui, -apple-system, sans-serif;
-          -webkit-font-smoothing: antialiased;
         }
 
-        /* ---- background ---- */
-        .kl-dots {
-          position: fixed; inset: 0; pointer-events: none; z-index: 0; opacity: .6;
-          background-image: radial-gradient(rgba(99,102,241,0.15) 1px, transparent 1px);
-          background-size: 28px 28px;
+        .kl-svg-hidden { position: absolute; width: 0; height: 0; }
+
+        /* ---- liquid background ---- */
+        .kl-stage {
+          position: fixed; inset: 0; z-index: 0; pointer-events: none;
+          filter: url('#kl-gooey');
+          opacity: .6;
         }
-        .kl-glow { position: fixed; pointer-events: none; z-index: 0; border-radius: 50%; filter: blur(64px); }
-        .kl-glow-top {
-          top: -160px; left: 50%; transform: translateX(-50%); width: 700px; height: 500px;
-          background: linear-gradient(45deg, rgba(165,180,252,.30), rgba(233,213,255,.25), rgba(186,230,253,.30));
+        .kl-blob {
+          position: absolute;
+          width: var(--size); height: var(--size);
+          background: linear-gradient(135deg, ${MERCURY}, #888);
+          border-radius: 50%;
+          filter: blur(20px);
+          animation: klFloat 20s infinite alternate ease-in-out;
+          box-shadow: inset -10px -10px 20px rgba(0,0,0,.5), 10px 10px 30px rgba(255,255,255,.2);
+          transition: margin .1s ease-out;
+          will-change: transform;
         }
-        .kl-glow-bottom { bottom: -160px; right: 40px; width: 550px; height: 450px; background: rgba(199,210,254,.25); }
+        @keyframes klFloat {
+          0%   { transform: translate(0, 0) scale(1); }
+          33%  { transform: translate(10vw, 20vh) scale(1.2); }
+          66%  { transform: translate(-5vw, 10vh) scale(.8); }
+          100% { transform: translate(5vw, -10vh) scale(1.1); }
+        }
+        .kl-vignette {
+          position: fixed; inset: 0; z-index: 1; pointer-events: none;
+          background: radial-gradient(ellipse at center, rgba(5,5,5,.15) 0%, rgba(5,5,5,.75) 75%);
+        }
 
         /* ---- top bar ---- */
         .kl-topbar {
-          position: relative; z-index: 2; width: 100%; max-width: 1040px; margin: 0 auto;
-          padding: 24px 20px 0; display: flex; align-items: center; justify-content: space-between; gap: 12px;
-          font-size: 12.5px; color: #64748b;
+          position: relative; z-index: 2;
+          width: 100%; max-width: 1100px; margin: 0 auto;
+          padding: 24px 28px 0;
+          display: flex; align-items: center; justify-content: space-between; gap: 12px;
+          font-family: ${MONO}; font-size: 10.5px; letter-spacing: 2px; color: ${TEXT_DIM};
         }
-        .kl-status { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; color: ${MUTED}; }
-        .kl-status-dot { width: 8px; height: 8px; border-radius: 50%; background: #10b981; animation: klPulse 1.8s ease-in-out infinite; }
-        @keyframes klPulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
-        .kl-top-links { display: flex; align-items: center; gap: 14px; }
-        .kl-top-links a { color: #64748b; text-decoration: none; transition: color .15s; }
-        .kl-top-links a:hover { color: ${INDIGO}; }
-        .kl-sep { color: ${BORDER_DARK}; }
-        .kl-mono {
-          font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px;
-          background: rgba(255,255,255,.7); border: 1px solid ${BORDER}; border-radius: 7px; padding: 3px 8px;
+        .kl-status { display: inline-flex; align-items: center; gap: 10px; }
+        .kl-status-dot {
+          width: 7px; height: 7px; border-radius: 50%; background: ${MERCURY};
+          box-shadow: 0 0 10px ${MERCURY}; animation: klPulse 1.8s ease-in-out infinite;
         }
+        @keyframes klPulse { 0%,100% { opacity: 1 } 50% { opacity: .3 } }
+        .kl-top-links { display: flex; align-items: center; gap: 12px; }
+        .kl-top-links a { color: ${TEXT_DIM}; text-decoration: none; transition: color .3s; letter-spacing: 1px; }
+        .kl-top-links a:hover { color: ${ACCENT}; }
+        .kl-sep { opacity: .4; }
 
-        /* ===== Keep every Clerk block inside the card width ===== */
-        .kalki-card .cl-rootBox,
-        .kalki-card .cl-cardBox,
-        .kalki-card .cl-card,
-        .kalki-card .cl-main,
-        .kalki-card .cl-form,
-        .kalki-card .cl-footer,
-        .kalki-card .cl-socialButtons,
-        .kalki-card .cl-formFieldRow,
-        .kalki-card .cl-formField,
-        .kalki-card .cl-dividerRow {
-          width: 100% !important;
-          min-width: 0 !important;
-          max-width: 100% !important;
-          box-sizing: border-box !important;
-          margin-left: 0 !important;
-          margin-right: 0 !important;
+        /* ---- auth container ---- */
+        .kl-main {
+          position: relative; z-index: 2; flex: 1;
+          display: flex; align-items: center; justify-content: center;
+          padding: 32px 20px;
         }
-        .kalki-card .cl-cardBox {
-          box-shadow: none !important;
-          border: none !important;
-          border-radius: 0 !important;
-          overflow: visible !important;
+        .kl-auth { width: 100%; max-width: 440px; padding: 40px; }
+
+        .kl-head { margin-bottom: 44px; }
+        .kl-brand-id {
+          display: block; margin-bottom: 10px;
+          font-family: ${MONO}; font-size: 10px; letter-spacing: 4px; text-transform: uppercase; color: ${TEXT_DIM};
         }
-        .kalki-card .cl-card { padding: 0 !important; gap: 20px; }
-
-        /* Label sits flush above its input, never clipped */
-        .kalki-card .cl-formFieldLabelRow { padding: 0 !important; margin: 0 0 6px !important; }
-        .kalki-card .cl-formFieldLabel { display: block; white-space: nowrap; overflow: visible; }
-
-        /* Inputs and buttons share the exact same width */
-        .kalki-card .cl-formFieldInput,
-        .kalki-card .cl-formButtonPrimary,
-        .kalki-card .cl-socialButtonsBlockButton {
-          width: 100% !important;
-          box-sizing: border-box !important;
-          margin: 0 !important;
+        .kl-head h1 {
+          margin: 0 0 0 -4px;
+          font-weight: 800; font-size: 3rem; line-height: .9; letter-spacing: -2px;
         }
+        .kl-sub { margin: 16px 0 0; font-size: 13.5px; line-height: 1.5; color: ${TEXT_DIM}; font-weight: 300; }
 
-        /* "Last used" badge: keep it inside the button instead of hanging off the edge */
-        .kalki-card .cl-socialButtonsBlockButton { position: relative; }
-        .kalki-card [class*="lastAuthenticationStrategyBadge"] {
-          position: absolute !important;
-          top: -9px !important;
-          right: 10px !important;
-          background: #ffffff !important;
-        }
-
-        .kalki-card .cl-footer { border-top: none !important; padding: 0 !important; }
-
-        .kalki-copyright {
-          position: absolute;
-          bottom: 16px; left: 0; right: 0;
-          text-align: center;
-          font-size: 11px; color: #9a9a9a; font-weight: 500;
-          z-index: 3;
-        }
-        .kl-secure svg { color: ${INDIGO}; flex-shrink: 0; }
-
-        .kl-welcome { margin: 24px 0 18px; padding-top: 20px; border-top: 1px solid #f1f5f9; }
-        .kl-welcome h2 { margin: 0 0 4px; font-size: 18px; font-weight: 800; letter-spacing: -.02em; color: ${INK}; }
-        .kl-welcome p { margin: 0; font-size: 13px; line-height: 1.5; color: #64748b; }
-
-        .kl-card-foot { margin-top: 20px; padding-top: 14px; border-top: 1px solid #f1f5f9; text-align: center; }
-        .kl-foot-pill {
-          display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 999px;
-          background: rgba(241,245,249,.7); border: 1px solid ${BORDER}; font-size: 11.5px; font-weight: 500; color: #64748b;
-        }
-        .kl-foot-dot { width: 6px; height: 6px; border-radius: 50%; background: #10b981; flex-shrink: 0; }
-
-        /* ---- keep every Clerk block inside the card width ---- */
-        .kl-card .cl-rootBox,
-        .kl-card .cl-cardBox,
-        .kl-card .cl-card,
-        .kl-card .cl-main,
-        .kl-card .cl-form,
-        .kl-card .cl-footer,
-        .kl-card .cl-socialButtons,
-        .kl-card .cl-formFieldRow,
-        .kl-card .cl-formField,
-        .kl-card .cl-dividerRow {
+        /* ---- Clerk: keep everything inside the column ---- */
+        .kl-clerk .cl-rootBox,
+        .kl-clerk .cl-cardBox,
+        .kl-clerk .cl-card,
+        .kl-clerk .cl-main,
+        .kl-clerk .cl-form,
+        .kl-clerk .cl-footer,
+        .kl-clerk .cl-socialButtons,
+        .kl-clerk .cl-formFieldRow,
+        .kl-clerk .cl-formField,
+        .kl-clerk .cl-dividerRow {
           width: 100% !important; min-width: 0 !important; max-width: 100% !important;
-          box-sizing: border-box !important; margin-left: 0 !important; margin-right: 0 !important;
+          margin-left: 0 !important; margin-right: 0 !important;
         }
-        .kl-card .cl-cardBox { box-shadow: none !important; border: none !important; border-radius: 0 !important; overflow: visible !important; background: transparent !important; }
-        .kl-card .cl-card { padding: 0 !important; gap: 18px; background: transparent !important; }
-        .kl-card .cl-formFieldLabelRow { padding: 0 !important; margin: 0 0 7px !important; }
-        .kl-card .cl-formFieldLabel { display: block; white-space: nowrap; overflow: visible; }
-        .kl-card .cl-formFieldInput,
-        .kl-card .cl-formButtonPrimary,
-        .kl-card .cl-socialButtonsBlockButton { width: 100% !important; box-sizing: border-box !important; margin: 0 !important; }
-        .kl-card .cl-socialButtonsBlockButton { position: relative; }
-        .kl-card [class*="lastAuthenticationStrategyBadge"] {
-          position: absolute !important; top: -9px !important; right: 10px !important; background: #ffffff !important;
+        .kl-clerk .cl-cardBox { box-shadow: none !important; border: none !important; border-radius: 0 !important; overflow: visible !important; background: transparent !important; }
+        .kl-clerk .cl-card { padding: 0 !important; gap: 26px; background: transparent !important; }
+        .kl-clerk .cl-form { gap: 26px; }
+        .kl-clerk .cl-formFieldLabel { white-space: nowrap; overflow: visible; }
+        .kl-clerk .cl-formFieldInput,
+        .kl-clerk .cl-formButtonPrimary,
+        .kl-clerk .cl-socialButtonsBlockButton { width: 100% !important; margin: 0 !important; }
+        .kl-clerk .cl-footer { border-top: none !important; padding: 0 !important; background: transparent !important; }
+        .kl-clerk .cl-footer > div { background: transparent !important; }
+
+        /* Mercury slide on focus — same as the original form-group */
+        .kl-clerk .cl-formField { transition: transform .4s cubic-bezier(.2,1,.3,1); }
+        .kl-clerk .cl-formField:focus-within { transform: translateX(10px); }
+
+        /* Prevent iOS zoom on input focus */
+        .kl-clerk input { font-size: 17px !important; }
+
+        /* "Last used" badge on social button */
+        .kl-clerk .cl-socialButtonsBlockButton { position: relative; }
+        .kl-clerk [class*="lastAuthenticationStrategyBadge"] {
+          position: absolute !important; top: -9px !important; right: 14px !important;
+          background: ${BG} !important; color: ${TEXT_DIM} !important; border: 1px solid ${LINE} !important;
         }
-        .kl-card .cl-footer { border-top: none !important; padding: 0 !important; background: transparent !important; }
+
+        /* ---- invitation note ---- */
+        .kl-note {
+          margin-top: 34px; display: flex; align-items: center; gap: 10px;
+          font-family: ${MONO}; font-size: 10px; letter-spacing: .5px; line-height: 1.5;
+          color: ${TEXT_DIM}; text-transform: uppercase;
+        }
+        .kl-note-dot { width: 5px; height: 5px; border-radius: 50%; background: ${MERCURY}; flex-shrink: 0; }
 
         /* ---- footer ---- */
-        .kl-footer { position: relative; z-index: 2; border-top: 1px solid rgba(226,232,240,.6); background: rgba(255,255,255,.35); backdrop-filter: blur(4px); }
-        .kl-footer-in {
-          max-width: 1040px; margin: 0 auto; padding: 18px 20px; display: flex; align-items: center; justify-content: space-between;
-          gap: 10px; flex-wrap: wrap; font-size: 12.5px; color: #64748b;
+        .kl-footer {
+          position: relative; z-index: 2;
+          width: 100%; max-width: 1100px; margin: 0 auto;
+          padding: 20px 28px 24px;
+          display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+          font-family: ${MONO}; font-size: 10px; letter-spacing: 1px; color: rgba(255,255,255,.35);
         }
-        .kl-copy { color: ${LIGHT}; }
-        .kl-footer-links { display: flex; gap: 20px; }
-        .kl-footer-links a { color: #64748b; text-decoration: none; }
-        .kl-footer-links a:hover { color: ${INDIGO}; }
+        .kl-footer-links { display: flex; gap: 22px; }
+        .kl-footer-links a { color: ${TEXT_DIM}; text-decoration: none; transition: color .3s; }
+        .kl-footer-links a:hover { color: ${ACCENT}; }
 
-        @media (max-width: 560px) {
-          .kl-card { padding: 28px 20px 22px; border-radius: 22px; }
-          .kl-mono { display: none; }
-          .kl-sep { display: none; }
-          .kl-footer-in { justify-content: center; text-align: center; }
+        /* ===== Tablet ===== */
+        @media (max-width: 768px) {
+          .kl-auth { padding: 24px 8px; }
+          .kl-blob { width: calc(var(--size) * .7); height: calc(var(--size) * .7); }
+        }
+
+        /* ===== Phone ===== */
+        @media (max-width: 480px) {
+          .kl-topbar { padding: 18px 20px 0; font-size: 9.5px; letter-spacing: 1.5px; }
+          .kl-hide-sm, .kl-sep { display: none; }
+          .kl-main { align-items: flex-start; padding: 28px 20px 16px; }
+          .kl-auth { padding: 8px 0; }
+          .kl-head { margin-bottom: 32px; }
+          .kl-head h1 { font-size: 2.5rem; letter-spacing: -1.5px; }
+          .kl-clerk .cl-card, .kl-clerk .cl-form { gap: 22px; }
+          .kl-clerk .cl-formField:focus-within { transform: translateX(6px); }
+          .kl-footer { justify-content: center; text-align: center; padding: 16px 20px calc(20px + env(safe-area-inset-bottom)); }
+          /* SVG gooey filter is costly on phones — keep the soft blur only */
+          .kl-stage { filter: none; opacity: .45; }
+          .kl-blob { width: calc(var(--size) * .55); height: calc(var(--size) * .55); filter: blur(28px); }
+        }
+
+        /* ===== Reduced motion ===== */
+        @media (prefers-reduced-motion: reduce) {
+          .kl-blob, .kl-status-dot { animation: none; }
+          .kl-clerk .cl-formField:focus-within { transform: none; }
         }
       `}</style>
     </div>

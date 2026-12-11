@@ -173,7 +173,7 @@ const Icon = {
 }
 
 const STF_STYLES = `
-  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap');
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap');
   .stf-page, .stf-page * , .stf-overlay * { box-sizing: border-box; }
   .stf-page {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; color: #1e293b;
@@ -400,10 +400,118 @@ const STF_STYLES = `
     .stf-modal-foot { flex-direction: column; align-items: stretch; }
     .stf-foot-btns .stf-btn { flex: 1; }
   }
+
+  /* ═════════ MOBILE VIEW (phones only, ≤ 640px) — laptop layout is untouched ═════════ */
+  .stf-page.stf-m-page { background: #f8f9ff; padding: 20px 16px 96px; }
+  .stf-m-h { font-family: 'Plus Jakarta Sans', 'Inter', sans-serif; }
+  .stf-m-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 20px; }
+  .stf-m-title { font-size: 20px; font-weight: 700; color: #0b1c30; margin: 0; letter-spacing: -0.2px; }
+  .stf-m-head-btns { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .stf-m-btn {
+    display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 11px; border-radius: 8px;
+    font-family: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
+  }
+  .stf-m-btn.ghost { background: #fff; border: 1px solid #c7c4d7; color: #0b1c30; }
+  .stf-m-btn.ghost svg { color: #464554; }
+  .stf-m-btn.dark { background: #000; border: 1px solid #000; color: #fff; }
+  .stf-m-btn:disabled { opacity: 0.5; }
+
+  .stf-m-strip {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    background: #4338ca; color: #fff; border-radius: 12px; padding: 14px 20px; margin-bottom: 20px;
+  }
+  .stf-m-strip-text { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; line-height: 18px; }
+  .stf-m-strip-text b { font-weight: 600; }
+  .stf-m-strip-text .sep, .stf-m-strip-text .soft { color: #c1beff; }
+  .stf-m-fy { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,0.1); font-size: 11px; font-weight: 600; }
+  .stf-m-fy i { width: 6px; height: 6px; border-radius: 50%; background: #4edea3; display: inline-block; }
+
+  .stf-m-search { position: relative; margin-bottom: 20px; }
+  .stf-m-search .ico { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: #464554; display: flex; pointer-events: none; }
+  .stf-m-search input {
+    width: 100%; height: 44px; padding: 0 36px 0 42px; border: 1px solid #c7c4d7; border-radius: 12px; background: #fff;
+    font-family: inherit; font-size: 14px; color: #0b1c30; outline: none; -webkit-appearance: none;
+  }
+  .stf-m-search input::placeholder { color: #777586; }
+  .stf-m-search input:focus { border-color: #4338ca; box-shadow: 0 0 0 3px rgba(67,56,202,0.14); }
+  .stf-m-search .clear { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; border: none; border-radius: 6px; background: #eff4ff; color: #464554; font-size: 15px; line-height: 1; cursor: pointer; }
+
+  .stf-m-chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px 20px; padding: 0 16px 2px; scrollbar-width: none; }
+  .stf-m-chips::-webkit-scrollbar { display: none; }
+  .stf-m-chip {
+    flex-shrink: 0; height: 34px; padding: 0 14px; border-radius: 999px; border: 1px solid #c7c4d7; background: #fff;
+    color: #0b1c30; font-family: inherit; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap;
+  }
+  .stf-m-chip.on { background: #4338ca; border-color: #4338ca; color: #fff; font-weight: 600; }
+
+  .stf-m-list { display: grid; grid-template-columns: 1fr; gap: 16px; }
+  .stf-m-card { background: #fff; border: 1px solid #c7c4d7; border-radius: 12px; padding: 20px; }
+  .stf-m-card:active { background: #fafbff; }
+  .stf-m-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  .stf-m-who { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .stf-m-avatar { width: 44px; height: 44px; border-radius: 50%; background: #e3dfff; color: #4338ca; display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 700; flex-shrink: 0; }
+  .stf-m-name-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+  .stf-m-name { font-size: 16px; font-weight: 600; line-height: 22px; color: #0b1c30; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .stf-m-id { padding: 2px 8px; border-radius: 4px; background: #eff4ff; color: #464554; font-size: 11px; font-weight: 600; letter-spacing: 0.3px; white-space: nowrap; }
+  .stf-m-role { font-size: 13px; line-height: 20px; color: #464554; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stf-m-status { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; flex-shrink: 0; white-space: nowrap; }
+  .stf-m-status i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+  .stf-m-status.active { background: rgba(111,251,190,0.4); color: #005236; }
+  .stf-m-status.active i { background: #005e3f; }
+  .stf-m-status.inactive { background: #ffdad6; color: #93000a; }
+  .stf-m-status.inactive i { background: #ba1a1a; }
+  .stf-m-status.default { background: #eff4ff; color: #464554; }
+  .stf-m-status.default i { background: #777586; }
+
+  .stf-m-rows { padding-top: 12px; border-top: 1px solid rgba(199,196,215,0.5); display: flex; flex-direction: column; gap: 8px; }
+  .stf-m-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 22px; }
+  .stf-m-row .k { font-size: 12px; color: #464554; flex-shrink: 0; }
+  .stf-m-row .v { font-size: 12.5px; color: #0b1c30; text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stf-m-row a.v { color: #4338ca; text-decoration: none; }
+  .stf-m-dept { padding: 2px 10px; border-radius: 999px; background: rgba(218,226,253,0.6); color: #3f465c; font-size: 11px; font-weight: 600; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .stf-m-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; padding-top: 10px; border-top: 1px solid rgba(199,196,215,0.5); }
+  .stf-m-foot .stf-link { font-size: 13px; }
+  .stf-m-card .stf-detail { padding: 14px 0 0; margin-top: 12px; border-top: 1px dashed #c7c4d7; }
+  .stf-m-card .stf-detail-grid { grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+
+  .stf-m-state { background: #fff; border: 1px solid #c7c4d7; border-radius: 12px; }
+  .stf-m-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 20px; }
+  .stf-m-pager span { font-size: 13px; color: #464554; }
+  .stf-m-pager span b { color: #0b1c30; }
+
+  /* Edit popup slides up from the bottom on phones */
+  @media (max-width: 640px) {
+    .stf-overlay { align-items: flex-end; padding: 0; }
+    .stf-modal { max-height: 94vh; border-radius: 20px 20px 0 0; }
+    .stf-modal-head { padding: 16px 18px; }
+    .stf-modal-body { padding: 4px 18px 18px; }
+    .stf-modal-foot { padding: 14px 18px calc(14px + env(safe-area-inset-bottom)); }
+    .stf-input { font-size: 16px; } /* stops iOS zooming into the field */
+    .stf-toast { bottom: calc(20px + env(safe-area-inset-bottom)); max-width: calc(100% - 32px); }
+  }
 `
+
+// Phones only. Laptops and tablets keep the original layout.
+const MOBILE_QUERY = '(max-width: 640px)'
+const useIsMobile = () => {
+  const [isMobile, setIsMobile] = useState(
+    () => typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(MOBILE_QUERY).matches
+  )
+  useEffect(() => {
+    if (!window.matchMedia) return undefined
+    const mq = window.matchMedia(MOBILE_QUERY)
+    const update = () => setIsMobile(mq.matches)
+    update()
+    mq.addEventListener ? mq.addEventListener('change', update) : mq.addListener(update)
+    return () => { mq.removeEventListener ? mq.removeEventListener('change', update) : mq.removeListener(update) }
+  }, [])
+  return isMobile
+}
 
 const Staff = () => {
   const navigate = useNavigate()
+  const isMobile = useIsMobile()
   const [records, setRecords] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -735,10 +843,123 @@ const Staff = () => {
     </div>
   )
 
+  // ─── Mobile view (phones only) ───
+  const mobileView = !isMobile ? null : (
+    <>
+      <div className="stf-m-head">
+        <h1 className="stf-m-title stf-m-h">Staff</h1>
+        <div className="stf-m-head-btns">
+          <button className="stf-m-btn ghost" onClick={exportCSV} disabled={filtered.length === 0} title="Download the staff shown below as CSV">
+            {Icon.dl} Export
+          </button>
+          <button className="stf-m-btn dark" onClick={() => navigate('/staffform')}>+ Add Staff</button>
+        </div>
+      </div>
+
+      <div className="stf-m-strip">
+        <div className="stf-m-strip-text">
+          <b>{kpi.total} Member{kpi.total !== 1 ? 's' : ''}</b>
+          <span className="sep">•</span>
+          <b>{departments.length} Department{departments.length !== 1 ? 's' : ''}</b>
+          <span className="sep">•</span>
+          <span className="soft">Payroll {'₹' + kpi.payroll.toLocaleString('en-IN')}/mo</span>
+        </div>
+        <span className="stf-m-fy"><i />{fyText.replace('-', '–')}</span>
+      </div>
+
+      <div className="stf-m-search">
+        <span className="ico">{Icon.search}</span>
+        <input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search by name, ID, role, department, or email..." aria-label="Search staff" />
+        {search && <button className="clear" onClick={() => setSearch('')} aria-label="Clear search">×</button>}
+      </div>
+
+      {departments.length > 0 && (
+        <div className="stf-m-chips" role="group" aria-label="Filter by department">
+          <button className={`stf-m-chip${deptFilter === 'all' ? ' on' : ''}`} onClick={() => setDeptFilter('all')}>All</button>
+          {departments.map(d => (
+            <button key={d.name} className={`stf-m-chip${deptFilter === d.name ? ' on' : ''}`} onClick={() => setDeptFilter(deptFilter === d.name ? 'all' : d.name)}>
+              {d.name}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="stf-state stf-m-state"><span className="stf-spin" /> Loading staff…</div>
+      ) : error ? (
+        <div className="stf-state stf-m-state stf-err">{error} <button className="stf-btn ghost small" onClick={fetchRecords}>Try again</button></div>
+      ) : records.length === 0 ? (
+        <div className="stf-state stf-m-state">No staff added yet. Tap "+ Add Staff" to create one.</div>
+      ) : filtered.length === 0 ? (
+        <div className="stf-state stf-m-state">
+          No staff match.{' '}
+          <button className="stf-link" onClick={() => { setSearch(''); setDeptFilter('all'); setStatusFilter('all') }}>Clear filters</button>
+        </div>
+      ) : (
+        <div className="stf-m-list">
+          {pageRows.map(r => {
+            const isOpen = expandedId === r._id
+            return (
+              <article key={r._id} className="stf-m-card">
+                <div className="stf-m-top">
+                  <div className="stf-m-who">
+                    <span className="stf-m-avatar stf-m-h">{initialsOf(r)}</span>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="stf-m-name-row">
+                        <span className="stf-m-name stf-m-h">{`${r.firstName || ''} ${r.lastName || ''}`.trim() || '—'}</span>
+                        {r.employeeId && <span className="stf-m-id">{r.employeeId}</span>}
+                      </div>
+                      <div className="stf-m-role">{r.designation || r.employmentType || '—'}</div>
+                    </div>
+                  </div>
+                  {r.employeeStatus && <span className={`stf-m-status ${statusClass(r.employeeStatus)}`}><i />{r.employeeStatus}</span>}
+                </div>
+                <div className="stf-m-rows">
+                  <div className="stf-m-row">
+                    <span className="k">Department</span>
+                    {r.department ? <span className="stf-m-dept">{r.department}</span> : <span className="v stf-muted">—</span>}
+                  </div>
+                  <div className="stf-m-row">
+                    <span className="k">Email</span>
+                    {r.email ? <a className="v" href={`mailto:${r.email}`}>{r.email}</a> : <span className="v stf-muted">—</span>}
+                  </div>
+                  {r.workPhoneNumber && (
+                    <div className="stf-m-row">
+                      <span className="k">Phone</span>
+                      <a className="v" href={`tel:${r.workPhoneNumber}`}>{r.workPhoneNumber}</a>
+                    </div>
+                  )}
+                  <div className="stf-m-row">
+                    <span className="k">Joined</span>
+                    <span className="v">{formatDate(r.dateOfJoining)}</span>
+                  </div>
+                </div>
+                <div className="stf-m-foot">
+                  <button className="stf-link" onClick={() => setExpandedId(isOpen ? null : r._id)}>{isOpen ? 'Hide details' : 'All details'}</button>
+                  <RowActions r={r} />
+                </div>
+                {isOpen && <Details r={r} />}
+              </article>
+            )
+          })}
+        </div>
+      )}
+
+      {!loading && !error && filtered.length > PAGE_SIZE && (
+        <div className="stf-m-pager">
+          <button className="stf-page-btn" disabled={safePage <= 1} onClick={() => setPage(safePage - 1)}>Previous</button>
+          <span>Page <b>{safePage}</b> of <b>{pageCount}</b></span>
+          <button className="stf-page-btn" disabled={safePage >= pageCount} onClick={() => setPage(safePage + 1)}>Next</button>
+        </div>
+      )}
+    </>
+  )
+
   return (
-    <div className="stf-page">
+    <div className={`stf-page${isMobile ? ' stf-m-page' : ''}`}>
       <style>{STF_STYLES}</style>
 
+      {isMobile ? mobileView : (<>
       {/* ─── Header ─── */}
       <div className="stf-head">
         <div>
@@ -956,6 +1177,8 @@ const Staff = () => {
           </div>
         )}
       </div>
+
+      </>)}
 
       {editing && (
         <div className="stf-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeEdit() }}>

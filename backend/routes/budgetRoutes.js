@@ -8,10 +8,54 @@ const { getAuth } = require("@clerk/express");
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const POOLS = ["Home", "Office"];
 
+// ─── One-time database repair ───
+// An old unique index on { fyStartYear, month } (without userId) allowed only ONE
+// budget row per month in the whole database, so saving failed with
+// "E11000 duplicate key ... index: fyStartYear_1_month_1".
+// This drops that index and makes the unique key { userId, fyStartYear, month }.
+// Runs once per server start, on the first budget request.
+let indexRepair = null;
+const repairBudgetIndexes = () => {
+  if (!indexRepair) {
+    indexRepair = (async () => {
+      const indexes = await Budget.collection.indexes();
+      for (const idx of indexes) {
+        const keys = Object.keys(idx.key || {});
+        if (idx.unique && keys.includes("fyStartYear") && keys.includes("month") && !keys.includes("userId")) {
+          await Budget.collection.dropIndex(idx.name);
+          console.log(`[budget] dropped old unique index ${idx.name}`);
+        }
+      }
+      await Budget.collection.createIndex(
+        { userId: 1, fyStartYear: 1, month: 1 },
+        { unique: true, name: "userId_1_fyStartYear_1_month_1" }
+      );
+    })().catch((err) => {
+      indexRepair = null; // try again on the next request
+      throw err;
+    });
+  }
+  return indexRepair;
+};
+
+// Rows saved before budgets had a userId belong to nobody, so the app never
+// showed them. Give them to the signed-in user (only rows with no userId).
+const claimOrphanBudgets = (userId) =>
+  Budget.updateMany(
+    { $or: [{ userId: { $exists: false } }, { userId: null }, { userId: "" }] },
+    { $set: { userId } }
+  );
+
+const prepare = async (userId) => {
+  await repairBudgetIndexes();
+  await claimOrphanBudgets(userId);
+};
+
 // ─── GET ALL BUDGETS (optionally filtered by FY) ───
 router.get("/all", async (req, res) => {
   try {
     const { userId } = getAuth(req);
+    await prepare(userId);
     const { fyStartYear } = req.query;
     const filter = { userId };
     if (fyStartYear !== undefined) filter.fyStartYear = Number(fyStartYear);
@@ -27,6 +71,7 @@ router.get("/all", async (req, res) => {
 router.patch("/set", async (req, res) => {
   try {
     const { userId } = getAuth(req);
+    await prepare(userId);
     const { fyStartYear, month, year, homeDeposit, officeDeposit } = req.body;
     if (fyStartYear === undefined || !month || year === undefined) {
       return res.status(400).json({ message: "fyStartYear, month and year are required." });
@@ -58,6 +103,7 @@ router.patch("/set", async (req, res) => {
 router.patch("/adjust", async (req, res) => {
   try {
     const { userId } = getAuth(req);
+    await prepare(userId);
     const { fyStartYear, month, year, pool, delta } = req.body;
     if (fyStartYear === undefined || !month || year === undefined) {
       return res.status(400).json({ message: "fyStartYear, month and year are required." });
@@ -84,13 +130,21 @@ router.patch("/adjust", async (req, res) => {
       { new: true, upsert: true, setDefaultsOnInsert: true }
     );
 
+    // Safety check: if the Budget model doesn't define homeDeposit/officeDeposit,
+    // Mongoose silently drops the $inc and nothing is saved. Say so clearly.
+    if (!updated || typeof updated[field] !== "number") {
+      return res.status(500).json({
+        message: `Budget was not saved: the Budget model has no "${field}" number field. Add homeDeposit and officeDeposit to models/budget.js.`,
+      });
+    }
+
     // Log the movement for the dated ledger.
-    await BudgetLedger.create({
+    const ledger = await BudgetLedger.create({
       userId, fyStartYear: Number(fyStartYear), month, year: Number(year),
       pool, amount: incVal, date: new Date(),
     });
 
-    res.status(200).json({ message: "Budget adjusted.", budget: updated });
+    res.status(200).json({ message: "Budget adjusted.", budget: updated, ledger });
   } catch (err) {
     res.status(500).json({ message: "Failed adjusting budget.", error: err.message });
   }

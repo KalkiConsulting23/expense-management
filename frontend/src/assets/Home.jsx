@@ -9,7 +9,7 @@ import * as d3 from 'd3'
 //    • This month's expenses + Home/Office pools → Expense › Month View
 //    • Billed / collected                         → Project Tracker (monthly breakdowns)
 //    • Sales                                      → Sales
-//    • Recent invoices                            → Invoices
+//    • Recent invoices                            → InvoicesF
 //    • Who's in today                             → Attendance
 // ─────────────────────────────────────────────────────────────
 
@@ -415,7 +415,7 @@ const Home = () => {
     return () => { cancelled = true }
   }, [calYr, monthIdx])
 
-  // Close the Quick Entry menu on outside click
+// Close the Quick Entry menu on outside click
   useEffect(() => {
     if (!quickOpen) return
     const close = (e) => { if (quickRef.current && !quickRef.current.contains(e.target)) setQuickOpen(false) }

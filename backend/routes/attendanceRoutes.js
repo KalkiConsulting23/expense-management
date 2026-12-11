@@ -1,12 +1,18 @@
 const express = require('express')
-const router = express.Router()
+const mongoose = require('mongoose')
+const router = express.Router()      // admin routes      → mounted at /api/attendance (admin only)
+const staffRouter = express.Router() // staff's own routes → mounted at /api (any signed-in staff member)
 const Attendance = require('../models/attendance')
 const Holiday = require('../models/holiday')
 const Project = require('../models/project')
 const ProjectAttendance = require('../models/projectAttendance')
 const { PROJECT_STATUSES, projectDaysToObject } = require('../models/projectAttendance')
-const { getAuth } = require('@clerk/express')
-const { ATTENDANCE_STATUSES, normalizeStatus } = require('../models/attendance')
+const { getAuth, clerkClient } = require('@clerk/express')
+const {
+  ATTENDANCE_STATUSES, normalizeStatus,
+  AttendanceAccess, ACCESS_SCOPES, MAX_VALID_DAYS, istToday, addDays, endOfIstDay, accessWindow,
+  getActiveAccess, canStaffMarkDay,
+} = require('../models/attendance')
 
 const isValidId = (id) => /^[0-9a-fA-F]{24}$/.test(id)
 
@@ -62,17 +68,19 @@ router.get('/month', async (req, res) => {
       return res.status(400).json({ error: 'year and month are required' })
     }
 
-    const [attendance, holidays, projects, projectAttendance] = await Promise.all([
+    const [attendance, holidays, projects, projectAttendance, access] = await Promise.all([
       Attendance.find({ userId, year, month }),
       Holiday.find({ userId, year, month }),
       projectsForMonth(userId, year, month),
       ProjectAttendance.find({ userId, year, month }),
+      AttendanceAccess.find({ userId, expiresAt: { $gt: new Date() } }),
     ])
     res.json({
       attendance: attendance.map(toClient),
       holidays,
       projects,
       projectAttendance: projectAttendance.map(projectToClient),
+      access, // active backdate-access grants (not tied to the month shown)
     })
   } catch (err) {
     res.status(500).json({ error: err.message })
@@ -299,4 +307,174 @@ router.delete('/holiday', async (req, res) => {
   }
 })
 
+// ═══════════════════ Backdate access (admin) ═══════════════════
+
+// ─── LIST active grants ───
+router.get('/access', async (req, res) => {
+  try {
+    const { userId } = getAuth(req)
+    const access = await AttendanceAccess.find({ userId, expiresAt: { $gt: new Date() } })
+    res.json(access)
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ─── GIVE a staff member access to mark past days ───
+// Body: { staffId, scope: 'week' | 'month', validDays?: number (default 3) }
+//   week  → today and the 6 days before (31 Dec → 25–31 Dec)
+//   month → 1st of this month to today  (31 Dec → 1–31 Dec)
+//   validDays → how many days (counting today) the staff member has to use it.
+// Replaces any grant the person already has.
+router.post('/access', async (req, res) => {
+  try {
+    const { userId } = getAuth(req)
+    const { staffId, scope } = req.body
+    const validDays = req.body.validDays === undefined ? 3 : Number(req.body.validDays)
+
+    if (!isValidId(staffId)) return res.status(400).json({ error: 'Invalid staffId' })
+    if (!ACCESS_SCOPES.includes(scope)) {
+      return res.status(400).json({ error: `scope must be one of: ${ACCESS_SCOPES.join(', ')}` })
+    }
+    if (!Number.isInteger(validDays) || validDays < 1 || validDays > MAX_VALID_DAYS) {
+      return res.status(400).json({ error: `validDays must be a whole number from 1 to ${MAX_VALID_DAYS}` })
+    }
+
+    const today = istToday()
+    const { fromDate, toDate } = accessWindow(scope, today)
+    const expiresAt = endOfIstDay(addDays(today, validDays - 1))
+
+    const grant = await AttendanceAccess.findOneAndUpdate(
+      { userId, staffId },
+      { $set: { scope, fromDate, toDate, expiresAt } },
+      { new: true, upsert: true, setDefaultsOnInsert: true, runValidators: true }
+    )
+    res.status(201).json(grant)
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+// ─── REVOKE a staff member's access ───
+router.delete('/access/:staffId', async (req, res) => {
+  try {
+    const { userId } = getAuth(req)
+    const { staffId } = req.params
+    if (!isValidId(staffId)) return res.status(400).json({ error: 'Invalid staffId' })
+    const deleted = await AttendanceAccess.findOneAndDelete({ userId, staffId })
+    if (!deleted) return res.status(404).json({ error: 'No access to revoke' })
+    res.json({ message: 'Access revoked', staffId })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ═══════════════════ Backdate access (staff side) ═══════════════════
+// These are on `staffRouter`, mounted in server.js at /api WITHOUT requireAdmin
+// (the admin routes above are blocked for staff):
+//   GET   /api/my-attendance/access     → { access }  the signed-in staff member's active access (or null)
+//   PATCH /api/my-attendance/mark-past  → mark a past day inside that access
+// Marking today is unchanged and still goes through /api/my-attendance/mark.
+
+// Same rule as marking today: staff can choose only these; Leave/Absent are set by the admin
+const EMPLOYEE_CHOICES = ['present', 'halfday', 'wfh']
+const LOCKED = ['leave', 'absent']
+
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+// Clerk user → email addresses (cached for 5 minutes to avoid calling Clerk on every request)
+const emailCache = new Map()
+const emailsFor = async (userId) => {
+  const hit = emailCache.get(userId)
+  if (hit && hit.until > Date.now()) return hit.emails
+  const user = await clerkClient.users.getUser(userId)
+  const emails = (user.emailAddresses || []).map(e => String(e.emailAddress || '').trim().toLowerCase()).filter(Boolean)
+  emailCache.set(userId, { emails, until: Date.now() + 5 * 60 * 1000 })
+  return emails
+}
+
+// The signed-in person's Staff record (staff are found by their email, same as the rest of the app)
+const findMyStaff = async (userId) => {
+  const Staff = mongoose.model('Staff') // registered by your Staff model
+  const emails = await emailsFor(userId)
+  if (!emails.length) return null
+  return Staff.findOne({
+    $or: emails.map(e => ({ email: new RegExp(`^${escapeRegex(e)}$`, 'i') })),
+  })
+}
+
+// Signed in + is a staff member → req.staff
+const requireStaff = async (req, res, next) => {
+  try {
+    const { userId } = getAuth(req)
+    if (!userId) return res.status(401).json({ error: 'Please sign in' })
+    const staff = await findMyStaff(userId)
+    if (!staff) return res.status(403).json({ error: 'Only staff members can do this' })
+    req.staff = staff
+    next()
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+}
+
+// ─── GET my active past-day access ───
+staffRouter.get('/my-attendance/access', requireStaff, async (req, res) => {
+  try {
+    const access = await getActiveAccess(req.staff.userId, req.staff._id)
+    res.json({ access: access || null })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ─── MARK a past day (needs access from the admin) ───
+// Body: { year, month (0–11), day, status: 'present' | 'halfday' | 'wfh' }
+staffRouter.patch('/my-attendance/mark-past', requireStaff, async (req, res) => {
+  try {
+    const staff = req.staff
+    const ownerId = staff.userId // the admin / company the staff member belongs to
+    const y = Number(req.body.year), m = Number(req.body.month), d = Number(req.body.day)
+    const status = normalizeStatus(req.body.status)
+
+    if (!Number.isInteger(y) || !Number.isInteger(m) || m < 0 || m > 11 || !Number.isInteger(d)) {
+      return res.status(400).json({ error: 'year, month and day are required' })
+    }
+    if (d < 1 || d > new Date(Date.UTC(y, m + 1, 0)).getUTCDate()) {
+      return res.status(400).json({ error: 'That date does not exist' })
+    }
+    if (!EMPLOYEE_CHOICES.includes(status)) {
+      return res.status(400).json({ error: 'You can mark Present, Half Day or WFH' })
+    }
+
+    // Inside the access range? (today is always allowed, future never)
+    const check = await canStaffMarkDay({ userId: ownerId, staffId: staff._id, year: y, month: m, day: d })
+    if (!check.allowed) return res.status(403).json({ error: check.reason })
+
+    const weekday = new Date(Date.UTC(y, m, d)).getUTCDay()
+    if (weekday === 0 || weekday === 6) {
+      return res.status(400).json({ error: 'Weekends cannot be marked' })
+    }
+    const holiday = await Holiday.exists({ userId: ownerId, year: y, month: m, day: d })
+    if (holiday) {
+      return res.status(400).json({ error: 'That day is a company holiday. Contact your admin if you worked.' })
+    }
+
+    const record = await Attendance.findOne({ userId: ownerId, staffId: staff._id, year: y, month: m })
+      || new Attendance({ userId: ownerId, staffId: staff._id, year: y, month: m, days: {} })
+    const current = normalizedDays(record.days)
+
+    if (LOCKED.includes(current[String(d)])) {
+      return res.status(403).json({ error: 'Your admin has marked this day. Contact your admin to change it.' })
+    }
+
+    current[String(d)] = status
+    record.days = new Map(Object.entries(current))
+    const saved = await record.save()
+    res.json({ year: y, month: m, days: normalizedDays(saved.days) })
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
 module.exports = router
+module.exports.staffRouter = staffRouter

@@ -802,7 +802,12 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
                 </tr>
               )
             })}
-            <tr><td colSpan={split ? 10 : 8} style={{ borderBottom: B(), height: 10, padding: 0 }} /></tr>
+            {/* Spacer under the items: one cell per column so every column line runs down to the bottom line */}
+            <tr>
+              {Array.from({ length: split ? 10 : 8 }, (_, k) => (
+                <td key={k} style={{ borderBottom: B(), borderLeft: k === 0 ? 'none' : B(), height: 10, padding: 0 }} />
+              ))}
+            </tr>
           </tbody>
         </table>
 
@@ -827,7 +832,8 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
             {invoice.notes && <div style={{ marginTop: 14, whiteSpace: 'pre-wrap' }}>{invoice.notes}</div>}
             {invoice.terms && <div style={{ marginTop: 10, whiteSpace: 'pre-wrap', color: muted }}><div style={{ color: ink }}>Terms &amp; Conditions</div>{invoice.terms}</div>}
           </div>
-          <div style={{ width: 350, borderLeft: B(), alignSelf: 'flex-start' }}>
+          {/* Full height, so its left line reaches the bottom of the page box */}
+          <div style={{ width: 350, borderLeft: B(), alignSelf: 'stretch' }}>
             <div style={{ padding: '6px 0', borderBottom: B() }}>
               {sumRow('Sub Total', num2(invoice.subtotal, cur))}
               {split && rate > 0 && <>{sumRow(taxLabel('CGST', half), num2(invoice.cgst, cur))}{sumRow(taxLabel('SGST', half), num2(invoice.sgst, cur))}</>}

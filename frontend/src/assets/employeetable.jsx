@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef, useMemo, useCallback, memo } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useAuth } from '@clerk/clerk-react'
 import MonthViewModal, {
   MONTHS,
   FY_MONTHS,
@@ -19,7 +20,7 @@ import MonthViewModal, {
 } from './Monthview'
 
 const CACHE_KEY = 'local_employee_data_cache'
-const API_BASE = import.meta.env.VITE_API_BASE
+const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:5000/api'
 
 
 // ─── Period Dropdown ─────────────────────────────────────────────────────────
@@ -138,7 +139,7 @@ const CategoryFilterDropdown = memo(function CategoryFilterDropdown({ value, onC
       </button>
 
       {open && (
-        <div style={{
+        <div className="emp-dropdown-menu" style={{
           position: 'absolute', top: 'calc(100% + 8px)', right: 0, zIndex: 200,
           background: '#ffffff', border: '1px solid #ececec', borderRadius: 14,
           boxShadow: '0 12px 40px rgba(16,24,40,0.16)', overflow: 'hidden',
@@ -1306,7 +1307,7 @@ const MonthPickerDropdown = memo(function MonthPickerDropdown({ onSelect }) {
       </button>
 
       {open && (
-        <div style={{
+        <div className="emp-dropdown-menu" style={{
           position: 'absolute', top: 'calc(100% + 8px)', right: 0, zIndex: 200,
           background: '#ffffff', border: '1px solid #ececec', borderRadius: 14,
           boxShadow: '0 12px 40px rgba(16,24,40,0.16)', overflow: 'hidden',
@@ -1475,6 +1476,18 @@ const GLOBAL_STYLES = `
   @keyframes spin { to { transform: rotate(360deg); } }
   @keyframes mvFade { from { opacity: 0 } to { opacity: 1 } }
   @keyframes mvPop { from { opacity: 0; transform: translateY(8px) scale(0.98) } to { opacity: 1; transform: none } }
+
+  @media (max-width: 640px) {
+    .col-name { min-width: 155px; max-width: 175px; }
+    .col-name.head { padding: 10px 12px; }
+    .td-emp { padding: 10px 10px 10px 12px; }
+    .emp-page-actions { width: 100%; display: grid !important; grid-template-columns: 1fr 1fr; gap: 8px !important; }
+    .emp-page-actions .add-expense-btn { grid-column: 1 / -1; justify-content: center; min-height: 42px; }
+    .emp-page-actions > div { width: 100%; }
+    .emp-page-actions > div > button { width: 100%; justify-content: space-between; min-height: 40px; }
+    .emp-dropdown-menu { left: 0 !important; right: auto !important; max-width: calc(100vw - 28px); }
+    .emp-kpi-pills { align-items: flex-start !important; flex-direction: row !important; flex-wrap: wrap; width: 100%; }
+  }
 `
 
 if (typeof document !== 'undefined') {
@@ -1491,6 +1504,17 @@ if (typeof document !== 'undefined') {
 // ─── Main component ───────────────────────────────────────────────────────────
 const EmployeeTable = () => {
   const navigate = useNavigate()
+  const { getToken } = useAuth()
+
+  // Every request carries the Clerk sign-in token — the server requires it
+  // (server.js: requireAuth + requireAdmin on /api/employee and /api/budget).
+  const api = useCallback(async (path, options = {}) => {
+    const token = await getToken()
+    return fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers: { ...(options.headers || {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    })
+  }, [getToken])
 
   const [allExpenses,        setAllExpenses]        = useState([])
   const [monthData,          setMonthData]          = useState({})
@@ -1567,8 +1591,9 @@ const EmployeeTable = () => {
           setAllExpenses(JSON.parse(cachedData))
           setLoading(false)
         }
-        const res  = await fetch(`${API_BASE}/employee/all`)
+        const res  = await api(`/employee/all`)
         const data = await res.json()
+        if (!res.ok || !Array.isArray(data)) throw new Error(data?.message || data?.error || `Server responded ${res.status}`)
         sessionStorage.setItem(CACHE_KEY, JSON.stringify(data))
         setAllExpenses(data)
       } catch (err) {
@@ -1584,13 +1609,16 @@ const EmployeeTable = () => {
     const fetchBudgets = async () => {
       try {
         const [bRes, tRes, lRes] = await Promise.all([
-          fetch(`${API_BASE}/budget/all`),
-          fetch(`${API_BASE}/budget/transfers`),
-          fetch(`${API_BASE}/budget/ledger`),
+          api(`/budget/all`),
+          api(`/budget/transfers`),
+          api(`/budget/ledger`),
         ])
         const bData = await bRes.json()
         const tData = await tRes.json()
         const lData = await lRes.json()
+        ;[['budgets', bRes, bData], ['transfers', tRes, tData], ['ledger', lRes, lData]].forEach(([what, r, d]) => {
+          if (!r.ok || !Array.isArray(d)) console.error(`Could not load ${what} (${r.status}):`, d)
+        })
         setBudgets(Array.isArray(bData) ? bData : [])
         setTransfers(Array.isArray(tData) ? tData : [])
         setLedger(Array.isArray(lData) ? lData : [])
@@ -1606,8 +1634,8 @@ const EmployeeTable = () => {
     const fetchLoans = async () => {
       try {
         const [bRes, lRes] = await Promise.all([
-          fetch(`${API_BASE}/borrow`),
-          fetch(`${API_BASE}/lending`),
+          api(`/borrow`),
+          api(`/lending`),
         ])
         const bData = await bRes.json()
         const lData = await lRes.json()
@@ -1662,7 +1690,7 @@ const EmployeeTable = () => {
     })
 
     setSavingCell({ empId, month, year })
-    fetch(`${API_BASE}/employee/update-payment/${realId}`, {
+    api(`/employee/update-payment/${realId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ year: calYr, month, paid: newVal }),
@@ -1701,7 +1729,7 @@ const writePayment = useCallback(async (realId, calYr, monthName, poolPaid, sour
       return updated
     })
     try {
-      const res = await fetch(`${API_BASE}/employee/update-payment/${realId}`, {
+      const res = await api(`/employee/update-payment/${realId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ year: calYr, month: monthName, paid: payVal, source: src }),
@@ -1722,7 +1750,7 @@ const payOneTime = useCallback(async (realId, paid, source) => {
       return updated
     })
     try {
-      const res = await fetch(`${API_BASE}/employee/pay-onetime/${realId}`, {
+      const res = await api(`/employee/pay-onetime/${realId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paid, source }),
@@ -1778,7 +1806,7 @@ const handleMarkPaid = useCallback((row, source) => {
     const payload = { expenseName, amount, expenseType, category, type: 'one-time', date }
 
     try {
-      const res = await fetch(`${API_BASE}/employee/add`, {
+      const res = await api(`/employee/add`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -1816,7 +1844,7 @@ const handleMarkPaid = useCallback((row, source) => {
     })
 
     try {
-      const res = await fetch(`${API_BASE}/employee/update-amount-override/${realId}`, {
+      const res = await api(`/employee/update-amount-override/${realId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ year: calYr, month: monthName, amount: amt }),
@@ -1827,12 +1855,27 @@ const handleMarkPaid = useCallback((row, source) => {
     }
   }, [])
 
-    const handleAdjustBudget = useCallback(async (fyStartYear, month, year, pool, delta) => {
+  // Put the server's saved Budget doc into state (replaces the optimistic copy)
+  const storeBudget = useCallback((saved, fyStartYear, month) => {
+    if (!saved) return
+    setBudgets(prev => {
+      const idx = prev.findIndex(b => Number(b.fyStartYear) === Number(fyStartYear) && b.month === month)
+      if (idx > -1) { const copy = [...prev]; copy[idx] = saved; return copy }
+      return [...prev, saved]
+    })
+  }, [])
+
+  // ── Add / withdraw on a pool ──
+  // Shows the change at once, then keeps the server's saved total. If the save
+  // fails, the change is undone and the reason is shown (it used to fail silently).
+  const handleAdjustBudget = useCallback(async (fyStartYear, month, year, pool, delta) => {
     const d = Number(delta) || 0
     if (d === 0) return
     const field = pool === 'Home' ? 'homeDeposit' : 'officeDeposit'
+    let before = null
     setBudgets(prev => {
-      const idx = prev.findIndex(b => b.fyStartYear === fyStartYear && b.month === month)
+      before = prev
+      const idx = prev.findIndex(b => Number(b.fyStartYear) === Number(fyStartYear) && b.month === month)
       if (idx > -1) {
         const copy = [...prev]
         copy[idx] = { ...copy[idx], [field]: Math.max(0, (copy[idx][field] || 0) + d), year }
@@ -1841,23 +1884,29 @@ const handleMarkPaid = useCallback((row, source) => {
       return [...prev, { fyStartYear, month, year, homeDeposit: 0, officeDeposit: 0, [field]: Math.max(0, d) }]
     })
     try {
-      const res = await fetch(`${API_BASE}/budget/adjust`, {
+      const res = await api(`/budget/adjust`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fyStartYear, month, year, pool, delta: d }),
       })
-      if (!res.ok) throw new Error(`Server responded ${res.status}`)
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || data.message || `Server responded ${res.status}`)
+      storeBudget(data.budget, fyStartYear, month)
+      if (data.ledger) setLedger(prev => [...prev, data.ledger]) // shows in the pool's ••• history straight away
     } catch (err) {
       console.error('Failed to adjust budget:', err)
+      if (before) setBudgets(before)
+      window.alert(`Could not save the ${pool} pool amount: ${err.message}`)
     }
-  }, [])
+  }, [api, storeBudget])
 
-const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value) => {
+  const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value) => {
     const val = Math.max(0, parseInt(value) || 0)
     const field = pool === 'Home' ? 'homeDeposit' : 'officeDeposit'
-
+    let before = null
     setBudgets(prev => {
-      const idx = prev.findIndex(b => b.fyStartYear === fyStartYear && b.month === month)
+      before = prev
+      const idx = prev.findIndex(b => Number(b.fyStartYear) === Number(fyStartYear) && b.month === month)
       if (idx > -1) {
         const copy = [...prev]
         copy[idx] = { ...copy[idx], [field]: val, year }
@@ -1867,22 +1916,26 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
     })
 
     try {
-      const res = await fetch(`${API_BASE}/budget/set`, {
+      const res = await api(`/budget/set`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fyStartYear, month, year, [field]: val }),
       })
-      if (!res.ok) throw new Error(`Server responded ${res.status}`)
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || data.message || `Server responded ${res.status}`)
+      storeBudget(data.budget, fyStartYear, month)
     } catch (err) {
       console.error('Failed to save budget:', err)
+      if (before) setBudgets(before)
+      window.alert(`Could not save the ${pool} pool amount: ${err.message}`)
     }
-  }, [])
+  }, [api, storeBudget])
 
   const handleTransfer = useCallback(async (fyStartYear, month, year, from, to, amount) => {
     const amt = Math.max(0, parseInt(amount) || 0)
     if (amt <= 0 || from === to) return
     try {
-      const res = await fetch(`${API_BASE}/budget/transfer`, {
+      const res = await api(`/budget/transfer`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fyStartYear, month, year, from, to, amount: amt }),
@@ -1900,7 +1953,7 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
     const prevTransfers = transfers
     setTransfers(prev => prev.filter(t => t._id !== transfer._id))
     try {
-      const res = await fetch(`${API_BASE}/budget/transfer/${transfer._id}`, {
+      const res = await api(`/budget/transfer/${transfer._id}`, {
         method: 'DELETE',
       })
       if (!res.ok) throw new Error(`Server responded ${res.status}`)
@@ -1919,8 +1972,8 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
     if (!realId) return
     setSavingOverride(true)
     try {
-      await fetch(
-        `${API_BASE}/employee/update-amount-override/${realId}`,
+      await api(
+        `/employee/update-amount-override/${realId}`,
         { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ year: calYr, month, amount: newAmount }) }
       )
       setAllExpenses(prev => {
@@ -1951,8 +2004,8 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
     if (!realId) return
     setSavingOverride(true)
     try {
-      await fetch(
-        `${API_BASE}/employee/remove-amount-override/${realId}`,
+      await api(
+        `/employee/remove-amount-override/${realId}`,
         { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ year: calYr, month }) }
       )
       setAllExpenses(prev => {
@@ -1996,7 +2049,7 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
     })
 
     try {
-      const res = await fetch(`${API_BASE}/employee/update-carry-forward/${realId}`, {
+      const res = await api(`/employee/update-carry-forward/${realId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ carryForward: newVal }),
@@ -2042,7 +2095,7 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
 
     setSavingConvertId(emp._id)
     try {
-      const res = await fetch(`${API_BASE}/employee/convert-to-onetime/${realId}`, {
+      const res = await api(`/employee/convert-to-onetime/${realId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ amount, date }),
@@ -2084,7 +2137,7 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
     })
 
     try {
-      const res = await fetch(`${API_BASE}/employee/update-onetime/${realId}`, {
+      const res = await api(`/employee/update-onetime/${realId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(fields),
@@ -2125,14 +2178,14 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
 
     try {
       if (ids.length > 1) {
-        const res = await fetch(`${API_BASE}/employee/update-category-bulk`, {
+        const res = await api(`/employee/update-category-bulk`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ids, category: newCategory }),
         })
         if (!res.ok) throw new Error(`Server responded ${res.status}`)
       } else {
-        const res = await fetch(`${API_BASE}/employee/update-category/${ids[0]}`, {
+        const res = await api(`/employee/update-category/${ids[0]}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ category: newCategory }),
@@ -2167,7 +2220,7 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
       : [deleteTarget._id]
     try {
       await Promise.all(idsToDelete.map(id =>
-        fetch(`${API_BASE}/employee/delete/${id}`, { method: 'DELETE' })
+        api(`/employee/delete/${id}`, { method: 'DELETE' })
       ))
       setAllExpenses(prev => {
         const remaining = prev.filter(e => !idsToDelete.includes(e._id))
@@ -2328,7 +2381,7 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
             {totalOneTime > 0 && <> · {totalOneTime} one-time</>}
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="emp-page-actions" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
           <CategoryFilterDropdown value={categoryFilter} onChange={setCategoryFilter} />
           <MonthPickerDropdown onSelect={(i) => setMonthViewIndex(i)} />
           <button className="add-expense-btn" onClick={() => navigate('/employee')}>
@@ -2344,7 +2397,7 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
         background: '#4f46e5', borderRadius: 14, padding: 'clamp(18px, 1.8vw, 26px) clamp(18px, 2vw, 30px)',
         color: '#ffffff', boxShadow: '0 6px 20px rgba(79,70,229,0.22)', marginBottom: 24,
       }}>
-        <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 24 }}>
+        <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 18 }}>
           {[
             { label: 'Category Budget / Annual Commitment', value: fyKpis.commitment, color: '#ffffff' },
             { label: 'Spent YTD (Paid)',                     value: fyKpis.paid,       color: '#ffffff' },
@@ -2356,7 +2409,7 @@ const handleSetBudget = useCallback(async (fyStartYear, month, year, pool, value
             </div>
           ))}
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, flexShrink: 0 }}>
+        <div className="emp-kpi-pills" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, flexShrink: 0 }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, padding: '5px 13px', borderRadius: 999, fontSize: 11.5, fontWeight: 700, letterSpacing: 0.8, textTransform: 'uppercase', background: 'rgba(99,102,241,0.5)', border: '1px solid rgba(129,140,248,0.45)' }}>
             <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#34d399', display: 'inline-block' }} />
             {fyKpis.activeRecurring} Recurring Active

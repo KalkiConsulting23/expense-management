@@ -55,6 +55,15 @@ const windowState = (win, nowMin) => {
   return 'closed'
 }
 
+// ── Past-day access helpers (dates as "YYYY-MM-DD", month is 0-based) ──
+const ymd = (y, m, d) => `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+const parseYmd = (s) => { const [y, m, d] = s.split('-').map(Number); return { year: y, month: m - 1, day: d } }
+const fmtYmd = (s) => { const { month, day } = parseYmd(s); return `${day} ${MONTH_FULL[month].slice(0, 3)}` }
+const fmtExpiry = (iso) => {
+  const d = new Date(iso)
+  return isNaN(d) ? '' : d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' })
+}
+
 const daysInMonth = (year, month) => new Date(year, month + 1, 0).getDate()
 const weekdayOf = (year, month, day) => new Date(year, month, day).getDay()
 const isWeekend = (year, month, day) => {
@@ -78,6 +87,11 @@ const MyAttendance = ({ me }) => {
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(null) // status being saved
   const [toast, setToast] = useState(null)
+
+  // ── Past-day access (given by the admin) ──
+  const [access, setAccess] = useState(me?.access || null) // { fromDate, toDate, expiresAt, scope }
+  const [selected, setSelected] = useState(null)          // { year, month, day } chosen in the calendar
+  const [pastSaving, setPastSaving] = useState(null)      // status being saved for the selected day
 
   // ── Project logins ──
   const [proj, setProj] = useState(null)         // { now, blocked, projects } from the server
@@ -137,6 +151,27 @@ const MyAttendance = ({ me }) => {
 
   useEffect(() => { load(view.year, view.month) }, [view, load])
 
+  // Past-day access given by the admin (re-checked every 5 minutes)
+  const loadAccess = useCallback(async () => {
+    try {
+      const token = await getToken()
+      const res = await fetch(`${API_BASE}/my-attendance/access`, { headers: { Authorization: `Bearer ${token}` } })
+      const body = await res.json().catch(() => ({}))
+      if (res.ok) setAccess(body.access || null)
+    } catch { /* keep what we have */ }
+  }, [getToken])
+
+  useEffect(() => {
+    loadAccess()
+    const t = setInterval(loadAccess, 5 * 60 * 1000)
+    return () => clearInterval(t)
+  }, [loadAccess])
+
+  // Clear the picked day when moving to another month (unless it belongs to that month)
+  useEffect(() => {
+    setSelected(sel => (sel && sel.year === view.year && sel.month === view.month ? sel : null))
+  }, [view])
+
   const isCurrentMonth = view.year === today.year && view.month === today.month
   const days = data?.days || {}
   const holidaySet = useMemo(() => new Set((data?.holidays || []).map(h => h.day)), [data])
@@ -147,25 +182,96 @@ const MyAttendance = ({ me }) => {
   const todayIsHoliday = (current?.holidays || []).some(h => h.day === today.day)
   const todayLocked = LOCKED.includes(todayStatus)
 
+  // ── Save one day (today, or a past day inside the access range) ──
+  // Returns true when saved.
+  const saveDay = async (year, month, day, status) => {
+    const token = await getToken()
+    const isTodayDay = year === today.year && month === today.month && day === today.day
+    // Today → the usual route. A past day → the past-day route (checks the admin's access).
+    const res = await fetch(`${API_BASE}/my-attendance/${isTodayDay ? 'mark' : 'mark-past'}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(isTodayDay ? { day, status } : { year, month, day, status }),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      if (res.status === 403 && !isTodayDay) loadAccess() // access may have ended — refresh it
+      throw new Error(body.error || 'Could not save')
+    }
+    if (year === today.year && month === today.month) setCurrent(c => ({ ...(c || {}), days: body.days }))
+    if (year === view.year && month === view.month) setData(d => ({ ...(d || {}), days: body.days }))
+    return true
+  }
+
   const markToday = async (status) => {
     if (saving || status === todayStatus) return
     setSaving(status)
     try {
-      const token = await getToken()
-      const res = await fetch(`${API_BASE}/my-attendance/mark`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ day: today.day, status }),
-      })
-      const body = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(body.error || 'Could not save')
-      setCurrent(c => ({ ...(c || {}), days: body.days }))
-      if (isCurrentMonth) setData(d => ({ ...(d || {}), days: body.days }))
+      await saveDay(today.year, today.month, today.day, status)
       showToast('success', `Marked ${STATUS_META[status].name} for today`)
     } catch (err) {
       showToast('error', err.message)
     } finally {
       setSaving(null)
+    }
+  }
+
+  // ── Past-day access ──
+  const todayYmd = ymd(today.year, today.month, today.day)
+  const accessActive = Boolean(access && access.fromDate && access.toDate && new Date(access.expiresAt) > new Date())
+
+  // A past weekday inside the access range (today is marked from the "Today" card)
+  const canMarkPast = (year, month, day) => {
+    if (!accessActive) return false
+    const s = ymd(year, month, day)
+    return s >= access.fromDate && s <= access.toDate && s < todayYmd && !isWeekend(year, month, day)
+  }
+
+  // Company holiday? (known for the viewed month and the current month)
+  const knownHoliday = (year, month, day) => {
+    if (year === view.year && month === view.month) return holidaySet.has(day)
+    if (year === today.year && month === today.month) return (current?.holidays || []).some(h => h.day === day)
+    return false
+  }
+
+  // Every past working day in the range — shown as quick links (they may be in last month)
+  const accessDays = (() => {
+    if (!accessActive) return []
+    const out = []
+    const { year, month, day } = parseYmd(access.fromDate)
+    for (let d = new Date(year, month, day); ; d.setDate(d.getDate() + 1)) {
+      const y = d.getFullYear(), m = d.getMonth(), dd = d.getDate()
+      const s = ymd(y, m, dd)
+      if (s >= todayYmd || s > access.toDate) break
+      if (!isWeekend(y, m, dd) && !knownHoliday(y, m, dd)) out.push({ year: y, month: m, day: dd, key: s })
+    }
+    return out
+  })()
+
+  // Status of a day if its month is loaded (viewed month or current month)
+  const knownStatus = (year, month, day) => {
+    if (year === view.year && month === view.month) return days[String(day)]
+    if (year === today.year && month === today.month) return current?.days?.[String(day)]
+    return undefined
+  }
+
+  const pickPastDay = (d) => {
+    if (d.year !== view.year || d.month !== view.month) setView({ year: d.year, month: d.month })
+    setSelected({ year: d.year, month: d.month, day: d.day })
+  }
+
+  const markPast = async (status) => {
+    if (!selected || pastSaving) return
+    const { year, month, day } = selected
+    if (knownStatus(year, month, day) === status) return
+    setPastSaving(status)
+    try {
+      await saveDay(year, month, day, status)
+      showToast('success', `Marked ${STATUS_META[status].name} for ${day} ${MONTH_FULL[month].slice(0, 3)}`)
+    } catch (err) {
+      showToast('error', err.message)
+    } finally {
+      setPastSaving(null)
     }
   }
 
@@ -263,6 +369,27 @@ const MyAttendance = ({ me }) => {
         .ma-day.today { box-shadow: 0 0 0 2px #6366f1; }
         .ma-day .ma-chip { width: 20px; height: 20px; font-size: 10px; }
         .ma-day .ma-tag { font-size: 9px; font-weight: 600; }
+        button.ma-day { font: inherit; padding: 0; width: 100%; }
+        .ma-day.can-mark { cursor: pointer; border: 1.5px dashed #f59e0b; background: #fffdf5; transition: background 0.12s, box-shadow 0.12s; }
+        .ma-day.can-mark:hover { background: #fef3c7; }
+        .ma-day.selected { box-shadow: 0 0 0 2px #d97706; background: #fef3c7; }
+
+        /* Past-day access */
+        .ma-access { border-color: #fde68a; background: linear-gradient(180deg, #fffbeb 0%, #fff 70%); }
+        .ma-access-range { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: #92400e; background: #fef3c7; border: 1px solid #fde68a; border-radius: 999px; padding: 4px 11px; margin-bottom: 12px; }
+        .ma-access-days { display: flex; flex-wrap: wrap; gap: 6px; }
+        .ma-access-day {
+          display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px 5px 10px; border-radius: 9px;
+          border: 1px solid #e4e4e7; background: #fff; font: inherit; font-size: 12.5px; font-weight: 600; color: #3f3f46; cursor: pointer;
+        }
+        .ma-access-day:hover { border-color: #f59e0b; background: #fffbeb; }
+        .ma-access-day.on { border-color: #d97706; background: #fef3c7; color: #92400e; }
+        .ma-access-day .ma-chip { width: 18px; height: 18px; font-size: 9.5px; }
+        .ma-access-day .ma-dot { width: 7px; height: 7px; border-radius: 50%; background: #f59e0b; }
+        .ma-pick { margin-top: 14px; padding: 14px; border-radius: 12px; border: 1px solid #fde68a; background: #fffbeb; }
+        .ma-pick-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; font-size: 13.5px; font-weight: 600; }
+        .ma-pick-close { border: none; background: transparent; font-size: 18px; line-height: 1; color: #9ca3af; cursor: pointer; padding: 2px 6px; }
+        .ma-pick .ma-choice { padding: 12px 6px; }
 
         .ma-counts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; padding-top: 14px; border-top: 1px solid #f4f4f5; }
         .ma-count { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: #52525b; padding: 5px 10px 5px 6px; border-radius: 999px; background: #fafafa; border: 1px solid #f0f0f1; }
@@ -356,6 +483,45 @@ const MyAttendance = ({ me }) => {
           )}
         </div>
 
+        {/* ── Past-day access (only when the admin has given it) ── */}
+        {accessActive && (
+          <div className="ma-card ma-access">
+            <h3>Mark past days</h3>
+            <p className="ma-hint">
+              Your admin has allowed you to mark attendance for these days. Access ends on <b>{fmtExpiry(access.expiresAt)}</b>.
+            </p>
+            <div className="ma-access-range">⏱ {fmtYmd(access.fromDate)} – {fmtYmd(access.toDate)}</div>
+            {accessDays.length === 0 ? (
+              <div className="ma-note info">There are no past working days in this range — use the Today card above.</div>
+            ) : (
+              <>
+                <div className="ma-access-days">
+                  {accessDays.map(d => {
+                    const st = knownStatus(d.year, d.month, d.day)
+                    const meta = st ? STATUS_META[st] : null
+                    const on = selected && selected.year === d.year && selected.month === d.month && selected.day === d.day
+                    return (
+                      <button
+                        key={d.key}
+                        type="button"
+                        className={`ma-access-day${on ? ' on' : ''}`}
+                        onClick={() => pickPastDay(d)}
+                        title={meta ? `${meta.name} — tap to change` : 'Not marked — tap to mark'}
+                      >
+                        {WEEKDAY_SHORT[weekdayOf(d.year, d.month, d.day)]} {d.day} {MONTH_FULL[d.month].slice(0, 3)}
+                        {meta
+                          ? <span className="ma-chip" style={{ background: meta.bg, color: meta.color, borderColor: meta.border }}>{meta.label}</span>
+                          : <span className="ma-dot" />}
+                      </button>
+                    )
+                  })}
+                </div>
+                <div className="ma-note info">Tap a day here or a highlighted day in the calendar to mark it.</div>
+              </>
+            )}
+          </div>
+        )}
+
         {/* ── Project logins (only for staff on a project) ── */}
         {proj && proj.projects && proj.projects.length > 0 && (
           <div className="ma-card">
@@ -413,7 +579,7 @@ const MyAttendance = ({ me }) => {
           </div>
         )}
 
-        {/* ── Month calendar (read-only) ── */}
+        {/* ── Month calendar (past days in the access range can be tapped) ── */}
         <div className="ma-card">
           <div className="ma-cal-head">
             <h3 style={{ margin: 0 }}>My month</h3>
@@ -439,11 +605,18 @@ const MyAttendance = ({ me }) => {
                   const status = days[String(day)]
                   const meta = status ? STATUS_META[status] : null
                   const isToday = isCurrentMonth && day === today.day
+                  const editable = !hol && canMarkPast(view.year, view.month, day)
+                  const isSel = editable && selected && selected.year === view.year && selected.month === view.month && selected.day === day
+                  const Tag = editable ? 'button' : 'div'
                   return (
-                    <div
+                    <Tag
                       key={day}
-                      className={`ma-day${wknd ? ' weekend' : ''}${hol ? ' holiday' : ''}${isToday ? ' today' : ''}`}
-                      title={hol ? (meta ? `Holiday · worked (${meta.name})` : 'Holiday') : meta ? meta.name : wknd ? 'Weekend' : 'Not marked'}
+                      type={editable ? 'button' : undefined}
+                      onClick={editable ? () => setSelected(isSel ? null : { year: view.year, month: view.month, day }) : undefined}
+                      className={`ma-day${wknd ? ' weekend' : ''}${hol ? ' holiday' : ''}${isToday ? ' today' : ''}${editable ? ' can-mark' : ''}${isSel ? ' selected' : ''}`}
+                      title={editable
+                        ? (meta ? `${meta.name} — tap to change` : 'Not marked — tap to mark')
+                        : hol ? (meta ? `Holiday · worked (${meta.name})` : 'Holiday') : meta ? meta.name : wknd ? 'Weekend' : 'Not marked'}
                     >
                       <span>{day}</span>
                       {hol && meta ? (
@@ -453,10 +626,56 @@ const MyAttendance = ({ me }) => {
                       ) : meta && !wknd ? (
                         <span className="ma-chip" style={{ background: meta.bg, color: meta.color, borderColor: meta.border }}>{meta.label}</span>
                       ) : null}
-                    </div>
+                    </Tag>
                   )
                 })}
               </div>
+
+              {/* Mark the picked past day */}
+              {selected && selected.year === view.year && selected.month === view.month && (() => {
+                const st = days[String(selected.day)]
+                const locked = LOCKED.includes(st)
+                const isHol = holidaySet.has(selected.day)
+                return (
+                  <div className="ma-pick">
+                    <div className="ma-pick-head">
+                      <span>
+                        {WEEKDAY_SHORT[weekdayOf(selected.year, selected.month, selected.day)]}, {selected.day} {MONTH_FULL[selected.month]}
+                      </span>
+                      <button type="button" className="ma-pick-close" onClick={() => setSelected(null)} aria-label="Close">×</button>
+                    </div>
+                    {isHol ? (
+                      <div className="ma-note info">This day is a company holiday. Contact your admin if you worked.</div>
+                    ) : locked ? (
+                      <div className="ma-note lock">
+                        Your admin has marked this day as <b>{STATUS_META[st].name}</b>. Contact your admin if this is wrong.
+                      </div>
+                    ) : (
+                      <div className="ma-choices">
+                        {EMPLOYEE_CHOICES.map(key => {
+                          const meta = STATUS_META[key]
+                          const active = st === key
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              className={`ma-choice${active ? ' active' : ''}`}
+                              style={active ? { borderColor: meta.color, background: meta.bg, color: meta.color } : undefined}
+                              disabled={Boolean(pastSaving)}
+                              onClick={() => markPast(key)}
+                            >
+                              <span className="ma-chip" style={{ background: meta.bg, color: meta.color, borderColor: meta.border }}>
+                                {pastSaving === key ? '…' : meta.label}
+                              </span>
+                              {meta.name}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
 
               <div className="ma-counts">
                 {Object.keys(STATUS_META).map(key => {

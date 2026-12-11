@@ -86,8 +86,101 @@ attendanceSchema.index({ userId: 1, staffId: 1, year: 1, month: 1 }, { unique: t
 
 const Attendance = mongoose.model('Attendance', attendanceSchema)
 
+// ─────────────────────────────────────────────────────────────
+// Backdate access: the admin lets one staff member mark past days.
+//
+//   scope 'week'  → today and the 6 days before it   (31 Dec → 25–31 Dec)
+//   scope 'month' → from the 1st of the current month (31 Dec → 1–31 Dec)
+//
+// The date range is fixed when the access is given. The access ends at
+// `expiresAt` (MongoDB deletes the record automatically) or when the admin
+// revokes it. One active grant per staff member; giving a new one replaces it.
+// All dates are India dates ("YYYY-MM-DD", Asia/Kolkata).
+// ─────────────────────────────────────────────────────────────
+
+const ACCESS_SCOPES = ['week', 'month']
+const MAX_VALID_DAYS = 31
+
+const attendanceAccessSchema = new mongoose.Schema(
+  {
+    userId: { type: String, required: true, index: true }, // admin / company owner
+    staffId: { type: mongoose.Schema.Types.ObjectId, ref: 'Staff', required: true },
+    scope: { type: String, enum: ACCESS_SCOPES, required: true },
+    fromDate: { type: String, required: true }, // 'YYYY-MM-DD' (first day they may mark)
+    toDate: { type: String, required: true },   // 'YYYY-MM-DD' (the day access was given)
+    expiresAt: { type: Date, required: true },
+  },
+  { timestamps: true }
+)
+
+attendanceAccessSchema.index({ userId: 1, staffId: 1 }, { unique: true })
+// TTL: MongoDB removes the grant once expiresAt has passed (checked about once a minute)
+attendanceAccessSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
+
+const AttendanceAccess = mongoose.model('AttendanceAccess', attendanceAccessSchema)
+
+// ── Date helpers (India time) ──
+const istToday = (now = new Date()) =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(now) // → 'YYYY-MM-DD'
+
+const addDays = (ymdStr, n) => {
+  const [y, m, d] = ymdStr.split('-').map(Number)
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10)
+}
+
+// month is 0-based (same as the Attendance sheets)
+const toYmd = (year, month, day) =>
+  `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+
+const endOfIstDay = (ymdStr) => new Date(`${ymdStr}T23:59:59.999+05:30`)
+
+// Range a scope opens up, counted back from `today`
+const accessWindow = (scope, today = istToday()) => ({
+  fromDate: scope === 'week' ? addDays(today, -6) : `${today.slice(0, 8)}01`,
+  toDate: today,
+})
+
+// Active grant for a staff member (or null)
+const getActiveAccess = (userId, staffId) =>
+  AttendanceAccess.findOne({ userId, staffId, expiresAt: { $gt: new Date() } })
+
+// ── Use this in the route where STAFF mark their own attendance ──
+// Returns { allowed, backdated, reason }.
+//   today  → allowed (same as before)
+//   future → never allowed
+//   past   → allowed only inside an active grant's range
+const canStaffMarkDay = async ({ userId, staffId, year, month, day }) => {
+  const target = toYmd(Number(year), Number(month), Number(day))
+  const today = istToday()
+  if (target === today) return { allowed: true, backdated: false }
+  if (target > today) return { allowed: false, reason: 'Future dates cannot be marked' }
+
+  const grant = await getActiveAccess(userId, staffId)
+  if (grant && target >= grant.fromDate && target <= grant.toDate) {
+    return { allowed: true, backdated: true, grant }
+  }
+  return {
+    allowed: false,
+    reason: grant
+      ? `You can only mark attendance from ${grant.fromDate} to ${grant.toDate}`
+      : 'You can only mark today\'s attendance. Ask your admin for access to past days.',
+  }
+}
+
 module.exports = Attendance
 module.exports.ATTENDANCE_STATUSES = ATTENDANCE_STATUSES
 module.exports.ATTENDANCE_LABELS = ATTENDANCE_LABELS
 module.exports.LEGACY_STATUS_MAP = LEGACY_STATUS_MAP
 module.exports.normalizeStatus = normalizeStatus
+// Backdate access
+module.exports.AttendanceAccess = AttendanceAccess
+module.exports.ACCESS_SCOPES = ACCESS_SCOPES
+module.exports.MAX_VALID_DAYS = MAX_VALID_DAYS
+module.exports.istToday = istToday
+module.exports.addDays = addDays
+module.exports.endOfIstDay = endOfIstDay
+module.exports.accessWindow = accessWindow
+module.exports.getActiveAccess = getActiveAccess
+module.exports.canStaffMarkDay = canStaffMarkDay
