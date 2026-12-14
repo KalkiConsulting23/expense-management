@@ -43,13 +43,6 @@ const Navbar = () => {
 
   const pageTitle = TITLE_MAP[location.pathname] || 'Home'
 
-  // ─── Top bar links ───
-  const TOP_LINKS = [
-    { label: 'Expense',  path: '/employeetable', also: ['/employee', '/expensemaster'] },
-    { label: 'Sales',    path: '/salestable',    also: ['/salesform'] },
-    { label: 'Staff',    path: '/staff',         also: ['/staffform', '/attendance'] },
-    { label: 'Invoices', path: '/invoices',      also: ['/customers', '/companies'] },
-  ]
   const ANALYTICS_LINKS = [
     { label: 'Project Analytics', path: '/projectanl', icon: '📊' },
     { label: 'Sales Analytics',   path: '/salesanl',   icon: '📈' },
@@ -62,7 +55,6 @@ const Navbar = () => {
     { label: 'Add customer', path: '/customers?add=1', icon: '🏢' },
     { label: 'Add staff',    path: '/staffform',       icon: '👤' },
   ]
-  const isActive = (l) => location.pathname === l.path || (l.also || []).includes(location.pathname)
 
   // "FY 2026-27 • December"
   const fyNow = (() => {
@@ -240,6 +232,58 @@ const Navbar = () => {
     },
   ]
 
+  // ─── Menu groups (same groups in the top bar and the side bar) ───
+  const iconOf = Object.fromEntries([...mainNavItems, ...masterNavItems].map(i => [i.path, i.icon]))
+  const plusIcon = (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>
+    </svg>
+  )
+  const monthIcon = (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/>
+      <line x1="3" y1="10" x2="21" y2="10"/><rect x="7" y="13" width="4" height="4" rx="0.5"/>
+    </svg>
+  )
+  const NAV_GROUPS = [
+    { key: 'expenses', label: 'Expenses', items: [
+      // Opens the Expense page, which shows this month's view (state lets the page open it on purpose)
+      { label: 'Month view',      path: '/employeetable', state: { openMonthView: true }, icon: monthIcon },
+      { label: 'Add new expense', path: '/employee',      icon: plusIcon },
+      { label: 'Expense Master',  path: '/expensemaster', icon: iconOf['/expensemaster'] },
+    ] },
+    { key: 'projects', label: 'Projects', items: [
+      { label: 'Projects',       path: '/projecttable',  icon: iconOf['/projecttable'] },
+      { label: 'Add project',    path: '/project',       icon: plusIcon },
+      { label: 'Project Master', path: '/projectmaster', icon: iconOf['/projectmaster'] },
+      { label: 'Attendance',     path: '/attendance',    icon: iconOf['/attendance'] },
+    ] },
+    { key: 'org', label: 'Organization', items: [
+      { label: 'Invoices',  path: '/invoices',  icon: iconOf['/invoices'] },
+      { label: 'Companies', path: '/companies', icon: iconOf['/companies'] },
+      { label: 'Customers', path: '/customers', icon: iconOf['/customers'] },
+    ] },
+    { key: 'money', label: 'Borrow & Lending', items: [
+      { label: 'Borrow',  path: '/borrow',  icon: iconOf['/borrow'] },
+      { label: 'Lending', path: '/lending', icon: iconOf['/lending'] },
+    ] },
+    { key: 'staff', label: 'Staff', items: [
+      { label: 'Staff',      path: '/staff',      icon: iconOf['/staff'] },
+      { label: 'Attendance', path: '/attendance', icon: iconOf['/attendance'] },
+    ] },
+  ]
+  // Side bar only: pages that aren't in a group above
+  const MORE_ITEMS = [
+    { label: 'Sales',          path: '/salestable',    icon: iconOf['/salestable'] },
+    { label: 'Income Tracker', path: '/incometracker', icon: iconOf['/incometracker'] },
+  ]
+  const groupActive = (g) => g.items.some(i => i.path === location.pathname)
+  const go = (item) => {
+    setTopMenu(null)
+    setSidebarOpen(false)
+    navigate(item.path, item.state ? { state: item.state } : undefined)
+  }
+
   useEffect(() => {
     function handleClickOutside(e) {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target)) setDropdownOpen(false)
@@ -297,7 +341,7 @@ const Navbar = () => {
         .topbar-spacer { height: 56px; width: 100%; flex-shrink: 0; }
 
         /* Quick links in the top bar */
-        .topnav { display: flex; align-items: center; gap: 4px; margin-left: 18px; padding-left: 18px; border-left: 1px solid #e2e8f0; height: 28px; }
+        .topnav { display: flex; align-items: center; gap: 2px; margin-left: 14px; padding-left: 14px; border-left: 1px solid #e2e8f0; height: 28px; }
         .topnav-link {
           display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 12px; border: none; border-radius: 9px;
           background: none; font-family: inherit; font-size: 13.5px; font-weight: 500; color: #475569; cursor: pointer;
@@ -335,8 +379,9 @@ const Navbar = () => {
         .topbar-quick:hover { background: #4338ca; }
         .topbar-user { display: flex; align-items: center; }
 
-        @media (max-width: 1180px) { .topbar-fy { display: none; } }
-        @media (max-width: 980px)  { .topnav { display: none; } }
+        @media (max-width: 1439px) { .topbar-fy { display: none; } }
+        @media (max-width: 1240px) { .topnav { display: none; } }
+        .nav-group-label { padding-top: 12px; font-weight: 600; color: #6b7280; text-transform: uppercase; font-size: 10.5px; letter-spacing: 0.8px; }
         @media (max-width: 520px)  { .topbar-quick-label { display: none; } .topbar-quick { padding: 0 10px; } .topbar-title { font-size: 15px; } }
 
         .topbar-title {
@@ -515,18 +560,45 @@ const Navbar = () => {
         </button>
         <span className="topbar-title">{pageTitle}</span>
 
-        {/* Quick links */}
-        <nav className="topnav" aria-label="Quick links">
-          {TOP_LINKS.map(l => (
-            <button
-              key={l.path}
-              className={`topnav-link${isActive(l) ? ' active' : ''}`}
-              onClick={() => { setTopMenu(null); navigate(l.path) }}
-            >
-              {l.label}
-            </button>
+        {/* Top menu: Home + groups */}
+        <nav className="topnav" aria-label="Main menu" ref={topAnalyticsRef}>
+          <button
+            className={`topnav-link${location.pathname === '/' ? ' active' : ''}`}
+            onClick={() => { setTopMenu(null); navigate('/') }}
+          >
+            Home
+          </button>
+          {NAV_GROUPS.map(g => (
+            <div key={g.key} className="topnav-menu-wrap">
+              <button
+                className={`topnav-link${groupActive(g) ? ' active' : ''}`}
+                onClick={() => setTopMenu(m => (m === g.key ? null : g.key))}
+                aria-haspopup="menu"
+                aria-expanded={topMenu === g.key}
+              >
+                {g.label}
+                <svg className={`topnav-caret${topMenu === g.key ? ' open' : ''}`} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              {topMenu === g.key && (
+                <div className="topnav-menu" role="menu">
+                  {g.items.map(i => (
+                    <button key={i.path + i.label} role="menuitem"
+                      className={`topnav-menu-item${location.pathname === i.path ? ' active' : ''}`}
+                      onClick={() => go(i)}>
+                      <span className="ic">{i.icon}</span>{i.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           ))}
-          <div className="topnav-menu-wrap" ref={topAnalyticsRef}>
+          <button
+            className={`topnav-link${location.pathname === '/incometracker' ? ' active' : ''}`}
+            onClick={() => { setTopMenu(null); navigate('/incometracker') }}
+          >
+            Income Tracker
+          </button>
+          <div className="topnav-menu-wrap">
             <button
               className={`topnav-link${ANALYTICS_LINKS.some(a => a.path === location.pathname) ? ' active' : ''}`}
               onClick={() => setTopMenu(m => (m === 'analytics' ? null : 'analytics'))}
@@ -537,7 +609,7 @@ const Navbar = () => {
               <svg className={`topnav-caret${topMenu === 'analytics' ? ' open' : ''}`} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
             {topMenu === 'analytics' && (
-              <div className="topnav-menu" role="menu">
+              <div className="topnav-menu right" role="menu">
                 {ANALYTICS_LINKS.map(a => (
                   <button key={a.path} role="menuitem"
                     className={`topnav-menu-item${location.pathname === a.path ? ' active' : ''}`}
@@ -606,25 +678,39 @@ const Navbar = () => {
         <div className="navbar-inner">
           <span className="nav-section-label">Navigation</span>
 
-          {mainNavItems.map((item) => (
-            <button
-              key={item.path}
-              className={`nav-btn${location.pathname === item.path ? ' active' : ''}`}
-              onClick={() => { navigate(item.path); setSidebarOpen(false) }}
-            >
-              {item.icon}
-              {item.label}
-            </button>
+          <button
+            className={`nav-btn${location.pathname === '/' ? ' active' : ''}`}
+            onClick={() => { navigate('/'); setSidebarOpen(false) }}
+          >
+            {iconOf['/']}
+            Home
+          </button>
+
+          {NAV_GROUPS.map(g => (
+            <React.Fragment key={g.key}>
+              <span className="nav-section-label nav-group-label">{g.label}</span>
+              {g.items.map(i => (
+                <button
+                  key={i.path + i.label}
+                  className={`nav-btn${location.pathname === i.path ? ' active' : ''}`}
+                  onClick={() => go(i)}
+                >
+                  {i.icon}
+                  {i.label}
+                </button>
+              ))}
+            </React.Fragment>
           ))}
 
-          {masterNavItems.map((item) => (
+          <span className="nav-section-label nav-group-label">More</span>
+          {MORE_ITEMS.map(i => (
             <button
-              key={item.path}
-              className={`nav-btn master-btn${location.pathname === item.path ? ' active' : ''}`}
-              onClick={() => { navigate(item.path); setSidebarOpen(false) }}
+              key={i.path}
+              className={`nav-btn${location.pathname === i.path ? ' active' : ''}`}
+              onClick={() => go(i)}
             >
-              {item.icon}
-              {item.label}
+              {i.icon}
+              {i.label}
             </button>
           ))}
 

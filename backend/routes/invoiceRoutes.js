@@ -164,10 +164,43 @@ const readInvoice = async (userId, body = {}) => {
 // Fully covered by payment + amount withheld?
 const isSettled = (v) => v.total > 0 && v.amountPaid + v.amountWithheld >= v.total - 0.01
 
-// Paid → keep / fill the date it was received; not paid → no date
-const paymentState = (values, previousPaidDate = '') => (isSettled(values)
-  ? { status: 'paid', paidDate: values.paidDate || previousPaidDate || todayIST() }
-  : { status: 'issued', paidDate: '' })
+// Paid in full → 'paid'. Part paid → stays 'issued' but keeps the date the money came in,
+// so the Income Tracker can show it as received. Nothing paid → no date.
+const paymentState = (values, previousPaidDate = '') => {
+  if (isSettled(values)) return { status: 'paid', paidDate: values.paidDate || previousPaidDate || todayIST() }
+  if (values.amountPaid > 0) return { status: 'issued', paidDate: values.paidDate || previousPaidDate || todayIST() }
+  return { status: 'issued', paidDate: '' }
+}
+
+// ─── Keep the Project Tracker's "Received" in step with the invoice ───
+// An invoice raised for a project month writes the amount received (in ₹) into that month's
+// "Received" in the Project Tracker. It only touches the month when the invoice has (or had) a payment,
+// so amounts typed in the Project Tracker for months without a paid invoice are left alone.
+const CAL_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100
+const receivedInr = (inv) => {
+  if (!inv || inv.status === 'cancelled') return 0
+  const amt = Number(inv.amountPaid) || 0
+  return round2(inv.currency && inv.currency !== 'INR' ? amt * (Number(inv.fxRate) || 0) : amt)
+}
+const syncProjectReceived = async (userId, inv, before = null) => {
+  try {
+    if (!inv || !inv.projectId || inv.month === null || inv.month === undefined || !inv.year) return
+    const now = receivedInr(inv)
+    const was = receivedInr(before)
+    if (now <= 0 && was <= 0) return
+    const month = CAL_MONTHS[Number(inv.month)], year = Number(inv.year)
+    const hit = await Project.updateOne(
+      { _id: inv.projectId, userId, monthlyBreakdowns: { $elemMatch: { month, year } } },
+      { $set: { 'monthlyBreakdowns.$.paid': now } }
+    )
+    if (!hit.matchedCount && now > 0) {
+      await Project.updateOne({ _id: inv.projectId, userId }, { $push: { monthlyBreakdowns: { month, year, amt: 0, paid: now } } })
+    }
+  } catch (err) {
+    console.error('Could not update the Project Tracker received amount:', err.message)
+  }
+}
 
 // Remember the customer / company on the project for next time
 const rememberOnProject = (values) =>
@@ -244,6 +277,7 @@ router.post('/add', async (req, res) => {
       }
       const invoice = await Invoice.create({ userId, ...values, invoiceNumber: typed, series, seq: seqFromNumber(typed, series), ...paymentState(values) })
       await rememberOnProject(values)
+      await syncProjectReceived(userId, invoice)
       return res.status(201).json(invoice)
     }
 
@@ -253,6 +287,7 @@ router.post('/add', async (req, res) => {
       try {
         const invoice = await Invoice.create({ userId, ...values, invoiceNumber, series, seq, ...paymentState(values) })
         await rememberOnProject(values)
+        await syncProjectReceived(userId, invoice)
         return res.status(201).json(invoice)
       } catch (err) {
         if (!(err && err.code === 11000)) throw err
@@ -292,6 +327,7 @@ router.patch('/update/:id', async (req, res) => {
       { returnDocument: 'after', runValidators: true }
     )
     await rememberOnProject(values)
+    await syncProjectReceived(userId, updated, current)
     res.json(updated)
   } catch (err) {
     if (err && err.code === 11000) return res.status(409).json({ error: 'This invoice number is already used' })
@@ -308,6 +344,7 @@ router.patch('/status/:id', async (req, res) => {
     if (!['issued', 'paid', 'cancelled'].includes(status)) return res.status(400).json({ error: 'Invalid status' })
     const current = await Invoice.findOne({ _id: req.params.id, userId })
     if (!current) return res.status(404).json({ error: 'Invoice not found' })
+    const before = current.toObject()
     // Re-opening a cancelled invoice: make sure the month wasn't invoiced again meanwhile
     if (current.status === 'cancelled' && status !== 'cancelled' && current.projectId && current.month !== null) {
       const other = await Invoice.findOne({
@@ -332,6 +369,7 @@ router.patch('/status/:id', async (req, res) => {
     if (status === 'cancelled') current.paidDate = ''
     current.status = status
     await current.save()
+    await syncProjectReceived(userId, current, before)
     res.json(current)
   } catch (err) {
     res.status(400).json({ error: err.message })

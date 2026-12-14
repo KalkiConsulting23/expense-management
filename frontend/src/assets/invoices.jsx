@@ -351,6 +351,10 @@ const invoiceView = (invoice) => {
 
 // International invoice (international project or customer outside India) → show SWIFT code and ARN.
 // Older invoices without the flag count as international when they are exports.
+// The Project Tracker keeps projects in sessionStorage; after a payment change it must reload them
+const PROJECT_CACHE_KEY = 'local_project_data_cache'
+const forgetProjectCache = () => { try { sessionStorage.removeItem(PROJECT_CACHE_KEY) } catch { /* ignore */ } }
+
 // Unpaid and past its due date
 const isOverdue = (inv) => inv.status === 'issued' && Boolean(inv.dueDate) && inv.dueDate < todayISO()
 const isIntlInvoice = (inv) => inv.international === true || inv.supplyType === 'export'
@@ -1480,6 +1484,7 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
         throw new Error(data.error || 'Could not save the invoice')
       }
       setSaved(data)
+      forgetProjectCache()
       setJustSaved(true)
       setForm(f => ({ ...f, invoiceNumber: data.invoiceNumber }))
       setTab('preview')
@@ -1753,6 +1758,7 @@ const Invoices = () => {
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [customerFilter, setCustomerFilter] = useState('all') // 'all' or a customer id
   const [editing, setEditing] = useState(null)
   const [viewing, setViewing] = useState(null)
   const [busy, setBusy] = useState('')
@@ -1781,24 +1787,43 @@ const Invoices = () => {
   const projectName = (inv) => (projects.find(p => p._id === String(inv.projectId)) || {}).projectName || ''
   const replace = (inv) => setInvoices(list => list.map(x => (x._id === inv._id ? inv : x)))
 
+  // Customers that have invoices, A → Z, with how many each
+  const customerOptions = useMemo(() => {
+    const map = new Map()
+    invoices.forEach(inv => {
+      const id = String(inv.customerId || '')
+      if (!id) return
+      const o = map.get(id) || { id, name: inv.buyer?.legalName || 'Customer', count: 0 }
+      o.count += 1
+      map.set(id, o)
+    })
+    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name))
+  }, [invoices])
+  // The chosen customer's invoices (all of them when no customer is picked)
+  const scoped = useMemo(() => (
+    customerFilter === 'all' ? invoices : invoices.filter(inv => String(inv.customerId) === customerFilter)
+  ), [invoices, customerFilter])
+  const customerName = (customerOptions.find(o => o.id === customerFilter) || {}).name || ''
+
   const shown = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return invoices.filter(inv =>
+    return scoped.filter(inv =>
       (statusFilter === 'all' || (statusFilter === 'overdue' ? isOverdue(inv) : inv.status === statusFilter)) &&
       (!q || [inv.invoiceNumber, inv.buyer?.legalName, inv.buyer?.gstin, projectName(inv)].filter(Boolean).join(' ').toLowerCase().includes(q)))
-  }, [invoices, search, statusFilter, projects]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [scoped, search, statusFilter, projects]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Banner figures follow the customer filter
   const totalsByCur = useMemo(() => {
     const t = {}
-    invoices.filter(i => i.status !== 'cancelled').forEach(i => {
+    scoped.filter(i => i.status !== 'cancelled').forEach(i => {
       t[i.currency] = t[i.currency] || { billed: 0, unpaid: 0 }
       t[i.currency].billed += i.total
       if (i.status === 'issued') t[i.currency].unpaid += i.total
     })
     return t
-  }, [invoices])
-  const liveCount = invoices.filter(i => i.status !== 'cancelled').length
-  const overdueCount = invoices.filter(isOverdue).length
+  }, [scoped])
+  const liveCount = scoped.filter(i => i.status !== 'cancelled').length
+  const overdueCount = scoped.filter(isOverdue).length
   const currentFY = (() => {
     const d = new Date(), fy = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1
     return `FY ${fy}-${String((fy + 1) % 100).padStart(2, '0')}`
@@ -1832,6 +1857,7 @@ const Invoices = () => {
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || 'Could not update')
       replace(data)
+      forgetProjectCache()
       showToast('success', status === 'paid' ? `${data.invoiceNumber} paid · ${money(data.amountPaid, data.currency)} on ${fmtDate(data.paidDate)}` : `${data.invoiceNumber} marked ${status}`)
       return true
     } catch (err) { showToast('error', err.message); return false } finally { setBusy(''); setConfirm(null) }
@@ -1889,6 +1915,8 @@ const Invoices = () => {
         .ivp-status-wrap { position: relative; flex: 0 0 240px; }
         .ivp-status { appearance: none; -webkit-appearance: none; padding: 0 40px 0 18px; font-weight: 500; cursor: pointer; }
         .ivp-status-wrap svg { position: absolute; right: 15px; top: 50%; transform: translateY(-50%); pointer-events: none; color: #64748b; }
+        .ivp-customer-wrap { flex: 0 0 280px; }
+        .ivp-customer-wrap .ivp-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         @media (max-width: 560px) { .ivp-status-wrap { flex: 1 1 100%; } }
 
         .ivp-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 18px; overflow: hidden; box-shadow: 0 1px 3px rgba(15,23,42,0.04); }
@@ -1955,6 +1983,7 @@ const Invoices = () => {
         </div>
         <div className="ivp-kpi-pills">
           {overdueCount > 0 && <span className="ivp-kpi-pill rose">{overdueCount} Overdue</span>}
+          {customerFilter !== 'all' && <span className="ivp-kpi-pill" title="Figures for this customer only">{customerName}</span>}
           <span className="ivp-kpi-pill">{liveCount} Invoice{liveCount !== 1 ? 's' : ''}</span>
           <span className="ivp-kpi-pill indigo">{currentFY}</span>
         </div>
@@ -1966,6 +1995,13 @@ const Invoices = () => {
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.35-4.35" /></svg>
           <input placeholder="Search invoice no., customer, project…" value={search} onChange={e => setSearch(e.target.value)} aria-label="Search invoices" />
           {search && <button className="clear" onClick={() => setSearch('')} aria-label="Clear search">×</button>}
+        </div>
+        <div className="ivp-status-wrap ivp-customer-wrap">
+          <select className="ivp-status" value={customerFilter} onChange={e => setCustomerFilter(e.target.value)} aria-label="Filter by customer">
+            <option value="all">All customers</option>
+            {customerOptions.map(o => <option key={o.id} value={o.id}>{o.name} ({o.count})</option>)}
+          </select>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 9l-7 7-7-7" /></svg>
         </div>
         <div className="ivp-status-wrap">
           <select className="ivp-status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} aria-label="Filter by invoice status">
@@ -1983,7 +2019,7 @@ const Invoices = () => {
         {loading ? <div className="ivp-empty">Loading…</div>
           : error ? <div className="ivp-empty" style={{ color: '#dc2626' }}>{error}</div>
           : invoices.length === 0 ? <div className="ivp-empty">No invoices yet.<br />Go to <b>Projects</b>, click <b>⋯</b> next to a project and choose <b>Raise invoice</b>.</div>
-          : shown.length === 0 ? <div className="ivp-empty">No invoices match. <button className="iv-link" onClick={() => { setSearch(''); setStatusFilter('all') }}>Clear filters</button></div>
+          : shown.length === 0 ? <div className="ivp-empty">No invoices match. <button className="iv-link" onClick={() => { setSearch(''); setStatusFilter('all'); setCustomerFilter('all') }}>Clear filters</button></div>
           : (
             <>
               <div className="ivp-scroll">
@@ -2054,7 +2090,7 @@ const Invoices = () => {
                   </tbody>
                 </table>
               </div>
-              <div className="ivp-count">Showing <b>{shown.length}</b> of <b>{invoices.length}</b> invoice{invoices.length !== 1 ? 's' : ''}</div>
+              <div className="ivp-count">Showing <b>{shown.length}</b> of <b>{invoices.length}</b> invoice{invoices.length !== 1 ? 's' : ''}{customerFilter !== 'all' && <> · <b>{customerName}</b></>}</div>
             </>
           )}
       </div>

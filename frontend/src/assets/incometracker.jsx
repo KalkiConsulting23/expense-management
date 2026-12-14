@@ -170,6 +170,8 @@ const fmtDay = (iso) => {
   const [y, m, d] = String(iso || '').split('-').map(Number)
   return y ? `${d} ${CAL_MONTHS[m - 1]} ${y}` : ''
 }
+// Money has come in for this invoice (in full or in part)
+const hasPayment = (inv) => inv.status !== 'cancelled' && Boolean(inv.paidDate) && Number(inv.amountPaid) > 0
 // What the customer is expected to pay for an invoice (total − TDS they keep), in ₹
 const invoiceDue = (inv) => round2(invoiceInr(inv, (Number(inv.total) || 0) - (inv.status === 'paid' ? Number(inv.amountWithheld) || 0 : Number(inv.tdsAmount) || 0)))
 
@@ -223,7 +225,14 @@ const Incometracker = () => {
     return () => window.removeEventListener('keydown', onKey)
   }, [detail])
 
-  // ─── Load projects + invoices ───
+  // ─── Load projects + invoices (again whenever you come back to this tab) ───
+  const [reloadTick, setReloadTick] = useState(0)
+  useEffect(() => {
+    const onShow = () => { if (document.visibilityState === 'visible') setReloadTick(t => t + 1) }
+    document.addEventListener('visibilitychange', onShow)
+    window.addEventListener('focus', onShow)
+    return () => { document.removeEventListener('visibilitychange', onShow); window.removeEventListener('focus', onShow) }
+  }, [])
   useEffect(() => {
     let cancelled = false
     ;(async () => {
@@ -246,7 +255,7 @@ const Incometracker = () => {
       }
     })()
     return () => { cancelled = true }
-  }, [])
+  }, [reloadTick])
 
   // ─── Month picker (earliest project start → latest end / today), grouped by FY ───
   const monthOptions = useMemo(() => {
@@ -315,7 +324,8 @@ const Incometracker = () => {
     invoices.forEach(inv => {
       if (inv.projectId && inv.month !== null && inv.month !== undefined && inv.year) invoiceFor[`${inv.projectId}|${inv.month}|${inv.year}`] = inv
     })
-    const paidInvoices = invoices.filter(inv => inv.status === 'paid' && inv.paidDate && Number(inv.amountPaid) > 0)
+    // Any payment counts — paid in full or part paid (an invoice keeps the date the money came in)
+    const paidInvoices = invoices.filter(hasPayment)
 
     const entities = []
 
@@ -339,7 +349,7 @@ const Incometracker = () => {
           }
           // Received: "Received" typed in the Project Tracker, unless a paid invoice covers that month …
           const bd = findBreakdown(p, month, year)
-          const coveredByInvoice = inv && inv.status === 'paid' && inv.paidDate
+          const coveredByInvoice = inv && hasPayment(inv)
           const typed = !coveredByInvoice && bd ? Number(bd.paid) || 0 : 0
           // … plus paid invoices whose payment came in this month
           const invs = myPaid.filter(i => monthOfIso(i.paidDate) === k)
@@ -360,7 +370,7 @@ const Incometracker = () => {
         id: `cust-${key}`, name: c.name, type: 'invoice', intl: false,
         monthData: (k) => {
           const dueInvs = c.list.filter(inv => (inv.month !== null && inv.month !== undefined && inv.year ? mKey(inv.year, inv.month) : monthOfIso(inv.invoiceDate)) === k)
-          const invs = c.list.filter(inv => inv.status === 'paid' && inv.paidDate && monthOfIso(inv.paidDate) === k)
+          const invs = c.list.filter(inv => hasPayment(inv) && monthOfIso(inv.paidDate) === k)
           return {
             due: round2(dueInvs.reduce((s, inv) => s + invoiceDue(inv), 0)),
             received: round2(invs.reduce((s, i) => s + invoiceInr(i, Number(i.amountPaid) || 0), 0)),
@@ -728,7 +738,7 @@ const Incometracker = () => {
                   return (
                     <div key={inv._id || inv.invoiceNumber} className="it-pay">
                       <div className="it-pay-top">
-                        <span className="it-pay-no">🧾 {inv.invoiceNumber || 'Invoice'}</span>
+                        <span className="it-pay-no">🧾 {inv.invoiceNumber || 'Invoice'}{inv.status !== 'paid' && <span style={{ marginLeft: 8, fontFamily: 'Inter, sans-serif', fontSize: 10.5, fontWeight: 700, color: '#b45309', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 999, padding: '2px 8px' }}>Part paid</span>}</span>
                         <span className="it-pay-amt">
                           {fmt(invoiceInr(inv, Number(inv.amountPaid) || 0))}
                           {foreign && <small>{fmtCur(Number(inv.amountPaid) || 0, inv.currency)} @ ₹{round2(inv.fxRate)}</small>}

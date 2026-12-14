@@ -644,13 +644,23 @@ const ProjectTable = () => {
     });
   };
 
-  // After an invoice is saved: show its tag and remember the customer on the project
+  // After an invoice is saved: show its tag, remember the customer on the project,
+  // and copy the amount received into that month's "Received" (the server saves the same)
   const onInvoiceSaved = (inv) => {
     setInvoices(list => [inv, ...list.filter(x => x._id !== inv._id)]);
     if (inv.projectId) {
+      const paidInr = inv.status === 'cancelled' ? 0
+        : round2((Number(inv.amountPaid) || 0) * (inv.currency && inv.currency !== 'INR' ? Number(inv.fxRate) || 0 : 1));
+      const monName = CAL_MONTHS[Number(inv.month)];
+      const withPaid = (bds = []) => {
+        if (inv.month === null || inv.month === undefined || !inv.year) return bds;
+        const i = bds.findIndex(b => b.month === monName && Number(b.year) === Number(inv.year));
+        if (i > -1) return bds.map((b, j) => (j === i && (paidInr > 0 || Number(b.paid) > 0) ? { ...b, paid: paidInr } : b));
+        return paidInr > 0 ? [...bds, { month: monName, year: Number(inv.year), amt: 0, paid: paidInr }] : bds;
+      };
       setProjects(prev => {
         const next = prev.map(p => (String(p._id) === String(inv.projectId)
-          ? { ...p, customerId: inv.customerId, billingCompanyId: inv.companyId } : p));
+          ? { ...p, customerId: inv.customerId, billingCompanyId: inv.companyId, monthlyBreakdowns: withPaid(p.monthlyBreakdowns) } : p));
         sessionStorage.setItem(PROJECT_CACHE_KEY, JSON.stringify(next));
         return next;
       });

@@ -267,6 +267,8 @@ const MV_KEYFRAMES = `
   @keyframes spin { to { transform: rotate(360deg); } }
   @keyframes mvFade { from { opacity: 0 } to { opacity: 1 } }
   @keyframes mvPop { from { opacity: 0; transform: translateY(8px) scale(0.98) } to { opacity: 1; transform: none } }
+  /* Padding stays inside each box, so the page fits the screen and the header buttons stay visible */
+  .mv-lap, .mv-lap *, .mv-lap *::before, .mv-lap *::after { box-sizing: border-box; }
 `
 
 // ─── Transfer Form (used inside MonthViewModal's transfer dialog) ─────────────
@@ -856,6 +858,7 @@ const oneTime = oneTimeRows.map(exp => {
 
   return (
     <div
+      className="mv-lap"
       style={{ position: 'fixed', inset: 0, zIndex: 500, background: 'linear-gradient(135deg, #f8f8fc 0%, #f3f1ff 55%, #ece9ff 100%)', overflowY: 'auto' }}
     >
       <style>{MV_KEYFRAMES}</style>
