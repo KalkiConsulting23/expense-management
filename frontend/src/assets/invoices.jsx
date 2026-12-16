@@ -1262,6 +1262,32 @@ const WORKED_VALUE = { present: 1, late: 1, halfday: 0.5 }
 const isWeekendDay = (year, month, day) => { const w = new Date(year, month, day).getDay(); return w === 0 || w === 6 }
 
 // Mon–Fri in the month minus holidays
+// Default invoice date for a project month: the first working day (Mon–Fri, not a company holiday)
+// of the NEXT month — November's work is invoiced on the first working day of December.
+// e.g. billed Dec 2026 → Fri 1 Jan 2027; a month starting on Sunday → Monday the 2nd.
+const firstWorkingDayAfter = (month, year, holidays = []) => {
+  const nm = (Number(month) + 1) % 12
+  const ny = Number(month) === 11 ? Number(year) + 1 : Number(year)
+  const hol = new Set((holidays || []).map(h => Number(h.day)))
+  for (let d = 1; d <= 28; d++) {
+    const w = new Date(Date.UTC(ny, nm, d)).getUTCDay()
+    if (w !== 0 && w !== 6 && !hol.has(d)) return `${ny}-${String(nm + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+  }
+  return `${ny}-${String(nm + 1).padStart(2, '0')}-01`
+}
+const isProjectMonth = (month, year) => month !== null && month !== undefined && Number.isInteger(Number(month)) && Boolean(year)
+// Company holidays in the month after the billed month (so the date skips them too)
+const holidaysAfter = async (month, year) => {
+  try {
+    const nm = (Number(month) + 1) % 12
+    const ny = Number(month) === 11 ? Number(year) + 1 : Number(year)
+    const res = await authFetch(`${API_BASE}/attendance/month?year=${ny}&month=${nm}`)
+    if (!res.ok) return []
+    const data = await res.json()
+    return Array.isArray(data.holidays) ? data.holidays : []
+  } catch (e) { return [] }
+}
+
 const workingDaysIn = (year, month, holidays) => {
   const hol = new Set((holidays || []).map(h => Number(h.day)))
   const last = new Date(year, month + 1, 0).getDate()
@@ -1386,7 +1412,8 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
   const [form, setForm] = useState(() => existing ? invoiceToForm(existing) : {
     companyId: project?.billingCompanyId ? String(project.billingCompanyId) : '',
     customerId: project?.customerId ? String(project.customerId) : '',
-    invoiceNumber: '', invoiceDate: todayISO(), dueDate: '',
+    // A project month is invoiced on the first working day of the next month; anything else today
+    invoiceNumber: '', invoiceDate: isProjectMonth(month, year) ? firstWorkingDayAfter(month, year) : todayISO(), dueDate: '',
     currency: foreign ? projectCurrency : 'INR',
     fxRate: foreign && projectFx > 0 ? projectFx : '',
     gstRate: project?.gstApplicable ? 18 : 0,
@@ -1408,8 +1435,10 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
         const [co, cu] = await Promise.all([coRes.json().catch(() => []), cuRes.json().catch(() => [])])
         // One line per person (falls back to the single project line if it can't be worked out)
         const firstCompany = co.find?.(c => c._id === form.companyId) || co.find?.(c => c.isDefault) || co[0]
-        const staffLines = existing ? null
-          : await staffLinesFromProject(project, month, year, row, firstCompany?.defaultSac || '998311').catch(() => null)
+        const [staffLines, nextHolidays] = existing ? [null, []] : await Promise.all([
+          staffLinesFromProject(project, month, year, row, firstCompany?.defaultSac || '998311').catch(() => null),
+          isProjectMonth(month, year) ? holidaysAfter(month, year) : Promise.resolve([]),
+        ])
         if (!coRes.ok) throw new Error(co.error || 'Could not load your companies')
         if (!cuRes.ok) throw new Error(cu.error || 'Could not load customers')
         if (cancelled) return
@@ -1418,11 +1447,14 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
           setForm(f => {
             const company = co.find(c => c._id === f.companyId) || co.find(c => c.isDefault) || co[0]
             const customerOk = cu.some(c => c._id === f.customerId)
+            // First working day of the next month, skipping company holidays too
+            const invoiceDate = isProjectMonth(month, year) ? firstWorkingDayAfter(month, year, nextHolidays) : f.invoiceDate
             return {
               ...f,
               companyId: company ? company._id : '',
               customerId: customerOk ? f.customerId : '',
-              dueDate: company ? addDaysISO(f.invoiceDate, company.paymentTermsDays ?? 15) : f.dueDate,
+              invoiceDate,
+              dueDate: company ? addDaysISO(invoiceDate, company.paymentTermsDays ?? 15) : f.dueDate,
               items: staffLines || itemsFromProject(project, month, year, row, company?.defaultSac || '998311'),
               notes: company?.notes || '',
               template: f.template || company?.invoiceTemplate || 'gst',

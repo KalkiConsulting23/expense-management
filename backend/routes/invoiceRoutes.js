@@ -216,7 +216,7 @@ const rememberOnProject = (values) =>
 // ═════════════════════════════════════════════════════════════
 //  MONTH-END INVOICES (automatic drafts)
 //  On the last day of every month (and for every earlier month a project ran without an
-//  invoice) a DRAFT invoice is raised for each project, dated the month's last day:
+//  invoice) a DRAFT invoice is raised for each project, dated the first working day of the next month:
 //    • one line per person: "Deepak Singh — Developer", days worked or 1 Month (same as the popup)
 //    • billed to the project's customer, from the project's company (or your default company)
 //    • no invoice number yet — "Confirm" on the Invoices page gives it the next number
@@ -234,6 +234,15 @@ const addDaysIso = (iso, days) => {
   return new Date(Date.UTC(y, m - 1, d + (Number(days) || 0))).toISOString().slice(0, 10)
 }
 const isWeekend = (y, m, d) => { const w = new Date(Date.UTC(y, m, d)).getUTCDay(); return w === 0 || w === 6 }
+// Invoice date for a project month: the first working day (Mon–Fri, not a company holiday) of the next month
+const firstWorkingDayAfter = async (userId, year, month) => {
+  const nm = (month + 1) % 12, ny = month === 11 ? year + 1 : year
+  const hol = new Set((await Holiday.find({ userId, year: ny, month: nm }).catch(() => [])).map(h => Number(h.day)))
+  for (let d = 1; d <= 28; d++) {
+    if (!isWeekend(ny, nm, d) && !hol.has(d)) return `${ny}-${String(nm + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+  }
+  return `${ny}-${String(nm + 1).padStart(2, '0')}-01`
+}
 const WORKED = { present: 1, late: 1, halfday: 0.5 }
 const titleCase = (t) => String(t || '').trim().replace(/\s+/g, ' ').replace(/(^|[\s.'-])([a-z])/g, (m, a, c) => a + c.toUpperCase())
 const staffLabel = (s) => {
@@ -370,8 +379,13 @@ const autoRaiseForUser = async (userId) => {
           if (!items.length) continue
           const totals = computeTotals({ items, gstRate: d.gstRate, supplyType: d.supplyType, exportUnderLut: d.exportUnderLut, tdsPercent: d.tdsPercent })
           const same = JSON.stringify(totals.items) === JSON.stringify((d.items || []).map(it => ({ description: it.description, sac: it.sac, qty: it.qty, unit: it.unit, rate: it.rate, amount: it.amount })))
-          if (same && d.autoLines === true) continue
-          await Invoice.updateOne({ _id: d._id, userId, status: 'draft' }, { $set: { ...totals, autoLines: true } })
+          // Dated the first working day of the next month (older drafts were dated the month's last day)
+          const invoiceDate = await firstWorkingDayAfter(userId, Number(d.year), Number(d.month))
+          const dated = d.invoiceDate === invoiceDate
+          if (same && dated && d.autoLines === true) continue
+          const co = companies.find(c => String(c._id) === String(d.companyId))
+          const dates = dated ? {} : { invoiceDate, dueDate: addDaysIso(invoiceDate, (co && co.paymentTermsDays) ?? 15) }
+          await Invoice.updateOne({ _id: d._id, userId, status: 'draft' }, { $set: { ...totals, ...dates, autoLines: true } })
           updated++
         } catch (err) {
           skip(project, Number(d.year), Number(d.month), `Could not update the draft from attendance: ${err.message}`)
@@ -393,7 +407,7 @@ const autoRaiseForUser = async (userId) => {
           skip(project, year, month, 'No rate to bill — set the staff rates (or the project amount) on the project')
           continue
         }
-        const invoiceDate = lastDayIso(year, month)
+        const invoiceDate = await firstWorkingDayAfter(userId, year, month) // e.g. November → first working day of December
         const bd = (project.monthlyBreakdowns || []).find(b => b.month === CAL_MONTHS[month] && Number(b.year) === year)
         const intl = project.projectScope === 'international'
         const { error, values } = await readInvoice(userId, {

@@ -108,9 +108,16 @@ const initialStaffRates = (p) => {
   return out
 }
 
+// Shadows still running today (they log in to the project but aren't billed team members)
+const runningShadowIds = (p) => {
+  const today = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
+  return new Set((p.shadows || []).filter(s => !s.to || toInputDate(s.to) >= today).map(s => String(s.staffId)))
+}
+
 // Project → form values (all strings, staff as an id array)
 const projectToForm = (p) => ({
   projectName: p.projectName || '',
+  customerId: p.customerId ? String(p.customerId) : '',
   projectScope: p.projectScope || 'domestic',
   currency: p.currency || 'INR',
   projectType: p.projectType || 'monthly',
@@ -126,7 +133,8 @@ const projectToForm = (p) => ({
   tdsPercent: numStr(p.tdsPercent ?? 0),
   amountsInForeignCurrency: Boolean(p.amountsInForeignCurrency),
   defaultFxRate: p.defaultFxRate ? numStr(p.defaultFxRate) : '',
-  assignedStaff: (p.assignedStaff || []).map(String),
+  // Billed team only — shadows stay on the project but are managed in the Project Tracker's Team popup
+  assignedStaff: (p.assignedStaff || []).map(String).filter(id => !runningShadowIds(p).has(id)),
   staffRates: initialStaffRates(p),
 })
 
@@ -145,6 +153,33 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
   const [saveError, setSaveError] = useState('')
   const [staffList, setStaffList] = useState(staffFromParent || [])
   const [staffSearch, setStaffSearch] = useState('')
+  const [customers, setCustomers] = useState([])
+  const [customersLoaded, setCustomersLoaded] = useState(false)
+
+  // Customers to bill (refreshed when you come back to this tab, e.g. after adding one)
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/customers/all`)
+        if (!res.ok) return
+        const data = await res.json()
+        const list = (Array.isArray(data) ? data : []).slice()
+          .sort((a, b) => String(a.legalName || a.tradeName || '').localeCompare(String(b.legalName || b.tradeName || '')))
+        if (!cancelled) setCustomers(list)
+      } catch (e) { /* the picker just stays empty */ } finally {
+        if (!cancelled) setCustomersLoaded(true)
+      }
+    }
+    load()
+    window.addEventListener('focus', load)
+    return () => { cancelled = true; window.removeEventListener('focus', load) }
+  }, [])
+  const customerLabel = (c) => {
+    const name = c.legalName || c.tradeName || 'Customer'
+    const extra = c.type === 'international' ? (c.address?.country || 'International') : (c.gstin || c.address?.state || '')
+    return extra ? `${name} · ${extra}` : name
+  }
 
   // Load staff if the page didn't pass them in
   useEffect(() => {
@@ -253,6 +288,7 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
     changedKeys.forEach(k => {
       if (k === 'staffRates' || k === 'assignedStaff') return // sent together below
       const v = form[k]
+      if (k === 'customerId') { payload.customerId = v || null; return }
       if (OPTIONAL_NUMBER_FIELDS.includes(k)) payload[k] = v === '' ? null : Number(v)
       else if (NUMBER_FIELDS.includes(k)) payload[k] = v === '' ? (k === 'lateWindowMinutes' ? 30 : 0) : Number(v)
       else if (typeof v === 'string') payload[k] = v.trim()
@@ -326,6 +362,12 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
         .epm-input.changed { border-color: #f59e0b; background: #fffbeb; }
         .epm-input.err { border-color: #e11d48; background: #fff1f2; }
         .epm-err { font-size: 12px; color: #e11d48; margin-top: 5px; }
+        .epm-select-wrap { position: relative; }
+        .epm-select-wrap select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor: pointer; }
+        .epm-select-wrap svg { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; color: #64748b; }
+        .epm-hint { font-size: 12px; color: #64748b; margin-top: 6px; line-height: 1.5; }
+        .epm-hint a { color: #4338ca; font-weight: 600; text-decoration: none; }
+        .epm-hint a:hover { text-decoration: underline; }
         .epm-pills { display: flex; gap: 8px; flex-wrap: wrap; }
         .epm-pill { height: 40px; padding: 0 15px; border-radius: 10px; border: 1.5px solid #e2e8f0; background: #fff; color: #64748b; font: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer; transition: all 0.13s; }
         .epm-pill:hover { border-color: #c7d2fe; color: #3730a3; }
@@ -395,6 +437,23 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
               <label htmlFor="epm-name">Project Name <span className="epm-req">*</span></label>
               <input id="epm-name" className={cls('projectName')} value={form.projectName} onChange={e => set('projectName', e.target.value)} disabled={saving} />
               {errors.projectName && <div className="epm-err">{errors.projectName}</div>}
+            </div>
+            <div className="epm-field wide">
+              <label htmlFor="epm-customer">Customer (bill to)</label>
+              <div className="epm-select-wrap">
+                <select id="epm-customer" className={cls('customerId')} value={form.customerId} onChange={e => set('customerId', e.target.value)} disabled={saving}>
+                  <option value="">{customersLoaded && customers.length === 0 ? 'No customers yet' : 'No customer — choose when raising an invoice'}</option>
+                  {form.customerId && !customers.some(c => String(c._id) === form.customerId) && customersLoaded && (
+                    <option value={form.customerId}>Customer no longer exists</option>
+                  )}
+                  {customers.map(c => <option key={c._id} value={String(c._id)}>{customerLabel(c)}</option>)}
+                </select>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 9l-7 7-7-7" /></svg>
+              </div>
+              <div className="epm-hint">
+                Invoices for this project are billed to this customer (month-end invoices need one).{' '}
+                <a href="/customers" target="_blank" rel="noreferrer">Add a customer ↗</a>
+              </div>
             </div>
             <div className="epm-field wide">
               <label>Scope</label>
@@ -627,6 +686,14 @@ const Projectmaster = () => {
   const [deleting, setDeleting]   = useState(false)
   const [deleteError, setDeleteError] = useState('')
   const [toast, setToast]         = useState('')
+  const [customerNames, setCustomerNames] = useState({}) // customer id → name (for the table)
+
+  useEffect(() => {
+    fetch(`${API_BASE}/customers/all`)
+      .then(r => (r.ok ? r.json() : []))
+      .then(list => setCustomerNames(Object.fromEntries((Array.isArray(list) ? list : []).map(c => [String(c._id), c.legalName || c.tradeName || 'Customer']))))
+      .catch(() => {})
+  }, [editProject])
 
   // Delete a project (its monthly records and project attendance go with it)
   const confirmDelete = async () => {
@@ -856,6 +923,8 @@ const Projectmaster = () => {
           color: #1d4ed8; border-radius: 6px; padding: 3px 9px; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
         }
         .pj-type.intl { background: #f0f9ff; border-color: #bae6fd; color: #0369a1; margin-left: 6px; }
+        .pj-customer { margin-top: 6px; font-size: 13px; font-weight: 500; color: #475569; }
+        .pj-customer .none { color: #d97706; }
         .pj-billing { font-size: 15.5px; color: #0f172a; white-space: nowrap; font-variant-numeric: tabular-nums; }
         .pj-team { font-size: 15.5px; color: #1e293b; white-space: nowrap; }
         .pj-team-main { display: inline-flex; align-items: center; gap: 7px; }
@@ -1084,13 +1153,14 @@ const Projectmaster = () => {
                     <td className="pj-name">
                       {p.projectName}
                       <div><span className="pj-type">{p.projectType || 'monthly'}</span></div>
+                      <div className="pj-customer">{p.customerId ? (customerNames[String(p.customerId)] || 'Customer set') : <span className="none">No customer</span>}</div>
                     </td>
                     <td className="pj-date">{fmtDate(p.startDate)}</td>
                     <td className="pj-date">{p.endDate ? fmtDate(p.endDate) : 'Ongoing'}</td>
                     <td className="pj-billing">{billingText(p)}</td>
                     <td className="pj-team">
                       {(p.assignedStaff || []).length > 0
-                        ? <>👥 {p.assignedStaff.length} staff<span className="pj-team-sub">{!p.loginTime ? 'No login time' : Number(p.lateWindowMinutes) === 0 ? 'Login any time' : `Login ${fmtTime12(p.loginTime)}`}</span></>
+                        ? <>👥 {p.assignedStaff.length - runningShadowIds(p).size} staff{runningShadowIds(p).size > 0 ? ` + ${runningShadowIds(p).size} shadow` : ''}<span className="pj-team-sub">{!p.loginTime ? 'No login time' : Number(p.lateWindowMinutes) === 0 ? 'Login any time' : `Login ${fmtTime12(p.loginTime)}`}</span></>
                         : <span style={{ color: '#c5c5c9' }}>—</span>}
                     </td>
                     <td style={{ textAlign: 'center' }}>
