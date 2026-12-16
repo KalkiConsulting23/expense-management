@@ -1,5 +1,32 @@
 const mongoose = require("mongoose");
 
+// ─── One month of salary for a staff member (kept on the staff record) ───
+// Salary is worked out on calendar days:
+//   pay for days = salary × paid days ÷ days in the month
+//   paid days    = days on the payroll that month (joined / left mid-month) − unpaid leave days
+//   net pay      = pay for days + bonus − deductions
+const payrollSchema = new mongoose.Schema(
+  {
+    year: { type: Number, required: true },
+    month: { type: Number, required: true, min: 0, max: 11 }, // 0 = January
+    salary: { type: Number, default: 0 },        // monthly salary used for this month
+    daysInMonth: { type: Number, default: 30 },
+    eligibleDays: { type: Number, default: 30 }, // days on the payroll (after joining / before exit)
+    lopDays: { type: Number, default: 0 },       // unpaid leave (loss of pay) days
+    paidDays: { type: Number, default: 30 },
+    earned: { type: Number, default: 0 },        // salary × paid days ÷ days in month
+    bonus: { type: Number, default: 0 },         // bonus / allowances / overtime
+    deductions: { type: Number, default: 0 },    // PF / TDS / advance etc.
+    deductionNote: { type: String, trim: true, default: "" },
+    netPay: { type: Number, default: 0 },
+    status: { type: String, enum: ["pending", "paid"], default: "pending" },
+    paidDate: { type: String, default: "" },     // "YYYY-MM-DD"
+    paymentMode: { type: String, trim: true, default: "" },
+    note: { type: String, trim: true, default: "" },
+  },
+  { _id: false, timestamps: true }
+);
+
 const staffSchema = new mongoose.Schema(
   {
     userId: { type: String, required: true, index: true },
@@ -37,6 +64,9 @@ const staffSchema = new mongoose.Schema(
     accountNumber: { type: String, trim: true },
     ifscCode: { type: String, trim: true },
     bankAccountType: { type: String, trim: true },
+
+    // Monthly payroll history — one entry per month (see payrollSchema above)
+    payroll: { type: [payrollSchema], default: [] },
   },
   { timestamps: true }
 );

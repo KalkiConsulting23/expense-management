@@ -246,7 +246,7 @@ const Incometracker = () => {
         const invData = invRes && invRes.ok ? await invRes.json().catch(() => []) : []
         if (!cancelled) {
           setProjects(Array.isArray(data) ? data : [])
-          setInvoices((Array.isArray(invData) ? invData : []).filter(i => i.status !== 'cancelled'))
+          setInvoices((Array.isArray(invData) ? invData : []).filter(i => i.status !== 'cancelled' && i.status !== 'draft')) // drafts aren't billed until confirmed
         }
       } catch (err) {
         if (!cancelled) setError(err.message)

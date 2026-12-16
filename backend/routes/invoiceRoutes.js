@@ -5,6 +5,11 @@ const { computeTotals, fyStartOf, fyLabel, TEMPLATES } = require('../models/invo
 const Company = require('../models/company')
 const Customer = require('../models/customer')
 const Project = require('../models/project')
+const { applyShadows } = require('../models/project')
+const Staff = require('../models/staff')
+const Holiday = require('../models/holiday')
+const ProjectAttendance = require('../models/projectAttendance')
+const { projectDaysToObject } = require('../models/projectAttendance')
 const { getAuth } = require('@clerk/express')
 
 const isValidId = (id) => /^[0-9a-fA-F]{24}$/.test(String(id))
@@ -105,7 +110,7 @@ const fixSameStateIgst = async (userId) => {
 }
 
 // ─── Read the form → { error } or { values, company, customer } ───
-const readInvoice = async (userId, body = {}) => {
+const readInvoice = async (userId, body = {}, { allowZero = false } = {}) => {
   if (!isValidId(body.companyId)) return { error: 'Choose the company raising this invoice' }
   if (!isValidId(body.customerId)) return { error: 'Choose a customer' }
   const [company, customer] = await Promise.all([
@@ -135,7 +140,7 @@ const readInvoice = async (userId, body = {}) => {
   const tdsPercent = Math.max(0, Math.min(100, Number(body.tdsPercent) || 0))
   const totals = computeTotals({ items: Array.isArray(body.items) ? body.items : [], gstRate, supplyType, exportUnderLut, tdsPercent })
   if (totals.items.length === 0) return { error: 'Add at least one line item' }
-  if (totals.subtotal <= 0) return { error: 'The invoice total must be more than 0' }
+  if (totals.subtotal <= 0 && !allowZero) return { error: 'The invoice total must be more than 0' }
 
   const currency = str(body.currency).toUpperCase() || 'INR'
   const fxRate = currency === 'INR' ? 1 : Number(body.fxRate) || 0
@@ -179,7 +184,7 @@ const paymentState = (values, previousPaidDate = '') => {
 const CAL_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100
 const receivedInr = (inv) => {
-  if (!inv || inv.status === 'cancelled') return 0
+  if (!inv || inv.status === 'cancelled' || inv.status === 'draft') return 0
   const amt = Number(inv.amountPaid) || 0
   return round2(inv.currency && inv.currency !== 'INR' ? amt * (Number(inv.fxRate) || 0) : amt)
 }
@@ -208,11 +213,245 @@ const rememberOnProject = (values) =>
     ? Project.updateOne({ _id: values.projectId }, { $set: { customerId: values.customerId, billingCompanyId: values.companyId } })
     : null
 
+// ═════════════════════════════════════════════════════════════
+//  MONTH-END INVOICES (automatic drafts)
+//  On the last day of every month (and for every earlier month a project ran without an
+//  invoice) a DRAFT invoice is raised for each project, dated the month's last day:
+//    • one line per person: "Deepak Singh — Developer", days worked or 1 Month (same as the popup)
+//    • billed to the project's customer, from the project's company (or your default company)
+//    • no invoice number yet — "Confirm" on the Invoices page gives it the next number
+//  Projects without a customer are skipped and listed so you can set one.
+//  A month that already has an invoice (any status, cancelled too) is never raised again.
+// ═════════════════════════════════════════════════════════════
+const MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const mKey = (y, m) => y * 12 + m
+const DRAFT_PREFIX = 'DRAFT-'
+const isDraftNumber = (n) => String(n || '').startsWith(DRAFT_PREFIX)
+const draftNumber = (projectId, year, month) => `${DRAFT_PREFIX}${year}${String(month + 1).padStart(2, '0')}-${String(projectId).slice(-6)}`
+const lastDayIso = (year, month) => `${year}-${String(month + 1).padStart(2, '0')}-${String(new Date(Date.UTC(year, month + 1, 0)).getUTCDate()).padStart(2, '0')}`
+const addDaysIso = (iso, days) => {
+  const [y, m, d] = iso.split('-').map(Number)
+  return new Date(Date.UTC(y, m - 1, d + (Number(days) || 0))).toISOString().slice(0, 10)
+}
+const isWeekend = (y, m, d) => { const w = new Date(Date.UTC(y, m, d)).getUTCDay(); return w === 0 || w === 6 }
+const WORKED = { present: 1, late: 1, halfday: 0.5 }
+const titleCase = (t) => String(t || '').trim().replace(/\s+/g, ' ').replace(/(^|[\s.'-])([a-z])/g, (m, a, c) => a + c.toUpperCase())
+const staffLabel = (s) => {
+  if (!s) return 'Staff'
+  const name = titleCase([s.firstName, s.middleName, s.lastName].map(x => String(x || '').trim()).filter(Boolean).join(' ') || s.fullName || s.name || '') || 'Staff'
+  const role = String(s.designation || s.jobTitle || s.role || s.position || '').trim()
+  return role ? `${name} — ${role}` : name
+}
+const daysObject = (days) => {
+  try { if (typeof projectDaysToObject === 'function') return projectDaysToObject(days) || {} } catch (e) { /* fall through */ }
+  if (!days) return {}
+  if (days instanceof Map) return Object.fromEntries(days)
+  return typeof days.toObject === 'function' ? days.toObject() : days
+}
+const workedDays = (sheet, y, m) => {
+  let n = 0
+  const plainDays = sheet.days && !(sheet.days instanceof Map) && typeof sheet.days.toObject !== 'function'
+  Object.entries(plainDays ? sheet.days : daysObject(sheet.days)).forEach(([d, v]) => {
+    if (isWeekend(y, m, Number(d))) return
+    const st = typeof v === 'string' ? v : v && v.status
+    n += WORKED[st] || 0
+  })
+  return n
+}
+
+// Line items for one project month (same rules as the invoice popup)
+const linesForMonth = async (userId, project, year, month, sac) => {
+  const [sheetsAll, holidays] = await Promise.all([
+    ProjectAttendance.find({ userId, year, month }),
+    Holiday.find({ userId, year, month }).catch(() => []),
+  ])
+  // Shadows: the person covered is counted by the shadow's days; the shadow isn't billed
+  const plain = sheetsAll
+    .filter(a => String(a.projectId) === String(project._id))
+    .map(a => ({ projectId: a.projectId, staffId: a.staffId, year, month, days: daysObject(a.days) }))
+  const sheets = applyShadows([project], plain, year, month).filter(a => !a.shadowFor)
+  const shadowIds = new Set((project.shadows || []).map(s => String(s.staffId)))
+  const hol = new Set((holidays || []).map(h => Number(h.day)))
+  const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate()
+  let working = 0
+  for (let d = 1; d <= last; d++) if (!isWeekend(year, month, d) && !hol.has(d)) working++
+  const daysOf = new Map(sheets.map(a => [String(a.staffId), round2(workedDays(a, year, month))]))
+  const anyMarked = [...daysOf.values()].some(d => d > 0)
+  const type = String(project.projectType || 'monthly').toLowerCase()
+  const fx = (project.monthlyBreakdowns || []).find(b => b.month === CAL_MONTHS[month] && Number(b.year) === year)
+  const rates = (project.staffRates || []).map(r => ({ staffId: String(r.staffId), rate: Number(r.rate) || 0, active: r.active !== false }))
+  const lines = []
+
+  if (rates.length) {
+    const people = rates.filter(p => p.active || (daysOf.get(p.staffId) || 0) > 0)
+    const staff = await Staff.find({ _id: { $in: people.map(p => p.staffId) }, userId })
+    const labelOf = new Map(staff.map(s => [String(s._id), staffLabel(s)]))
+    // Rates left at 0 → share the project's monthly amount (or the tracker's amount for the month) equally
+    const fallback = Number(project.expectedAmount) || Number(fx && fx.amt) || 0
+    const zero = people.filter(p => !(p.rate > 0)).length
+    if (type === 'monthly' && zero && fallback > 0) people.forEach(p => { if (!(p.rate > 0)) p.rate = round2(fallback / people.length) })
+    people.forEach(p => {
+      const days = daysOf.get(p.staffId) || 0
+      const description = labelOf.get(p.staffId) || 'Staff'
+      // Billed only for the days marked in attendance: nothing marked → 0 Days (₹0)
+      if (type === 'daily') lines.push({ description, sac, qty: days, unit: 'Days', rate: round2(p.rate) })
+      else if (type === 'hourly') lines.push({ description, sac, qty: round2(days * 8), unit: 'Hours', rate: round2(p.rate) })
+      else if (working > 0 && days >= working) lines.push({ description, sac, qty: 1, unit: 'Month', rate: round2(p.rate) })
+      else lines.push({ description, sac, qty: days, unit: 'Days', rate: round2(working > 0 ? p.rate / working : 0) })
+    })
+  } else {
+    // Older projects: one line for the project
+    const personDays = round2([...daysOf.values()].reduce((s, d) => s + d, 0))
+    const staffIds = new Set([...(project.assignedStaff || []).map(String), ...[...daysOf.entries()].filter(([, d]) => d > 0).map(([id]) => id)].filter(id => !shadowIds.has(id)))
+    const description = project.projectName || 'Professional services'
+    if (type === 'daily') lines.push({ description, sac, qty: personDays, unit: 'Days', rate: round2(Number(fx && fx.dailyRate) || project.defaultDailyRate || 0) })
+    else if (type === 'hourly') lines.push({ description, sac, qty: round2(personDays * 8), unit: 'Hours', rate: round2(Number(fx && fx.hourlyRate) || project.defaultHourlyRate || 0) })
+    else {
+      const expected = Number(project.expectedAmount) || Number(fx && fx.amt) || 0
+      const possible = working * Math.max(1, staffIds.size)
+      if (working > 0 && personDays >= possible) lines.push({ description, sac, qty: 1, unit: 'Month', rate: round2(expected) })
+      else lines.push({ description, sac, qty: personDays, unit: 'Days', rate: round2(possible > 0 ? expected / possible : 0) })
+    }
+  }
+  return lines.filter(l => Number(l.rate) > 0) // a line with no rate can't be billed
+}
+
+// Months that should have an invoice by now: from the project's start month to the last
+// finished month (this month too once its last day has come), within the project's end date.
+const inIST = (d) => { const x = d ? new Date(d) : null; return x && !isNaN(x) ? new Date(x.getTime() + 330 * 60 * 1000) : null }
+const dueMonths = (project, todayIso) => {
+  const s = inIST(project.startDate)
+  if (!s) return []
+  const e = inIST(project.endDate)
+  const [ty, tm, td] = todayIso.split('-').map(Number)
+  const lastToday = new Date(Date.UTC(ty, tm, 0)).getUTCDate()
+  const upto = td >= lastToday ? mKey(ty, tm - 1) : mKey(ty, tm - 1) - 1
+  const end = e && !isNaN(e) ? Math.min(upto, mKey(e.getUTCFullYear(), e.getUTCMonth())) : upto
+  const out = []
+  for (let k = mKey(s.getUTCFullYear(), s.getUTCMonth()); k <= end; k++) out.push({ year: Math.floor(k / 12), month: k % 12 })
+  return out
+}
+
+// Sent back to the Invoices page so it can tell when the server is still running an older copy of this file
+const MONTH_END_VERSION = 3
+const autoRunning = new Set()
+// Drafts are brought up to date from attendance whenever invoices are loaded (at most every 15 seconds a user)
+const lastRefresh = new Map()
+const refreshDrafts = async (userId) => {
+  const now = Date.now()
+  if (!userId || now - (lastRefresh.get(userId) || 0) < 15 * 1000) return
+  lastRefresh.set(userId, now)
+  try { await autoRaiseForUser(userId) } catch (err) { console.error('Could not update month-end drafts:', err.message) }
+}
+const autoRaiseForUser = async (userId) => {
+  if (!userId || autoRunning.has(userId)) return { created: 0, updated: 0, missingCustomer: [], skipped: [], running: true, version: MONTH_END_VERSION }
+  autoRunning.add(userId)
+  try {
+    const today = todayIST()
+    const [projects, companies] = await Promise.all([Project.find({ userId }), Company.find({ userId })])
+    const defaultCompany = companies.find(c => c.isDefault) || companies[0]
+    let created = 0, updated = 0
+    const missingCustomer = []
+    const skipped = [] // { projectId, projectName, month, reason } — why a due month got no draft
+    const label = (year, month) => `${MONTH_FULL[month].slice(0, 3)} ${year}`
+    const skip = (project, year, month, reason) => skipped.push({ projectId: String(project._id), projectName: project.projectName, month: label(year, month), reason })
+    for (const project of projects) {
+     try {
+      const months = dueMonths(project, today)
+      if (!months.length) continue
+      // Months already invoiced (any status) are left alone
+      const have = await Invoice.find({ userId, projectId: project._id, month: { $ne: null } })
+      const done = new Set(have.map(i => `${i.year}-${i.month}`))
+      // Drafts not edited by hand follow the attendance sheet: recalculate them every run
+      for (const d of have) {
+        if (d.status !== 'draft' || d.autoLines === false || !isDraftNumber(d.invoiceNumber)) continue
+        try {
+          const items = await linesForMonth(userId, project, Number(d.year), Number(d.month), (d.items && d.items[0] && d.items[0].sac) || '998311')
+          if (!items.length) continue
+          const totals = computeTotals({ items, gstRate: d.gstRate, supplyType: d.supplyType, exportUnderLut: d.exportUnderLut, tdsPercent: d.tdsPercent })
+          const same = JSON.stringify(totals.items) === JSON.stringify((d.items || []).map(it => ({ description: it.description, sac: it.sac, qty: it.qty, unit: it.unit, rate: it.rate, amount: it.amount })))
+          if (same && d.autoLines === true) continue
+          await Invoice.updateOne({ _id: d._id, userId, status: 'draft' }, { $set: { ...totals, autoLines: true } })
+          updated++
+        } catch (err) {
+          skip(project, Number(d.year), Number(d.month), `Could not update the draft from attendance: ${err.message}`)
+        }
+      }
+      const todo = months.filter(({ year, month }) => !done.has(`${year}-${month}`))
+      if (!todo.length) continue
+      if (!project.customerId) {
+        missingCustomer.push({ projectId: String(project._id), projectName: project.projectName, months: todo.map(({ year, month }) => `${MONTH_FULL[month].slice(0, 3)} ${year}`) })
+        continue
+      }
+      const company = companies.find(c => String(c._id) === String(project.billingCompanyId)) || defaultCompany
+      if (!company) { todo.forEach(({ year, month }) => skip(project, year, month, 'No company set up to raise invoices from — add one under Companies')); continue }
+      const foreign = project.projectScope === 'international' && project.amountsInForeignCurrency
+      for (const { year, month } of todo) {
+       try {
+        const items = await linesForMonth(userId, project, year, month, company.defaultSac || '998311')
+        if (!items.length) {
+          skip(project, year, month, 'No rate to bill — set the staff rates (or the project amount) on the project')
+          continue
+        }
+        const invoiceDate = lastDayIso(year, month)
+        const bd = (project.monthlyBreakdowns || []).find(b => b.month === CAL_MONTHS[month] && Number(b.year) === year)
+        const intl = project.projectScope === 'international'
+        const { error, values } = await readInvoice(userId, {
+          companyId: String(company._id), customerId: String(project.customerId), projectId: String(project._id), month, year,
+          invoiceDate, dueDate: addDaysIso(invoiceDate, company.paymentTermsDays ?? 15),
+          currency: foreign ? (project.currency || 'USD') : 'INR',
+          fxRate: foreign ? (Number(bd && bd.fxRate) || Number(project.defaultFxRate) || 0) : 1,
+          gstRate: project.gstApplicable ? 18 : 0, taxMode: 'intra', tdsPercent: Number(project.tdsPercent) || 0,
+          items, subject: `Invoice for the month of ${MONTH_FULL[month]} ${year}`,
+          notes: company.notes || '', terms: (intl ? (company.termsInternational || company.terms) : company.terms) || '',
+          template: company.invoiceTemplate || 'gst',
+        }, { allowZero: true }) // ₹0 until attendance is marked
+        if (error) { skip(project, year, month, error); continue }
+        try {
+          await Invoice.create({
+            userId, ...values, amountPaid: 0, amountWithheld: 0, paidDate: '',
+            invoiceNumber: draftNumber(project._id, year, month), series: '', seq: null, status: 'draft', autoLines: true,
+          })
+          created++
+        } catch (err) {
+          if (!(err && err.code === 11000)) throw err // already raised by another run
+        }
+       } catch (err) {
+        skip(project, year, month, `Could not raise: ${err.message}`)
+       }
+      }
+     } catch (err) {
+      skipped.push({ projectId: String(project._id), projectName: project.projectName, month: '', reason: `Could not check this project: ${err.message}` })
+     }
+    }
+    return { created, updated, missingCustomer, skipped, version: MONTH_END_VERSION }
+  } finally {
+    autoRunning.delete(userId)
+  }
+}
+
+// Every 30 minutes (and a minute after the server starts) for every user with projects.
+const runMonthEndForAll = async () => {
+  try {
+    const users = await Project.distinct('userId')
+    for (const u of users) {
+      try { await autoRaiseForUser(u) } catch (err) { console.error('Month-end invoices failed for a user:', err.message) }
+    }
+  } catch (err) {
+    console.error('Month-end invoices failed:', err.message)
+  }
+}
+if (process.env.NODE_ENV !== 'test') {
+  setTimeout(runMonthEndForAll, 60 * 1000).unref()
+  setInterval(runMonthEndForAll, 30 * 60 * 1000).unref() // every 30 minutes
+}
+
 // ─── GET /api/invoices/all  (?projectId=…) ───
 router.get('/all', async (req, res) => {
   try {
     const { userId } = getAuth(req)
     await fixSameStateIgst(userId)
+    await refreshDrafts(userId) // month-end drafts follow the attendance marked since
     const filter = { userId }
     if (isValidId(req.query.projectId)) filter.projectId = req.query.projectId
     const invoices = await Invoice.find(filter).sort({ invoiceDate: -1, createdAt: -1 })
@@ -311,7 +550,7 @@ router.patch('/update/:id', async (req, res) => {
     const { error, values, company } = await readInvoice(userId, {
       ...req.body,
       projectId: current.projectId, month: current.month, year: current.year, // stays on the same project month
-    })
+    }, { allowZero: current.status === 'draft' })
     if (error) return res.status(400).json({ error })
 
     const invoiceNumber = str(req.body.invoiceNumber) || current.invoiceNumber
@@ -323,7 +562,9 @@ router.patch('/update/:id', async (req, res) => {
 
     const updated = await Invoice.findOneAndUpdate(
       { _id: current._id, userId },
-      { $set: { ...values, invoiceNumber, series, seq, ...(current.status === 'cancelled' ? { status: 'cancelled', paidDate: '' } : paymentState(values, current.paidDate)) } },
+      { $set: { ...values, invoiceNumber, series, seq, ...(current.status === 'cancelled' ? { status: 'cancelled', paidDate: '' }
+        : current.status === 'draft' ? { status: 'draft', autoLines: false } // stays a draft until confirmed; edited by hand → no longer follows attendance
+        : paymentState(values, current.paidDate)) } },
       { returnDocument: 'after', runValidators: true }
     )
     await rememberOnProject(values)
@@ -344,6 +585,7 @@ router.patch('/status/:id', async (req, res) => {
     if (!['issued', 'paid', 'cancelled'].includes(status)) return res.status(400).json({ error: 'Invalid status' })
     const current = await Invoice.findOne({ _id: req.params.id, userId })
     if (!current) return res.status(404).json({ error: 'Invoice not found' })
+    if (current.status === 'draft' && status !== 'cancelled') return res.status(400).json({ error: 'Confirm the draft first — it gets its invoice number then' })
     const before = current.toObject()
     // Re-opening a cancelled invoice: make sure the month wasn't invoiced again meanwhile
     if (current.status === 'cancelled' && status !== 'cancelled' && current.projectId && current.month !== null) {
@@ -376,6 +618,60 @@ router.patch('/status/:id', async (req, res) => {
   }
 })
 
+// ─── POST /api/invoices/confirm/:id — a draft becomes a real invoice with the next number ───
+router.post('/confirm/:id', async (req, res) => {
+  try {
+    const { userId } = getAuth(req)
+    if (!isValidId(req.params.id)) return res.status(400).json({ error: 'Invalid invoice' })
+    const current = await Invoice.findOne({ _id: req.params.id, userId })
+    if (!current) return res.status(404).json({ error: 'Invoice not found' })
+    if (current.status !== 'draft') return res.status(400).json({ error: 'Only draft invoices can be confirmed' })
+    if (current.currency && current.currency !== 'INR' && !(Number(current.fxRate) > 0)) {
+      return res.status(400).json({ error: `Set the exchange rate (₹ per 1 ${current.currency}) first — Edit the draft` })
+    }
+    if (!(Number(current.total) > 0)) return res.status(400).json({ error: 'This invoice is ₹0 — mark the attendance for this month (or Edit the draft) before confirming' })
+    const company = await Company.findOne({ _id: current.companyId, userId })
+    if (!company) return res.status(400).json({ error: 'The company on this invoice no longer exists — Edit the draft' })
+    const series = seriesFor(company, current.invoiceDate)
+    const state = paymentState({ total: current.total, amountPaid: Number(current.amountPaid) || 0, amountWithheld: Number(current.amountWithheld) || 0, paidDate: current.paidDate || '' }, '')
+
+    // A number typed on the draft is kept; otherwise the next one in the series
+    if (!isDraftNumber(current.invoiceNumber)) {
+      const updated = await Invoice.findOneAndUpdate({ _id: current._id, userId },
+        { $set: { series, seq: seqFromNumber(current.invoiceNumber, series), ...state, autoLines: false } }, { returnDocument: 'after' })
+      await syncProjectReceived(userId, updated, current)
+      return res.json(updated)
+    }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { seq, invoiceNumber } = await nextNumber(userId, series)
+      try {
+        const updated = await Invoice.findOneAndUpdate({ _id: current._id, userId, status: 'draft' },
+          { $set: { invoiceNumber, series, seq, ...state, autoLines: false } }, { returnDocument: 'after' })
+        if (!updated) return res.status(409).json({ error: 'This draft was already confirmed' })
+        await syncProjectReceived(userId, updated, current)
+        return res.json(updated)
+      } catch (err) {
+        if (!(err && err.code === 11000)) throw err
+      }
+    }
+    res.status(409).json({ error: 'Could not get a free invoice number — please try again' })
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+// ─── POST /api/invoices/auto-raise — raise this user's month-end drafts now ───
+// Returns { created, missingCustomer: [{ projectId, projectName, months }] }
+router.post('/auto-raise', async (req, res) => {
+  try {
+    const { userId } = getAuth(req)
+    lastRefresh.set(userId, Date.now())
+    res.json(await autoRaiseForUser(userId))
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
 // ─── DELETE /api/invoices/delete/:id ───
 router.delete('/delete/:id', async (req, res) => {
   try {
@@ -390,3 +686,5 @@ router.delete('/delete/:id', async (req, res) => {
 })
 
 module.exports = router
+module.exports.autoRaiseForUser = autoRaiseForUser
+module.exports.dueMonths = dueMonths

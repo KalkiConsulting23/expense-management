@@ -76,7 +76,12 @@ app.get("/api/health", (req, res) => {
 // Past-day access (must come before myAttendanceRoutes):
 //   GET   /api/my-attendance/access     → employee's active access from the admin
 //   PATCH /api/my-attendance/mark-past  → employee marks a past day inside that access
-app.use("/api", attendanceRoutes.staffRouter); // from routes/attendanceRoutes.js
+// 
+if (typeof attendanceRoutes.staffRouter === "function") {
+  app.use("/api", attendanceRoutes.staffRouter); // from routes/attendanceRoutes.js
+} else {
+  console.error("[attendance] routes/attendanceRoutes.js does not export staffRouter — staff past-day access is off. Replace that file with the latest one.");
+}
 app.use("/api", myAttendanceRoutes);
 
 // Admin-only routes (employees get 403)

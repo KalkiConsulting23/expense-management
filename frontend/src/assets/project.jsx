@@ -54,6 +54,8 @@ const BLANK_FORM = {
   assignedStaff: [],
   // Each assigned person's rate (per month / day / hour) → { staffId: "100" }
   staffRates: {},
+  // Customer to invoice for this project (optional)
+  customerId: "",
 };
 
 // "09:00" → "9:00 AM"
@@ -113,6 +115,31 @@ const AddProject = () => {
   const teamTotal = Math.round(
     formData.assignedStaff.reduce((s, id) => s + (Number(formData.staffRates[id]) || 0), 0) * 100
   ) / 100;
+
+  // Customers for the "Customer (bill to)" picker
+  const [customers, setCustomers] = useState([]);
+  const [customersLoading, setCustomersLoading] = useState(true);
+  const loadCustomers = async () => {
+    setCustomersLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/customers/all`);
+      if (!res.ok) throw new Error("bad status");
+      const data = await res.json();
+      setCustomers((Array.isArray(data) ? data : []).slice().sort((x, y) => String(x.legalName || "").localeCompare(String(y.legalName || ""))));
+    } catch (err) {
+      setCustomers([]);
+    } finally {
+      setCustomersLoading(false);
+    }
+  };
+  useEffect(() => { loadCustomers(); }, []);
+  // Coming back from adding a customer in another tab → refresh the list
+  useEffect(() => {
+    const onFocus = () => loadCustomers();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+  const chosenCustomer = customers.find((c) => String(c._id) === formData.customerId);
 
   // Staff list for the "Assign Staff" picker
   const [staffList, setStaffList] = useState([]);
@@ -263,6 +290,8 @@ const AddProject = () => {
       lateWindowMinutes: formData.lateWindowMinutes === "" ? 30 : Number(formData.lateWindowMinutes),
       assignedStaff:     formData.assignedStaff,
       staffRates:        staffRatesList,
+      // Customer to invoice (empty = choose it when raising the invoice)
+      customerId:        formData.customerId || null,
     };
 
     setLoading(true);
@@ -657,6 +686,13 @@ const AddProject = () => {
         .ap-spinner { width: 13px; height: 13px; border: 2px solid rgba(255,255,255,0.35); border-top-color: #fff; border-radius: 50%; display: inline-block; animation: spin 0.7s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
 
+        /* customer dropdown */
+        .ap-select { appearance: none; -webkit-appearance: none; padding-right: 38px; cursor: pointer; }
+        .ap-select:disabled { color: var(--s-400); cursor: wait; }
+        .ap-select-caret { position: absolute; right: 13px; color: var(--s-500); pointer-events: none; display: flex; }
+        .ap-link { color: var(--brand-700); font-weight: 600; text-decoration: none; white-space: nowrap; }
+        .ap-link:hover { text-decoration: underline; }
+
         /* small stacks + input with a prefix / suffix */
         .ap-stack-sm { display: flex; flex-direction: column; gap: 14px; }
         .ap-affix { position: relative; display: flex; align-items: center; }
@@ -869,6 +905,42 @@ const AddProject = () => {
                 <label className="ap-label" htmlFor="project-name">Project Name <span className="ap-required">*</span></label>
                 <input id="project-name" className={`ap-input${errors.projectName ? " err" : ""}`} name="projectName" value={formData.projectName} onChange={handleChange} placeholder="e.g. SAC Implementation" />
                 {errors.projectName && <div className="ap-err">⚠ {errors.projectName}</div>}
+              </div>
+
+              {/* Customer to invoice */}
+              <div className="ap-field">
+                <label className="ap-label" htmlFor="project-customer">
+                  Customer <span className="ap-muted">(bill to · optional)</span>
+                </label>
+                <div className="ap-affix">
+                  <select
+                    id="project-customer"
+                    className="ap-input ap-select"
+                    name="customerId"
+                    value={formData.customerId}
+                    onChange={handleChange}
+                    disabled={customersLoading}
+                  >
+                    <option value="">{customersLoading ? "Loading customers…" : customers.length ? "Select a customer…" : "No customers yet"}</option>
+                    {customers.map((c) => (
+                      <option key={c._id} value={String(c._id)}>
+                        {c.legalName}{c.gstin ? ` · ${c.gstin}` : c.type === "international" ? ` · ${c.address?.country || "International"}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="ap-select-caret" aria-hidden="true">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+                  </span>
+                </div>
+                <div className="ap-hint">
+                  <InfoIcon />
+                  <span>
+                    {chosenCustomer
+                      ? <>Invoices for this project will be billed to <strong>{chosenCustomer.legalName}</strong> (you can still change it when raising one).</>
+                      : <>Pick who you'll invoice for this project — it's filled in automatically when you raise an invoice.</>}
+                    {" "}Not in the list? <a href="/customers?add=1" target="_blank" rel="noreferrer" className="ap-link">Add a customer ↗</a>
+                  </span>
+                </div>
               </div>
 
               {/* Dates */}

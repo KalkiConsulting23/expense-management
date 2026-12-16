@@ -104,6 +104,187 @@ router.get('/all', async (req, res) => {
   }
 });
 
+// ═════════════════════════════════════════════════════════════
+//  MONTHLY PAYROLL  (kept on each staff record → staff.payroll[])
+//  Must stay above GET /:id so "/payroll/..." isn't read as a staff id.
+// ═════════════════════════════════════════════════════════════
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const num = (v) => Math.max(0, Number(v) || 0);
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const todayIST = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+
+// Day of the month a date falls on, if it is in this month: -1 before, 99 after, else 1–31
+const dayIn = (date, y, m) => {
+  if (!date) return null;
+  const d = new Date(date);
+  if (isNaN(d)) return null;
+  const key = d.getUTCFullYear() * 12 + d.getUTCMonth();
+  if (key < y * 12 + m) return -1;
+  if (key > y * 12 + m) return 99;
+  return d.getUTCDate();
+};
+
+// Days a person is on the payroll in a month (0 = not on the payroll that month)
+const eligibleDaysFor = (staff, y, m) => {
+  const daysInMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  const join = dayIn(staff.dateOfJoining, y, m);
+  const exit = dayIn(staff.dateOfExit, y, m);
+  if (join === 99 || exit === -1) return { daysInMonth, eligibleDays: 0 };
+  const first = join && join > 0 && join !== 99 ? join : 1;
+  const last = exit && exit > 0 && exit !== 99 ? exit : daysInMonth;
+  return { daysInMonth, eligibleDays: Math.max(0, last - first + 1) };
+};
+
+// Work out one month's pay from the inputs
+const computePay = ({ salary, daysInMonth, eligibleDays, lopDays, bonus, deductions }) => {
+  const lop = Math.min(num(lopDays), eligibleDays);
+  const paidDays = round2(eligibleDays - lop);
+  const earned = round2(daysInMonth > 0 ? num(salary) * paidDays / daysInMonth : 0);
+  return { lopDays: round2(lop), paidDays, earned, netPay: round2(earned + num(bonus) - num(deductions)) };
+};
+
+const staffName = (s) => `${s.firstName || ''} ${s.lastName || ''}`.trim();
+
+// The month's row for one person: what is saved, or a fresh (unsaved) row from their salary
+const payrollRow = (s, y, m) => {
+  const saved = (s.payroll || []).find(p => p.year === y && p.month === m);
+  const base = {
+    staffId: String(s._id), employeeId: s.employeeId || '', name: staffName(s),
+    designation: s.designation || '', department: s.department || '',
+    employeeStatus: s.employeeStatus || '', bankName: s.bankName || '', accountNumber: s.accountNumber || '', ifscCode: s.ifscCode || '',
+    defaultPaymentMode: s.paymentMode || '',
+  };
+  if (saved) {
+    const p = typeof saved.toObject === 'function' ? saved.toObject() : saved;
+    return { ...base, ...p, saved: true };
+  }
+  const { daysInMonth, eligibleDays } = eligibleDaysFor(s, y, m);
+  const salary = num(s.salary);
+  return {
+    ...base, saved: false, year: y, month: m, salary, daysInMonth, eligibleDays,
+    bonus: 0, deductions: 0, deductionNote: '', status: 'pending', paidDate: '', paymentMode: s.paymentMode || '', note: '',
+    ...computePay({ salary, daysInMonth, eligibleDays, lopDays: 0, bonus: 0, deductions: 0 }),
+  };
+};
+
+const readMonth = (q) => {
+  const y = Number(q.year), m = Number(q.month);
+  if (!Number.isInteger(y) || y < 2000 || y > 2100 || !Number.isInteger(m) || m < 0 || m > 11) return null;
+  return { y, m };
+};
+
+// ─── GET /api/staff/payroll/month?year=2026&month=11 ───
+// Everyone on the payroll that month (joined by then, not left before it, not Inactive),
+// plus anyone who already has a saved row for the month.
+router.get('/payroll/month', async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const when = readMonth(req.query);
+    if (!when) return res.status(400).json({ message: 'year and month (0–11) are required.' });
+    const { y, m } = when;
+    const staff = await Staff.find({ userId });
+    const rows = staff
+      .filter(s => {
+        const hasRow = (s.payroll || []).some(p => p.year === y && p.month === m);
+        if (hasRow) return true;
+        if (String(s.employeeStatus || '').trim().toLowerCase() === 'inactive' && !s.dateOfExit) return false;
+        return eligibleDaysFor(s, y, m).eligibleDays > 0;
+      })
+      .map(s => payrollRow(s, y, m))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    res.status(200).json({ year: y, month: m, rows });
+  } catch (err) {
+    res.status(500).json({ message: 'Could not load payroll.', error: err.message });
+  }
+});
+
+// ─── PATCH /api/staff/payroll/:id   { year, month, salary?, lopDays, bonus, deductions, deductionNote, status, paidDate, paymentMode, note } ───
+// Saves (or replaces) that month's row for the staff member.
+router.patch('/payroll/:id', async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const { id } = req.params;
+    if (!isValidId(id)) return res.status(400).json({ message: 'Invalid staff ID.' });
+    const when = readMonth(req.body || {});
+    if (!when) return res.status(400).json({ message: 'year and month (0–11) are required.' });
+    const { y, m } = when;
+    const staff = await Staff.findOne({ _id: id, userId });
+    if (!staff) return res.status(404).json({ message: 'Staff not found.' });
+
+    const b = req.body;
+    const current = payrollRow(staff, y, m);
+    const salary = b.salary !== undefined && b.salary !== '' ? num(b.salary) : current.salary;
+    const { daysInMonth, eligibleDays } = current.saved ? current : eligibleDaysFor(staff, y, m);
+    const bonus = b.bonus !== undefined ? num(b.bonus) : num(current.bonus);
+    const deductions = b.deductions !== undefined ? num(b.deductions) : num(current.deductions);
+    const lopDays = b.lopDays !== undefined ? num(b.lopDays) : num(current.lopDays);
+    const status = ['pending', 'paid'].includes(b.status) ? b.status : current.status;
+    let paidDate = b.paidDate !== undefined ? String(b.paidDate || '') : current.paidDate;
+    if (status === 'paid' && !ISO_DATE.test(paidDate)) paidDate = todayIST();
+    if (status !== 'paid') paidDate = '';
+    const pay = computePay({ salary, daysInMonth, eligibleDays, lopDays, bonus, deductions });
+    if (pay.netPay < 0) return res.status(400).json({ message: 'Deductions are more than the pay for the month.' });
+
+    const entry = {
+      year: y, month: m, salary, daysInMonth, eligibleDays, bonus, deductions, ...pay,
+      deductionNote: String(b.deductionNote ?? current.deductionNote ?? '').trim(),
+      status, paidDate,
+      paymentMode: String(b.paymentMode ?? current.paymentMode ?? '').trim(),
+      note: String(b.note ?? current.note ?? '').trim(),
+    };
+    // Replace the month's row (updateOne keeps older records without every required field saving fine)
+    await Staff.updateOne({ _id: id, userId }, { $pull: { payroll: { year: y, month: m } } });
+    await Staff.updateOne({ _id: id, userId }, { $push: { payroll: entry } }, { runValidators: true });
+    const fresh = await Staff.findOne({ _id: id, userId });
+    res.status(200).json({ message: 'Payroll saved.', row: payrollRow(fresh, y, m) });
+  } catch (err) {
+    sendSaveError(res, err, 'Failed saving payroll.');
+  }
+});
+
+// ─── PATCH /api/staff/payroll-month/pay   { year, month, paidDate, ids: [...] } — mark several as paid ───
+router.patch('/payroll-month/pay', async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const when = readMonth(req.body || {});
+    if (!when) return res.status(400).json({ message: 'year and month (0–11) are required.' });
+    const { y, m } = when;
+    const ids = (Array.isArray(req.body.ids) ? req.body.ids : []).filter(isValidId);
+    if (!ids.length) return res.status(400).json({ message: 'Choose who to mark as paid.' });
+    const paidDate = ISO_DATE.test(String(req.body.paidDate || '')) ? req.body.paidDate : todayIST();
+    const staff = await Staff.find({ _id: { $in: ids }, userId });
+    const rows = [];
+    for (const s of staff) {
+      const row = payrollRow(s, y, m);
+      if (row.status === 'paid') { rows.push(row); continue; }
+      const { staffId, employeeId, name, designation, department, employeeStatus, bankName, accountNumber, ifscCode, defaultPaymentMode, saved, createdAt, updatedAt, ...entry } = row;
+      await Staff.updateOne({ _id: s._id, userId }, { $pull: { payroll: { year: y, month: m } } });
+      await Staff.updateOne({ _id: s._id, userId }, { $push: { payroll: { ...entry, status: 'paid', paidDate } } });
+      rows.push({ ...row, status: 'paid', paidDate, saved: true });
+    }
+    res.status(200).json({ message: 'Marked as paid.', rows });
+  } catch (err) {
+    sendSaveError(res, err, 'Failed marking payroll as paid.');
+  }
+});
+
+// ─── DELETE /api/staff/payroll/:id?year=&month= — clear the month's saved row (back to the default) ───
+router.delete('/payroll/:id', async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const { id } = req.params;
+    if (!isValidId(id)) return res.status(400).json({ message: 'Invalid staff ID.' });
+    const when = readMonth(req.query);
+    if (!when) return res.status(400).json({ message: 'year and month (0–11) are required.' });
+    await Staff.updateOne({ _id: id, userId }, { $pull: { payroll: { year: when.y, month: when.m } } });
+    const fresh = await Staff.findOne({ _id: id, userId });
+    if (!fresh) return res.status(404).json({ message: 'Staff not found.' });
+    res.status(200).json({ message: 'Payroll reset.', row: payrollRow(fresh, when.y, when.m) });
+  } catch (err) {
+    res.status(500).json({ message: 'Failed resetting payroll.', error: err.message });
+  }
+});
+
 // ─── GET SINGLE STAFF ───
 router.get('/:id', async (req, res) => {
   try {

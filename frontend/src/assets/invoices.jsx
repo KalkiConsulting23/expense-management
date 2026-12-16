@@ -139,6 +139,57 @@ export const amountInWords = (amount, cur = 'INR') => {
   return `${major} ${toWords(whole)}${frac ? ` and ${under100(frac)} ${minor}` : ''} Only`
 }
 
+// ─── Phone: Indian numbers get +91 in front ───
+// "6263230827" / "06263230827" / "916263230827" → "+91 6263230827". Numbers that already start with + stay as they are.
+const fmtPhone = (raw) => {
+  const p = String(raw || '').trim()
+  if (!p || p.startsWith('+')) return p
+  const d = p.replace(/\D/g, '')
+  if (d.length === 10 && /^[6-9]/.test(d)) return `+91 ${d}`
+  if (d.length === 11 && d.startsWith('0') && /^[6-9]/.test(d.slice(1))) return `+91 ${d.slice(1)}`
+  if (d.length === 12 && d.startsWith('91') && /^[6-9]/.test(d.slice(2))) return `+91 ${d.slice(2)}`
+  return p
+}
+
+// ─── Payment terms ("Net 15") from the invoice and due dates ───
+const paymentTermsOf = (invoice) => (invoice.dueDate && invoice.dueDate !== invoice.invoiceDate
+  ? `Net ${Math.max(0, Math.round((new Date(invoice.dueDate) - new Date(invoice.invoiceDate)) / 86400000))}`
+  : 'Due on Receipt')
+// ─── Terms & Conditions with the payment line kept in step with the due date ───
+// "1. Payment is due within 15 days from the date of invoice receipt." — the number of days comes from
+// the invoice and due dates (Net 15 → 15, Net 30 → 30). If the saved terms already have this sentence
+// (with any number), the number is corrected and the sentence is kept only once; otherwise it is added
+// as point 1 and any numbered points after it move down by one.
+const PAY_SENTENCE = /payment is due (?:within\s*\d+\s*days? from the date of invoice receipt|on receipt of the invoice)\.?/gi
+const paymentSentence = (days) => (days > 0
+  ? `Payment is due within ${days} days from the date of invoice receipt.`
+  : 'Payment is due on receipt of the invoice.')
+const termsWithPayment = (invoice) => {
+  const terms = String(invoice.terms || '')
+  if (!invoice.dueDate) return terms
+  const days = Math.max(0, Math.round((new Date(invoice.dueDate) - new Date(invoice.invoiceDate)) / 86400000))
+  const sentence = paymentSentence(days)
+  if (PAY_SENTENCE.test(terms)) {
+    PAY_SENTENCE.lastIndex = 0
+    let seen = false
+    // Fix the number; drop repeats of the sentence (and a number in front of a repeat, e.g. "1. ")
+    return terms
+      .replace(/(\d+\.\s*)?payment is due (?:within\s*\d+\s*days? from the date of invoice receipt|on receipt of the invoice)\.?/gi, (m, num) => {
+        if (seen) return ''
+        seen = true
+        return `${num || ''}${sentence}`
+      })
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+  }
+  PAY_SENTENCE.lastIndex = 0
+  if (!terms.trim()) return `1. ${sentence}`
+  const numbered = /^\s*\d+\.\s/.test(terms)
+  const rest = numbered ? terms.replace(/^(\s*)(\d+)\.(\s)/gm, (m, sp, n, after) => `${sp}${Number(n) + 1}.${after}`) : terms
+  return `1. ${sentence}\n${rest}`
+}
+
 // ─────────────────────────────────────────────────────────────
 //  THE INVOICE (A4, 794 × 1123 px). Inline styles so the PDF looks the same.
 // ─────────────────────────────────────────────────────────────
@@ -174,9 +225,9 @@ const ModernTemplate = ({ invoice, logo, signature, pageHeight = 1123 }) => {
           {s.tradeName && s.tradeName !== s.name && <div style={{ fontSize: 12, color: '#52525b' }}>{s.tradeName}</div>}
           <div style={{ fontSize: 11.5, color: '#52525b', lineHeight: 1.55, marginTop: 6 }}>
             {addr(s.address).map((l, i) => <div key={i}>{l}</div>)}
-            {s.gstin && <div><b style={{ color: '#18181b' }}>GSTIN:</b> {s.gstin}</div>}
+            {s.gstin && <div><b style={{ color: '#18181b' }}>GSTIN :</b> {s.gstin}</div>}
             {s.pan && <div><b style={{ color: '#18181b' }}>PAN:</b> {s.pan}</div>}
-            {[s.email, s.phone, s.website].filter(Boolean).join(' · ') && <div>{[s.email, s.phone, s.website].filter(Boolean).join(' · ')}</div>}
+            {[s.email, fmtPhone(s.phone), s.website].filter(Boolean).join(' · ') && <div>{[s.email, fmtPhone(s.phone), s.website].filter(Boolean).join(' · ')}</div>}
           </div>
         </div>
         <div style={{ textAlign: 'right', minWidth: 230 }}>
@@ -199,7 +250,7 @@ const ModernTemplate = ({ invoice, logo, signature, pageHeight = 1123 }) => {
           {b.tradeName && b.tradeName !== b.legalName && <div style={{ fontSize: 11.5, color: '#52525b' }}>{b.tradeName}</div>}
           <div style={{ fontSize: 11.5, color: '#52525b', lineHeight: 1.55, marginTop: 4 }}>
             {addr(b.address).map((l, i) => <div key={i}>{l}</div>)}
-            {b.gstin && <div><b style={{ color: '#18181b' }}>GSTIN:</b> {b.gstin}</div>}
+            {b.gstin && <div><b style={{ color: '#18181b' }}>GSTIN :</b> {b.gstin}</div>}
             {!b.gstin && b.pan && <div><b style={{ color: '#18181b' }}>{b.type === 'international' ? 'Tax ID' : 'PAN'}:</b> {b.pan}</div>}
             {b.address?.stateCode && <div><b style={{ color: '#18181b' }}>State code:</b> {b.address.stateCode}</div>}
             {b.contactPerson && <div>Attn: {b.contactPerson}{b.email ? ` · ${b.email}` : ''}</div>}
@@ -277,10 +328,10 @@ const ModernTemplate = ({ invoice, logo, signature, pageHeight = 1123 }) => {
             {isIntlInvoice(invoice) && s.purposeCode && <div>Purpose code: <b style={{ color: '#18181b' }}>{s.purposeCode}</b></div>}
           </div>
         )}
-        {(invoice.notes || invoice.terms) && (
+        {(invoice.notes || termsWithPayment(invoice)) && (
           <div style={{ flex: 1, fontSize: 11.5, lineHeight: 1.6, color: '#3f3f46' }}>
             {invoice.notes && <><div style={label}>Notes</div><div style={{ whiteSpace: 'pre-wrap', marginBottom: 10 }}>{invoice.notes}</div></>}
-            {invoice.terms && <><div style={label}>Terms</div><div style={{ whiteSpace: 'pre-wrap' }}>{invoice.terms}</div></>}
+            {termsWithPayment(invoice) && <><div style={label}>Terms</div><div style={{ whiteSpace: 'pre-wrap' }}>{termsWithPayment(invoice)}</div></>}
           </div>
         )}
       </div>
@@ -344,8 +395,8 @@ const invoiceView = (invoice) => {
   return {
     s, b, accent, cur, isExport, taxRows, due, period, items, addr,
     title: isExport ? 'EXPORT INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE',
-    contact: [s.email, s.phone, s.website].filter(Boolean).join(' · '),
-    terms: invoice.dueDate && invoice.dueDate !== invoice.invoiceDate ? `Net ${Math.max(0, Math.round((new Date(invoice.dueDate) - new Date(invoice.invoiceDate)) / 86400000))}` : 'Due on Receipt',
+    contact: [s.email, fmtPhone(s.phone), s.website].filter(Boolean).join(' · '),
+    terms: paymentTermsOf(invoice),
   }
 }
 
@@ -412,7 +463,7 @@ const ClassicTemplate = ({ invoice, logo, signature, pageHeight }) => {
           <div style={{ fontSize: 16, color: ink }}>{s.name}</div>
           <div style={{ fontSize: 10.5, color: '#3f3f46', lineHeight: 1.45 }}>
             {v.addr(s.address).map((l, i) => <div key={i}>{l}</div>)}
-            {s.gstin && <div>GSTIN {s.gstin}</div>}
+            {s.gstin && <div>GSTIN : {s.gstin}</div>}
             {v.contact && <div>{v.contact}</div>}
           </div>
         </div>
@@ -445,8 +496,8 @@ const ClassicTemplate = ({ invoice, logo, signature, pageHeight }) => {
           {v.addr(b.address).map((l, i) => <div key={i}>{l}</div>)}
         </div>
         <div style={{ fontSize: 10.5, color: '#3f3f46', marginTop: 4 }}>
-          {b.gstin && <span>GSTIN {b.gstin}</span>}
-          {!b.gstin && b.pan && <span>{b.type === 'international' ? 'Tax ID' : 'PAN'} {b.pan}</span>}
+          {b.gstin && <span>GSTIN : {b.gstin}</span>}
+          {!b.gstin && b.pan && <span>{b.type === 'international' ? 'Tax ID' : 'PAN'} : {b.pan}</span>}
           {b.address?.stateCode && <span> · State code {b.address.stateCode}</span>}
         </div>
       </div>
@@ -504,10 +555,10 @@ const ClassicTemplate = ({ invoice, logo, signature, pageHeight }) => {
         </div>
       </div>
 
-      {invoice.terms && (
+      {termsWithPayment(invoice) && (
         <div style={{ padding: '14px 8px 0', fontSize: 10.5, color: '#3f3f46', lineHeight: 1.5 }}>
           <div style={{ color: muted, marginBottom: 3 }}>Terms &amp; Conditions</div>
-          <div style={{ whiteSpace: 'pre-wrap' }}>{invoice.terms}</div>
+          <div style={{ whiteSpace: 'pre-wrap' }}>{termsWithPayment(invoice)}</div>
         </div>
       )}
 
@@ -552,7 +603,7 @@ const BoxedTemplate = ({ invoice, logo, signature, pageHeight }) => {
             <div style={{ fontSize: 17, fontWeight: 700, color: '#111827' }}>{s.name}</div>
             <div style={{ fontSize: 10.5, color: '#374151', lineHeight: 1.45, marginTop: 3 }}>
               {v.addr(s.address).map((l, i) => <div key={i}>{l}</div>)}
-              {s.gstin && <div>GSTIN: {s.gstin}{s.pan ? ` · PAN: ${s.pan}` : ''}</div>}
+              {s.gstin && <div>GSTIN : {s.gstin}{s.pan ? ` · PAN : ${s.pan}` : ''}</div>}
               {v.contact && <div>{v.contact}</div>}
             </div>
           </div>
@@ -585,7 +636,7 @@ const BoxedTemplate = ({ invoice, logo, signature, pageHeight }) => {
               <div style={{ fontSize: 13.5, fontWeight: 700, color: '#111827' }}>{b.legalName}</div>
               <div style={{ fontSize: 11, color: '#374151', lineHeight: 1.5 }}>
                 {v.addr(b.address).map((l, i) => <div key={i}>{l}</div>)}
-                {b.gstin && <div>GSTIN: {b.gstin}</div>}
+                {b.gstin && <div>GSTIN : {b.gstin}</div>}
                 {!b.gstin && b.pan && <div>{b.type === 'international' ? 'Tax ID' : 'PAN'}: {b.pan}</div>}
               </div>
             </div>
@@ -640,7 +691,7 @@ const BoxedTemplate = ({ invoice, logo, signature, pageHeight }) => {
           <div style={{ flex: 1, padding: '12px 12px', fontSize: 11, color: '#374151', lineHeight: 1.55 }}>
             <div style={{ fontWeight: 600, color: '#111827' }}>{amountInWords(invoice.total, cur)}</div>
             {invoice.notes && <div style={{ marginTop: 12, whiteSpace: 'pre-wrap' }}>{invoice.notes}</div>}
-            {invoice.terms && <div style={{ marginTop: 12 }}><div style={{ color: muted }}>Terms &amp; Conditions</div><div style={{ whiteSpace: 'pre-wrap' }}>{invoice.terms}</div></div>}
+            {termsWithPayment(invoice) && <div style={{ marginTop: 12 }}><div style={{ color: muted }}>Terms &amp; Conditions</div><div style={{ whiteSpace: 'pre-wrap' }}>{termsWithPayment(invoice)}</div></div>}
           </div>
           <div style={{ width: 300, background: tint(accent, 0.22), borderLeft: `1px solid ${line}`, borderBottom: `1px solid ${line}`, padding: '6px 0', alignSelf: 'flex-start' }}>
             {invoice.gstRate > 0 && !(v.isExport && invoice.exportUnderLut) && boxRow('Tax Rate', `${round2(invoice.gstRate).toFixed(2)}%`)}
@@ -727,8 +778,8 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
             <div style={{ fontSize: 13, lineHeight: '18px', marginTop: 4 }}>
               {sellerAddr.map((l, i) => <div key={i}>{l}</div>)}
               {s.address?.country && s.address.country === 'India' && <div>India</div>}
-              {s.gstin && <div>GSTIN {s.gstin}</div>}
-              {s.phone && <div>{s.phone}</div>}
+              {s.gstin && <div>GSTIN : {s.gstin}</div>}
+              {s.phone && <div>{fmtPhone(s.phone)}</div>}
               {s.email && <div>{s.email}</div>}
               {s.website && <div>{s.website}</div>}
             </div>
@@ -760,8 +811,8 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
             <div style={{ padding: '6px 6px 10px', fontSize: 13, lineHeight: '18px' }}>
               <div style={{ fontSize: 14.5, fontWeight: 700 }}>{b.legalName}</div>
               {buyerAddr(b.address).map((l, i) => <div key={i}>{l}</div>)}
-              {b.gstin && <div>GSTIN {b.gstin}</div>}
-              {!b.gstin && b.pan && <div>{b.type === 'international' ? 'Tax ID' : 'PAN'} {b.pan}</div>}
+              {b.gstin && <div>GSTIN : {b.gstin}</div>}
+              {!b.gstin && b.pan && <div>{b.type === 'international' ? 'Tax ID' : 'PAN'} : {b.pan}</div>}
             </div>
           </div>
           <div style={{ flex: 1 }}>
@@ -811,20 +862,22 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
           <tbody>
             {v.items.map((it, i) => {
               const tax = split ? round2(it.amount * half / 100) : round2(it.amount * rate / 100)
+              // A line across the table between one item (person) and the next
+              const tdi = i > 0 ? { ...td, borderTop: B() } : td
               return (
                 <tr key={i}>
-                  <td style={{ ...td, borderLeft: 'none', textAlign: 'center' }}>{i + 1}</td>
-                  <td style={{ ...td, fontSize: 13, lineHeight: '18px' }}>{it.title}{it.details && <div style={{ whiteSpace: 'pre-wrap' }}>{it.details}</div>}</td>
-                  <td style={td}>{it.sac}</td>
-                  <td style={{ ...td, textAlign: 'right' }}>{round2(it.qty).toFixed(2)}<div>{it.unit === 'Days' ? 'Day' : it.unit}</div></td>
-                  <td style={{ ...td, textAlign: 'right' }}>{num2(it.rate, cur)}</td>
+                  <td style={{ ...tdi, borderLeft: 'none', textAlign: 'center' }}>{i + 1}</td>
+                  <td style={{ ...tdi, fontSize: 13, lineHeight: '18px' }}>{it.title}{it.details && <div style={{ whiteSpace: 'pre-wrap' }}>{it.details}</div>}</td>
+                  <td style={tdi}>{it.sac}</td>
+                  <td style={{ ...tdi, textAlign: 'right' }}>{round2(it.qty).toFixed(2)}<div>{it.unit === 'Days' ? 'Day' : it.unit}</div></td>
+                  <td style={{ ...tdi, textAlign: 'right' }}>{num2(it.rate, cur)}</td>
                   {(split ? [half, half] : [rate]).map((r, k) => (
                     <React.Fragment key={k}>
-                      <td style={{ ...td, textAlign: 'right' }}>{r}%</td>
-                      <td style={{ ...td, textAlign: 'right' }}>{num2(tax, cur)}</td>
+                      <td style={{ ...tdi, textAlign: 'right' }}>{r}%</td>
+                      <td style={{ ...tdi, textAlign: 'right' }}>{num2(tax, cur)}</td>
                     </React.Fragment>
                   ))}
-                  <td style={{ ...td, textAlign: 'right' }}>{num2(it.amount, cur)}</td>
+                  <td style={{ ...tdi, textAlign: 'right' }}>{num2(it.amount, cur)}</td>
                 </tr>
               )
             })}
@@ -856,7 +909,12 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
               </div>
             )}
             {invoice.notes && <div style={{ marginTop: 14, whiteSpace: 'pre-wrap' }}>{invoice.notes}</div>}
-            {invoice.terms && <div style={{ marginTop: 10, whiteSpace: 'pre-wrap', color: muted }}><div style={{ color: ink }}>Terms &amp; Conditions</div>{invoice.terms}</div>}
+            {termsWithPayment(invoice) && (
+              <div style={{ marginTop: 10, whiteSpace: 'pre-wrap', color: muted }}>
+                <div style={{ color: ink }}>Terms &amp; Conditions</div>
+                {termsWithPayment(invoice)}
+              </div>
+            )}
           </div>
           {/* Full height, so its left line reaches the bottom of the page box */}
           <div style={{ width: 350, borderLeft: B(), alignSelf: 'stretch' }}>
@@ -1074,6 +1132,15 @@ const STYLES = `
   .iv-badge.overdue { background: #fff1f2; color: #e11d48; border-color: #fecdd3; }
   .iv-badge.paid { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
   .iv-badge.cancelled { background: #f1f5f9; color: #64748b; border-color: #e2e8f0; }
+  .iv-badge.draft { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
+  .iv-btn.violet { background: #7c3aed; border-color: #7c3aed; color: #fff; }
+  .iv-btn.violet:hover:not(:disabled) { background: #6d28d9; border-color: #6d28d9; }
+  .ivp-remind { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 14px; padding: 12px 14px; border-radius: 12px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 13px; line-height: 1.5; }
+  .ivp-remind svg { flex: none; margin-top: 1px; }
+  .ivp-remind > div { flex: 1; }
+  .ivp-remind > .iv-btn { flex: none; background: #fff; }
+  .ivp-remind.err { background: #fff1f2; border-color: #fecdd3; color: #9f1239; }
+  .ivp-remind ul { margin: 6px 0 0; padding-left: 18px; }
   .iv-note { margin-top: 14px; padding: 11px 14px; border-radius: 11px; font-size: 13px; line-height: 1.5; background: #fffbeb; color: #92400e; border: 1px solid #fde68a; }
   .iv-note a { color: inherit; font-weight: 700; }
   .iv-note.err { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
@@ -1158,8 +1225,7 @@ const ScaledPreview = ({ invoice, logo, signature }) => {
 const itemsFromProject = (project, month, year, row, sac) => {
   if (!project) return [{ description: '', sac, qty: 1, unit: 'Nos', rate: 0 }]
   const r = row || {}
-  const period = month !== null && month !== undefined ? `${MONTH_FULL[month]} ${year}` : ''
-  const base = `${project.projectName} — professional services${period ? ` for ${period}` : ''}`
+  const base = project.projectName || ''
   const type = (project.projectType || 'monthly').toLowerCase()
   if (type === 'daily') return [{ description: base, sac, qty: round2(r.days || 0), unit: 'Days', rate: round2(r.rate || project.defaultDailyRate || 0) }]
   if (type === 'hourly') {
@@ -1172,7 +1238,9 @@ const itemsFromProject = (project, month, year, row, sac) => {
   const possible = r.workingDays * r.staffCount
   const gross = r.foreign ? r.grossForeign : r.gross
   if (round2(r.days) >= possible) return [{ description: base, sac, qty: 1, unit: 'Month', rate: round2(expected) }]
-  return [{ description: `${base}\n(${r.days} of ${possible} working days)`, sac, qty: 1, unit: 'Month', rate: round2(gross) }]
+  // Part of the month → the days worked as the quantity, at the month's amount ÷ working days
+  const perDay = r.foreign ? (r.days > 0 ? gross / r.days : 0) : expected / possible
+  return [{ description: base, sac, qty: round2(r.days), unit: 'Days', rate: round2(perDay) }]
 }
 
 // ─── One line per person on the team ───
@@ -1224,8 +1292,16 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
   if (!stRes.ok || !atRes.ok) return null
   const [staffList, monthData] = await Promise.all([stRes.json(), atRes.json()])
   // Staff records keep the name as firstName + lastName
-  const fullName = (s) => [s.firstName, s.lastName].map(x => String(x || '').trim()).filter(Boolean).join(' ') || s.name || 'Staff'
-  const nameOf = new Map((Array.isArray(staffList) ? staffList : []).map(s => [String(s._id), fullName(s)]))
+  // Full name from the staff details (first + middle + last), e.g. "deepak singh" → "Deepak Singh"
+  const titleCase = (t) => String(t || '').trim().replace(/\s+/g, ' ').replace(/(^|[\s.'-])([a-z])/g, (m, a, c) => a + c.toUpperCase())
+  const fullName = (s) => titleCase(
+    [s.firstName, s.middleName, s.lastName].map(x => String(x || '').trim()).filter(Boolean).join(' ')
+    || s.fullName || s.name || s.employeeName || ''
+  ) || 'Staff'
+  const designationOf = (s) => String(s.designation || s.jobTitle || s.role || s.position || '').trim()
+  // Line text: "Deepak Singh — Developer" (just the name if no designation is saved)
+  const labelOf = (s) => [fullName(s), designationOf(s)].filter(Boolean).join(' — ')
+  const nameOf = new Map((Array.isArray(staffList) ? staffList : []).map(s => [String(s._id), labelOf(s)]))
   const sheets = (monthData.projectAttendance || []).filter(a => String(a.projectId) === String(project._id))
   const daysOf = new Map(sheets.map(a => [String(a.staffId), daysWorked(a, year, month)]))
 
@@ -1233,7 +1309,6 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
   const type = (project.projectType || 'monthly').toLowerCase()
   const working = r.workingDays > 0 ? r.workingDays : workingDaysIn(year, month, monthData.holidays)
   const hoursPerDay = r.hoursPerDay || 8
-  const period = `${MONTH_FULL[month]} ${year}`
   const anyMarked = [...daysOf.values()].some(d => d > 0)
 
   // Active team, plus anyone taken off the project who still worked days this month
@@ -1243,7 +1318,7 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
     const id = String(p.staffId)
     const rate = round2(p.rate)
     const days = round2(daysOf.get(id) || 0)
-    const description = `${project.projectName} — professional services for ${period} — ${nameOf.get(id) || 'Staff'}`
+    const description = nameOf.get(id) || 'Staff'
     if (type === 'daily') {
       if (anyMarked && days <= 0) return
       lines.push({ description, sac, qty: days, unit: 'Days', rate })
@@ -1251,12 +1326,13 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
       if (anyMarked && days <= 0) return
       lines.push({ description, sac, qty: round2(days * hoursPerDay), unit: 'Hours', rate })
     } else {
-      // Monthly: nothing marked yet or "full month" → the full rate
+      // Monthly: worked every working day (or nothing marked yet) → 1 Month at the full rate.
+      // Part of the month → the days worked as the quantity, at the month's rate ÷ working days.
       if (r.fullMonth || !anyMarked || !(working > 0) || days >= working) {
         if (p.active === false && days <= 0) return
         lines.push({ description, sac, qty: 1, unit: 'Month', rate })
       } else if (days > 0) {
-        lines.push({ description: `${description}\n(${days} of ${working} working days)`, sac, qty: 1, unit: 'Month', rate: round2(rate * days / working) })
+        lines.push({ description, sac, qty: days, unit: 'Days', rate: round2(rate / working) })
       }
     }
   })
@@ -1299,6 +1375,8 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
   const [autoNumber, setAutoNumber] = useState('')
 
   const [justSaved, setJustSaved] = useState(false)
+  // Customer chosen on the project (Add Project) → billed automatically; "Change" opens the list
+  const [pickCustomer, setPickCustomer] = useState(false)
   const [termsTouched, setTermsTouched] = useState(Boolean(existing)) // typed by hand → stop filling them in
   // Billed in the project's own currency? (from the Projects table row, or from the project itself)
   const foreign = row ? Boolean(row.foreign)
@@ -1552,6 +1630,22 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
                   </div>
                   <div className="iv-field span2">
                     <label>Bill to (customer) *</label>
+                    {(() => {
+                      const fromProject = project?.customerId ? String(project.customerId) : ''
+                      const locked = !pickCustomer && fromProject && fromProject === form.customerId && customer
+                      if (!locked) return null
+                      return (
+                        <div className="iv-input" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, background: '#f5f7ff', borderColor: '#c7d2fe' }}>
+                          <span style={{ minWidth: 0 }}>
+                            <b style={{ color: '#0f172a' }}>{customer.legalName}</b>
+                            <span style={{ color: '#64748b' }}>{customer.gstin ? ` · ${customer.gstin}` : customer.type === 'international' ? ` · ${customer.address?.country || 'International'}` : ''}</span>
+                            <span style={{ display: 'block', fontSize: 11.5, color: '#6366f1', marginTop: 2 }}>Customer set on the project</span>
+                          </span>
+                          <button type="button" className="iv-link" onClick={() => setPickCustomer(true)} disabled={saving}>Change</button>
+                        </div>
+                      )
+                    })()}
+                    {!(!pickCustomer && project?.customerId && String(project.customerId) === form.customerId && customer) && <>
                     <select className="iv-select" value={form.customerId} onChange={e => onCustomer(e.target.value)} disabled={saving} aria-label="Customer">
                       <option value="">Select the customer to bill…</option>
                       {customers.map(c => (
@@ -1564,6 +1658,7 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
                       {customers.length === 0 ? 'No customers yet. ' : 'Not in the list? '}
                       <a href="/customers?add=1" target="_blank" rel="noreferrer">Add a customer ↗</a>, then reopen this popup.
                     </span>
+                    </>}
                   </div>
                 </div>
                 {customer && company && (
@@ -1759,11 +1854,16 @@ const Invoices = () => {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [customerFilter, setCustomerFilter] = useState('all') // 'all' or a customer id
+  const [monthFilter, setMonthFilter] = useState('all') // 'all' or "2026-8" (year-month, month 0-based)
   const [editing, setEditing] = useState(null)
   const [viewing, setViewing] = useState(null)
   const [busy, setBusy] = useState('')
   const [confirm, setConfirm] = useState(null) // { type: 'cancel' | 'delete', invoice }
   const [toast, setToast] = useState(null)
+  const [missingCustomer, setMissingCustomer] = useState([]) // projects skipped at month end: no customer set
+  const [autoSkipped, setAutoSkipped] = useState([]) // other months not raised, with the reason
+  const [autoError, setAutoError] = useState('')
+  const [autoBusy, setAutoBusy] = useState(false)
 
   const showToast = (type, msg) => { setToast({ type, msg }); setTimeout(() => setToast(null), 2800) }
 
@@ -1779,8 +1879,56 @@ const Invoices = () => {
         setCompanies(await co.json().catch(() => []))
         setProjects(await pr.json().catch(() => []))
       } catch (err) { setError(err.message) } finally { setLoading(false) }
+
+      await raiseMonthEnd(false)
     })()
-  }, [])
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Back on this tab (e.g. after marking attendance) → bring the drafts up to date
+  useEffect(() => {
+    let last = Date.now()
+    const again = () => {
+      if (document.visibilityState === 'hidden' || Date.now() - last < 10000) return
+      last = Date.now()
+      raiseMonthEnd(false)
+    }
+    window.addEventListener('focus', again)
+    document.addEventListener('visibilitychange', again)
+    return () => { window.removeEventListener('focus', again); document.removeEventListener('visibilitychange', again) }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Month-end invoices: the server raises them every few hours; this catches up straight away
+  // and shows which months were not raised and why.
+  const raiseMonthEnd = async (manual) => {
+    setAutoBusy(true)
+    try {
+      const res = await fetch(`${API_BASE}/invoices/auto-raise`, { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(res.status === 404
+          ? 'The server does not have month-end invoices yet — replace routes/invoiceRoutes.js and models/invoice.js on the backend and restart it'
+          : data.error || `Month-end invoices could not run (error ${res.status})`)
+      }
+      if (!(Number(data.version) >= 3)) {
+        throw new Error('The server is still running an older routes/invoiceRoutes.js — that one bills a full month and never updates drafts. Replace it with the new file and restart the backend')
+      }
+      setAutoError('')
+      setMissingCustomer(Array.isArray(data.missingCustomer) ? data.missingCustomer : [])
+      setAutoSkipped(Array.isArray(data.skipped) ? data.skipped : [])
+      if (data.created > 0 || data.updated > 0) {
+        const again = await fetch(`${API_BASE}/invoices/all`)
+        const list = await again.json().catch(() => null)
+        if (again.ok && Array.isArray(list)) setInvoices(list)
+        forgetProjectCache()
+        if (data.created > 0) showToast('success', `${data.created} month-end invoice${data.created > 1 ? 's' : ''} raised as draft — check and Confirm`)
+        else if (manual) showToast('success', `${data.updated} draft${data.updated > 1 ? 's' : ''} updated from attendance`)
+      } else if (manual) {
+        showToast('success', data.running ? 'Already checking — try again in a moment' : 'No new month-end invoices to raise')
+      }
+    } catch (err) {
+      setAutoError(err.message === 'Failed to fetch' ? 'Could not reach the server to raise month-end invoices' : err.message)
+    } finally { setAutoBusy(false) }
+  }
 
   const logoFor = (inv) => (companies.find(c => c._id === String(inv.companyId)) || {}).logo || ''
   const signatureFor = (inv) => (companies.find(c => c._id === String(inv.companyId)) || {}).signature || ''
@@ -1799,10 +1947,36 @@ const Invoices = () => {
     })
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name))
   }, [invoices])
-  // The chosen customer's invoices (all of them when no customer is picked)
-  const scoped = useMemo(() => (
-    customerFilter === 'all' ? invoices : invoices.filter(inv => String(inv.customerId) === customerFilter)
-  ), [invoices, customerFilter])
+  // Billing month of an invoice: the project month it bills, else the month of its date → "2026-8"
+  const monthKeyOf = (inv) => {
+    if (inv.month !== null && inv.month !== undefined && inv.year) return `${inv.year}-${Number(inv.month)}`
+    const [y, m] = String(inv.invoiceDate || '').split('-').map(Number)
+    return y && m ? `${y}-${m - 1}` : ''
+  }
+  // Months that have invoices, newest first
+  const monthOptions = useMemo(() => {
+    const map = new Map()
+    invoices.forEach(inv => {
+      const key = monthKeyOf(inv)
+      if (!key) return
+      const [y, m] = key.split('-').map(Number)
+      const o = map.get(key) || { key, y, m, label: `${MONTH_FULL[m]} ${y}`, count: 0 }
+      o.count += 1
+      map.set(key, o)
+    })
+    return [...map.values()].sort((a, b) => (b.y - a.y) || (b.m - a.m))
+  }, [invoices])
+  // Month-end drafts with nothing marked in the timesheet (₹0) — listed on their own, not with the invoices
+  const isUnfilled = (inv) => inv.status === 'draft' && !(Number(inv.total) > 0)
+  // The chosen customer's / month's invoices (all of them when nothing is picked)
+  const filteredAll = useMemo(() => invoices.filter(inv =>
+    (customerFilter === 'all' || String(inv.customerId) === customerFilter) &&
+    (monthFilter === 'all' || monthKeyOf(inv) === monthFilter)
+  ), [invoices, customerFilter, monthFilter])
+  const unfilled = useMemo(() => filteredAll.filter(isUnfilled)
+    .sort((a, b) => (Number(a.year) - Number(b.year)) || (Number(a.month) - Number(b.month))), [filteredAll])
+  const scoped = useMemo(() => filteredAll.filter(inv => !isUnfilled(inv)), [filteredAll])
+  const monthLabel = (monthOptions.find(o => o.key === monthFilter) || {}).label || ''
   const customerName = (customerOptions.find(o => o.id === customerFilter) || {}).name || ''
 
   const shown = useMemo(() => {
@@ -1815,14 +1989,15 @@ const Invoices = () => {
   // Banner figures follow the customer filter
   const totalsByCur = useMemo(() => {
     const t = {}
-    scoped.filter(i => i.status !== 'cancelled').forEach(i => {
+    scoped.filter(i => i.status !== 'cancelled' && i.status !== 'draft').forEach(i => {
       t[i.currency] = t[i.currency] || { billed: 0, unpaid: 0 }
       t[i.currency].billed += i.total
       if (i.status === 'issued') t[i.currency].unpaid += i.total
     })
     return t
   }, [scoped])
-  const liveCount = scoped.filter(i => i.status !== 'cancelled').length
+  const liveCount = scoped.filter(i => i.status !== 'cancelled' && i.status !== 'draft').length
+  const draftCount = scoped.filter(i => i.status === 'draft').length
   const overdueCount = scoped.filter(isOverdue).length
   const currentFY = (() => {
     const d = new Date(), fy = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1
@@ -1862,6 +2037,18 @@ const Invoices = () => {
       return true
     } catch (err) { showToast('error', err.message); return false } finally { setBusy(''); setConfirm(null) }
   }
+  // Draft → real invoice: the server gives it the next invoice number
+  const confirmDraft = async (inv) => {
+    setBusy(inv._id)
+    try {
+      const res = await fetch(`${API_BASE}/invoices/confirm/${inv._id}`, { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Could not confirm')
+      replace(data)
+      forgetProjectCache()
+      showToast('success', `Confirmed as ${data.invoiceNumber}`)
+    } catch (err) { showToast('error', err.message) } finally { setBusy('') }
+  }
   const remove = async (inv) => {
     setBusy(inv._id)
     try {
@@ -1900,6 +2087,7 @@ const Invoices = () => {
         .ivp-kpi-pill { padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.16); color: #e0e7ff; white-space: nowrap; }
         .ivp-kpi-pill.indigo { background: rgba(99,102,241,0.3); border-color: rgba(129,140,248,0.35); color: #fff; }
         .ivp-kpi-pill.rose { background: rgba(244,63,94,0.2); border-color: rgba(251,113,133,0.35); color: #fecdd3; }
+        .ivp-kpi-pill.violet { background: rgba(139,92,246,0.3); border-color: rgba(167,139,250,0.45); color: #ede9fe; cursor: pointer; font-family: inherit; }
 
         .ivp-tools { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
         .ivp-search { position: relative; flex: 1 1 320px; }
@@ -1916,6 +2104,20 @@ const Invoices = () => {
         .ivp-status { appearance: none; -webkit-appearance: none; padding: 0 40px 0 18px; font-weight: 500; cursor: pointer; }
         .ivp-status-wrap svg { position: absolute; right: 15px; top: 50%; transform: translateY(-50%); pointer-events: none; color: #64748b; }
         .ivp-customer-wrap { flex: 0 0 280px; }
+        .ivp-month-wrap { flex: 0 0 210px; }
+        .ivp-kpi-pill.amber { background: rgba(245,158,11,0.22); border-color: rgba(251,191,36,0.45); color: #fef3c7; text-decoration: none; }
+        .ivp-unf { margin: 0 0 18px; border: 1px solid #fde68a; border-radius: 16px; background: #fffdf5; overflow: hidden; }
+        .ivp-unf-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 14px 18px; border-bottom: 1px solid #fde68a; background: #fffbeb; }
+        .ivp-unf-head h3 { margin: 0; font-size: 15px; color: #92400e; }
+        .ivp-unf-head p { margin: 0; flex: 1 1 260px; font-size: 12.5px; color: #a16207; }
+        .ivp-unf-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 12px 18px; border-top: 1px solid #fef3c7; }
+        .ivp-unf-row:first-of-type { border-top: 0; }
+        .ivp-unf-month { flex: 0 0 120px; font-weight: 700; color: #0f172a; }
+        .ivp-unf-main { flex: 1 1 260px; min-width: 0; }
+        .ivp-unf-main b { color: #0f172a; }
+        .ivp-unf-people { display: block; font-size: 12px; color: #64748b; margin-top: 2px; }
+        .ivp-unf-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+        @media (max-width: 560px) { .ivp-unf-month { flex-basis: 100%; } }
         .ivp-customer-wrap .ivp-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         @media (max-width: 560px) { .ivp-status-wrap { flex: 1 1 100%; } }
 
@@ -1982,12 +2184,48 @@ const Invoices = () => {
           ))}
         </div>
         <div className="ivp-kpi-pills">
+          {draftCount > 0 && <button type="button" className="ivp-kpi-pill violet" onClick={() => setStatusFilter('draft')} title="Show drafts waiting for confirmation">{draftCount} Draft{draftCount !== 1 ? 's' : ''} to confirm</button>}
           {overdueCount > 0 && <span className="ivp-kpi-pill rose">{overdueCount} Overdue</span>}
           {customerFilter !== 'all' && <span className="ivp-kpi-pill" title="Figures for this customer only">{customerName}</span>}
+          {monthFilter !== 'all' && <span className="ivp-kpi-pill" title="Figures for this month only">{monthLabel}</span>}
+          {unfilled.length > 0 && <a href="#unfilled-timesheets" className="ivp-kpi-pill amber" title="Months with no timesheet filled">{unfilled.length} Timesheet{unfilled.length !== 1 ? 's' : ''} unfilled</a>}
           <span className="ivp-kpi-pill">{liveCount} Invoice{liveCount !== 1 ? 's' : ''}</span>
           <span className="ivp-kpi-pill indigo">{currentFY}</span>
         </div>
       </div>
+
+      {/* ─── Month-end invoices: errors and months not raised (with the reason) ─── */}
+      {autoError && (
+        <div className="ivp-remind err" role="alert">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16h.01" /></svg>
+          <div><b>Month-end invoices not raised</b> — {autoError}</div>
+          <button type="button" className="iv-btn sm" onClick={() => raiseMonthEnd(true)} disabled={autoBusy}>{autoBusy ? 'Checking…' : 'Try again'}</button>
+        </div>
+      )}
+      {autoSkipped.length > 0 && (
+        <div className="ivp-remind" role="status">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16h.01" /></svg>
+          <div>
+            <b>Some month-end invoices could not be raised</b> — fix these and click Check again.
+            <ul>
+              {autoSkipped.map((k, i) => <li key={i}><b>{k.projectName || 'Project'}</b>{k.month ? ` · ${k.month}` : ''} — {k.reason}</li>)}
+            </ul>
+          </div>
+          <button type="button" className="iv-btn sm" onClick={() => raiseMonthEnd(true)} disabled={autoBusy}>{autoBusy ? 'Checking…' : 'Check again'}</button>
+        </div>
+      )}
+      {missingCustomer.length > 0 && (
+        <div className="ivp-remind" role="status">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16h.01" /></svg>
+          <div>
+            <b>Month-end invoices not raised</b> — {missingCustomer.length === 1 ? 'this project has' : 'these projects have'} no customer. Set the customer on the project (Projects → Edit) and the invoice{missingCustomer.length === 1 && missingCustomer[0].months.length === 1 ? '' : 's'} will be raised as draft{missingCustomer.length === 1 && missingCustomer[0].months.length === 1 ? '' : 's'}.
+            <ul>
+              {missingCustomer.map(p => <li key={p.projectId}><b>{p.projectName || 'Project'}</b> · {p.months.join(', ')}</li>)}
+            </ul>
+          </div>
+          <button type="button" className="iv-btn sm" onClick={() => raiseMonthEnd(true)} disabled={autoBusy}>{autoBusy ? 'Checking…' : 'Check again'}</button>
+        </div>
+      )}
 
       {/* ─── Search + status ─── */}
       <div className="ivp-tools">
@@ -1995,6 +2233,15 @@ const Invoices = () => {
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.35-4.35" /></svg>
           <input placeholder="Search invoice no., customer, project…" value={search} onChange={e => setSearch(e.target.value)} aria-label="Search invoices" />
           {search && <button className="clear" onClick={() => setSearch('')} aria-label="Clear search">×</button>}
+        </div>
+        <button type="button" className="iv-btn" style={{ height: 'auto', whiteSpace: 'nowrap' }} onClick={() => raiseMonthEnd(true)} disabled={autoBusy}
+          title="Raise draft invoices for every finished month that has none">{autoBusy ? 'Checking…' : 'Raise month-end drafts'}</button>
+        <div className="ivp-status-wrap ivp-month-wrap">
+          <select className="ivp-status" value={monthFilter} onChange={e => setMonthFilter(e.target.value)} aria-label="Filter by month">
+            <option value="all">All months</option>
+            {monthOptions.map(o => <option key={o.key} value={o.key}>{o.label} ({o.count})</option>)}
+          </select>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 9l-7 7-7-7" /></svg>
         </div>
         <div className="ivp-status-wrap ivp-customer-wrap">
           <select className="ivp-status" value={customerFilter} onChange={e => setCustomerFilter(e.target.value)} aria-label="Filter by customer">
@@ -2006,6 +2253,7 @@ const Invoices = () => {
         <div className="ivp-status-wrap">
           <select className="ivp-status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} aria-label="Filter by invoice status">
             <option value="all">All statuses</option>
+            <option value="draft">Draft</option>
             <option value="issued">Unpaid</option>
             <option value="overdue">Overdue</option>
             <option value="paid">Paid</option>
@@ -2015,11 +2263,36 @@ const Invoices = () => {
         </div>
       </div>
 
+      {/* ─── Unfilled timesheets: month-end drafts with no days marked (₹0) ─── */}
+      {!loading && unfilled.length > 0 && (
+        <div className="ivp-unf" id="unfilled-timesheets">
+          <div className="ivp-unf-head">
+            <h3>Unfilled timesheets ({unfilled.length})</h3>
+            <p>No attendance marked for these months, so their invoices are ₹0. Fill the timesheet and the invoice moves to Drafts with the amount for the days worked.</p>
+            <a className="iv-btn sm" href="/attendance">Fill timesheet ↗</a>
+          </div>
+          {unfilled.map(inv => (
+            <div className="ivp-unf-row" key={inv._id}>
+              <div className="ivp-unf-month">{inv.month !== null && inv.month !== undefined ? `${MONTH_FULL[inv.month].slice(0, 3)} ${inv.year}` : fmtDate(inv.invoiceDate)}</div>
+              <div className="ivp-unf-main">
+                <b>{projectName(inv) || 'Project'}</b> · {inv.buyer?.legalName}
+                <span className="ivp-unf-people">{(inv.items || []).map(it => it.description).filter(Boolean).join(', ') || 'No one on the project'} — 0 days</span>
+              </div>
+              <div className="ivp-unf-acts">
+                <button className="iv-btn sm" onClick={() => setEditing(inv)} title="Bill this month by hand instead">Edit</button>
+                <button className="iv-btn sm danger" onClick={() => setConfirm({ type: 'cancel', invoice: inv })} title="No invoice for this month">Cancel</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="ivp-card">
         {loading ? <div className="ivp-empty">Loading…</div>
           : error ? <div className="ivp-empty" style={{ color: '#dc2626' }}>{error}</div>
+          : scoped.length === 0 && unfilled.length > 0 && !search && statusFilter === 'all' ? <div className="ivp-empty">No invoices to show yet — {unfilled.length === 1 ? 'the month above needs' : 'the months above need'} a timesheet.</div>
           : invoices.length === 0 ? <div className="ivp-empty">No invoices yet.<br />Go to <b>Projects</b>, click <b>⋯</b> next to a project and choose <b>Raise invoice</b>.</div>
-          : shown.length === 0 ? <div className="ivp-empty">No invoices match. <button className="iv-link" onClick={() => { setSearch(''); setStatusFilter('all'); setCustomerFilter('all') }}>Clear filters</button></div>
+          : shown.length === 0 ? <div className="ivp-empty">No invoices match. <button className="iv-link" onClick={() => { setSearch(''); setStatusFilter('all'); setCustomerFilter('all'); setMonthFilter('all') }}>Clear filters</button></div>
           : (
             <>
               <div className="ivp-scroll">
@@ -2031,7 +2304,7 @@ const Invoices = () => {
                       return (
                         <tr key={inv._id} className={inv.status}>
                           <td>
-                            <div className="ivp-inv">{inv.invoiceNumber}</div>
+                            <div className="ivp-inv">{inv.status === 'draft' ? <span style={{ color: '#7c3aed' }}>Draft</span> : inv.invoiceNumber}</div>
                             <span className="ivp-small">{fmtDate(inv.invoiceDate)}{inv.dueDate ? ` • due ${fmtDate(inv.dueDate)}` : ''}</span>
                           </td>
                           <td>
@@ -2048,8 +2321,11 @@ const Invoices = () => {
                           </td>
                           <td>
                             <span className={`iv-badge ${overdue ? 'overdue' : inv.status}`}>
-                              {inv.status === 'issued' ? (overdue ? 'Overdue' : 'Unpaid') : inv.status === 'paid' ? 'Paid' : 'Cancelled'}
+                              {inv.status === 'draft' ? 'Draft' : inv.status === 'issued' ? (overdue ? 'Overdue' : 'Unpaid') : inv.status === 'paid' ? 'Paid' : 'Cancelled'}
                             </span>
+                            {inv.status === 'draft' && <span className="ivp-small" style={{ display: 'block', marginTop: 4 }}>
+                              {inv.autoLines === false ? 'Edited · check and confirm' : 'Follows attendance · check and confirm'}
+                            </span>}
                             {inv.status === 'paid' && (
                               <span className="ivp-recv">
                                 {money(inv.amountPaid, inv.currency)} received on
@@ -2076,6 +2352,7 @@ const Invoices = () => {
                                 </div>
                               )}
                               <div className="ivp-actions-row">
+                                {inv.status === 'draft' && <button className="iv-btn sm violet" onClick={() => confirmDraft(inv)} disabled={busy === inv._id}>{busy === inv._id ? 'Confirming…' : 'Confirm'}</button>}
                                 {inv.status === 'issued' && <button className="iv-btn sm green" onClick={() => openPaid(inv)} disabled={busy === inv._id}>Mark paid</button>}
                                 {inv.status === 'paid' && <button className="iv-btn sm" onClick={() => setStatus(inv, 'issued')} disabled={busy === inv._id}>Mark unpaid</button>}
                                 {inv.status !== 'cancelled'
@@ -2090,7 +2367,7 @@ const Invoices = () => {
                   </tbody>
                 </table>
               </div>
-              <div className="ivp-count">Showing <b>{shown.length}</b> of <b>{invoices.length}</b> invoice{invoices.length !== 1 ? 's' : ''}{customerFilter !== 'all' && <> · <b>{customerName}</b></>}</div>
+              <div className="ivp-count">Showing <b>{shown.length}</b> of <b>{invoices.length - invoices.filter(isUnfilled).length}</b> invoice{invoices.length !== 1 ? 's' : ''}{monthFilter !== 'all' && <> · <b>{monthLabel}</b></>}{customerFilter !== 'all' && <> · <b>{customerName}</b></>}</div>
             </>
           )}
       </div>

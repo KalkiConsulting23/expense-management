@@ -245,6 +245,11 @@ const Navbar = () => {
       <line x1="3" y1="10" x2="21" y2="10"/><rect x="7" y="13" width="4" height="4" rx="0.5"/>
     </svg>
   )
+  const payrollIcon = (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9v6M18 9v6"/>
+    </svg>
+  )
   const NAV_GROUPS = [
     { key: 'expenses', label: 'Expenses', items: [
       // Opens the Expense page, which shows this month's view (state lets the page open it on purpose)
@@ -268,8 +273,9 @@ const Navbar = () => {
       { label: 'Lending', path: '/lending', icon: iconOf['/lending'] },
     ] },
     { key: 'staff', label: 'Staff', items: [
-      { label: 'Staff',      path: '/staff',      icon: iconOf['/staff'] },
-      { label: 'Attendance', path: '/attendance', icon: iconOf['/attendance'] },
+      { label: 'Staff',         path: '/staff',      icon: iconOf['/staff'] },
+      { label: 'Attendance',    path: '/attendance', icon: iconOf['/attendance'] },
+      { label: 'Staff Payroll', path: '/staff',      state: { staffTab: 'payroll' }, icon: payrollIcon },
     ] },
   ]
   // Side bar only: pages that aren't in a group above
@@ -277,6 +283,9 @@ const Navbar = () => {
     { label: 'Sales',          path: '/salestable',    icon: iconOf['/salestable'] },
     { label: 'Income Tracker', path: '/incometracker', icon: iconOf['/incometracker'] },
   ]
+  // Same page, different tab (Staff / Staff Payroll) → tell them apart by the tab in the link
+  const isOn = (i) => location.pathname === i.path &&
+    ((i.state && i.state.staffTab) || 'directory') === ((location.state && location.state.staffTab) || 'directory')
   const groupActive = (g) => g.items.some(i => i.path === location.pathname)
   const go = (item) => {
     setTopMenu(null)
@@ -583,7 +592,7 @@ const Navbar = () => {
                 <div className="topnav-menu" role="menu">
                   {g.items.map(i => (
                     <button key={i.path + i.label} role="menuitem"
-                      className={`topnav-menu-item${location.pathname === i.path ? ' active' : ''}`}
+                      className={`topnav-menu-item${isOn(i) ? ' active' : ''}`}
                       onClick={() => go(i)}>
                       <span className="ic">{i.icon}</span>{i.label}
                     </button>
@@ -692,7 +701,7 @@ const Navbar = () => {
               {g.items.map(i => (
                 <button
                   key={i.path + i.label}
-                  className={`nav-btn${location.pathname === i.path ? ' active' : ''}`}
+                  className={`nav-btn${isOn(i) ? ' active' : ''}`}
                   onClick={() => go(i)}
                 >
                   {i.icon}
@@ -706,7 +715,7 @@ const Navbar = () => {
           {MORE_ITEMS.map(i => (
             <button
               key={i.path}
-              className={`nav-btn${location.pathname === i.path ? ' active' : ''}`}
+              className={`nav-btn${isOn(i) ? ' active' : ''}`}
               onClick={() => go(i)}
             >
               {i.icon}

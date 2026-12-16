@@ -4,6 +4,7 @@ const Project = require('../models/project');
 const { LOGIN_TIME_REGEX } = require('../models/project');
 const Staff = require('../models/staff');
 const ProjectAttendance = require('../models/projectAttendance');
+const Customer = require('../models/customer');
 const { getAuth } = require('@clerk/express');
 
 const isValidId = (id) => /^[0-9a-fA-F]{24}$/.test(String(id));
@@ -62,6 +63,18 @@ const readTaxFields = (body) => {
     values.tdsPercent = Math.round(n * 100) / 100;
   }
   return { values };
+};
+
+// The customer billed for this project (optional). '' / null clears it.
+// Returns { error } or { value } (an id of one of this admin's customers, or null), or {} when not sent.
+const readCustomer = async (userId, body) => {
+  if (body.customerId === undefined) return {};
+  if (body.customerId === '' || body.customerId === null) return { value: null };
+  const id = String(body.customerId);
+  if (!isValidId(id)) return { error: 'Invalid customer.' };
+  const found = await Customer.exists({ _id: id, userId });
+  if (!found) return { error: 'Customer not found.' };
+  return { value: id };
 };
 
 // ─── Staff rates ───
@@ -136,6 +149,64 @@ const readTeam = async (userId, body, current) => {
   return {};
 };
 
+// ─── Shadows (someone working on behalf of a billed team member) ───
+const DAY = 24 * 60 * 60 * 1000;
+const dayStart = (v) => {
+  if (!v) return null;
+  const d = new Date(v);
+  return isNaN(d) ? null : new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+};
+const todayIST = () => {
+  const t = new Date(Date.now() + 5.5 * 3600 * 1000);
+  return new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate()));
+};
+const savedShadows = (project) => ((project && project.shadows) || []).map(s => ({
+  staffId: String(s.staffId), forStaffId: String(s.forStaffId), from: s.from, to: s.to || null,
+}));
+const isRunning = (s) => !s.to || new Date(s.to) >= todayIST();
+
+// Body shadows = the whole list of current shadows [{ staffId, forStaffId, from: "YYYY-MM-DD" }].
+// billedIds = the active team with rates. Returns { error } or { values } (the full list to save), or {} when not sent.
+// A current shadow that isn't sent any more is ended yesterday (so months already billed don't change),
+// or dropped if it hadn't started yet. Shadows that already ended are kept as they are.
+const readShadows = async (userId, list, current, billedIds) => {
+  if (list === undefined) return {};
+  if (!Array.isArray(list)) return { error: 'shadows must be a list.' };
+  const today = todayIST();
+  const incoming = [];
+  const seen = new Set();
+  for (const item of list) {
+    const sid = String((item && item.staffId) || '');
+    const fid = String((item && item.forStaffId) || '');
+    if (!isValidId(sid) || !isValidId(fid)) return { error: 'Pick both the shadow and the person they cover.' };
+    if (sid === fid) return { error: "Someone can't shadow themselves." };
+    if (seen.has(sid)) return { error: 'A person can shadow only one team member on a project.' };
+    if (!billedIds.has(fid)) return { error: 'The person being shadowed must be on the team with a rate.' };
+    if (billedIds.has(sid)) return { error: 'A shadow is not billed — take them off the team rates first.' };
+    seen.add(sid);
+    incoming.push({ staffId: sid, forStaffId: fid, from: dayStart(item.from) || today, to: null });
+  }
+  const allowed = new Set(await cleanStaffIds(userId, incoming.map(s => s.staffId)));
+  if (incoming.some(s => !allowed.has(s.staffId))) return { error: 'Shadow staff not found.' };
+
+  const yesterday = new Date(today.getTime() - DAY);
+  const kept = [];
+  savedShadows(current).forEach(b => {
+    if (!isRunning(b)) { kept.push(b); return; }                                   // already ended
+    if (incoming.some(s => s.staffId === b.staffId && s.forStaffId === b.forStaffId)) return; // sent again
+    if (new Date(b.from) > yesterday) return;                                      // never started
+    kept.push({ ...b, to: yesterday });                                             // ended now
+  });
+  return { values: [...kept, ...incoming] };
+};
+
+// assignedStaff = the active billed team + anyone currently shadowing (they log in to the project too)
+const withShadowStaff = (teamIds, shadows) => {
+  const ids = [...(teamIds || []).map(String)];
+  (shadows || []).filter(isRunning).forEach(s => { if (!ids.includes(String(s.staffId))) ids.push(String(s.staffId)); });
+  return ids;
+};
+
 // ─── ADD PROJECT ───
 // Team fields: loginTime ("09:00"), lateWindowMinutes (30),
 //   staffRates ([{ staffId, rate }]) — the project amount is the total of these rates.
@@ -163,6 +234,8 @@ router.post('/add', async (req, res) => {
 
     const teamSent = await readTeam(userId, req.body, null);
     if (teamSent.error) return res.status(400).json({ message: teamSent.error });
+    const cust = await readCustomer(userId, req.body);
+    if (cust.error) return res.status(400).json({ message: cust.error });
     const staffIds = teamSent.assignedStaff || [];
     if (staffIds.length > 0 && !team.values.loginTime) {
       return res.status(400).json({ message: "Set a login time for the assigned staff." });
@@ -190,6 +263,8 @@ router.post('/add', async (req, res) => {
       ...tax.values,
       assignedStaff: staffIds,
       ...rateFields,
+      // Customer to invoice (pre-selected when raising an invoice for this project)
+      customerId: cust.value || null,
       monthlyBreakdowns: []
     });
 
@@ -284,6 +359,11 @@ const updateProject = async (req, res) => {
       }
     }
 
+    // Customer to invoice
+    const cust = await readCustomer(userId, body);
+    if (cust.error) return res.status(400).json({ message: cust.error });
+    if (cust.value !== undefined) setFields.customerId = cust.value;
+
     // GST / TDS / currency
     const tax = readTaxFields(body);
     if (tax.error) return res.status(400).json({ message: tax.error });
@@ -304,6 +384,17 @@ const updateProject = async (req, res) => {
     if (finalRates.length > 0) {
       const finalType = setFields.projectType || current.projectType;
       Object.assign(setFields, teamTotals(finalRates, finalType));
+    }
+
+    // Shadows (sent as the whole list) — the shadows stay on assignedStaff so they can log in
+    const sh = await readShadows(userId, body.shadows, current, new Set(activeStaffIds(finalRates)));
+    if (sh.error) return res.status(400).json({ message: sh.error });
+    if (sh.values) setFields.shadows = sh.values;
+    if (sh.values || setFields.assignedStaff) {
+      const oldShadowIds = new Set(savedShadows(current).map(s => s.staffId));
+      const team = setFields.assignedStaff
+        || (finalRates.length ? activeStaffIds(finalRates) : (current.assignedStaff || []).map(String).filter(id => !oldShadowIds.has(id)));
+      setFields.assignedStaff = withShadowStaff(team, sh.values || savedShadows(current));
     }
 
     const finalStaff = setFields.assignedStaff || current.assignedStaff || [];
@@ -338,6 +429,7 @@ router.put('/update/:id', updateProject);
 // ─── UPDATE TEAM (staff + rates, login time, late window) ───
 // Body (send any of): { staffRates: [{ staffId, rate }], loginTime: "09:00", lateWindowMinutes: 30 }
 //   (assignedStaff: [staffId] still works; it keeps each person's saved rate)
+//   shadows: [{ staffId, forStaffId, from: "YYYY-MM-DD" }] — the whole list of current shadows
 router.patch('/team/:id', async (req, res) => {
   try {
     const { userId } = getAuth(req);
@@ -347,7 +439,7 @@ router.patch('/team/:id', async (req, res) => {
     const team = readTeamFields(req.body);
     if (team.error) return res.status(400).json({ message: team.error });
 
-    const current = await Project.findOne({ _id: id, userId }).select('loginTime projectType staffRates assignedStaff');
+    const current = await Project.findOne({ _id: id, userId }).select('loginTime projectType staffRates assignedStaff shadows');
     if (!current) return res.status(404).json({ message: "Project not found." });
 
     const setFields = { ...team.values };
@@ -357,6 +449,17 @@ router.patch('/team/:id', async (req, res) => {
     if (teamSent.rates) {
       setFields.staffRates = teamSent.rates;
       Object.assign(setFields, teamTotals(teamSent.rates, current.projectType));
+    }
+    // Shadows — kept on assignedStaff so they can log in to the project
+    const finalRates = teamSent.rates || savedRates(current);
+    const sh = await readShadows(userId, req.body.shadows, current, new Set(activeStaffIds(finalRates)));
+    if (sh.error) return res.status(400).json({ message: sh.error });
+    if (sh.values) setFields.shadows = sh.values;
+    if (sh.values || setFields.assignedStaff) {
+      const oldShadowIds = new Set(savedShadows(current).map(s => s.staffId));
+      const team = setFields.assignedStaff
+        || (finalRates.length ? activeStaffIds(finalRates) : (current.assignedStaff || []).map(String).filter(id => !oldShadowIds.has(id)));
+      setFields.assignedStaff = withShadowStaff(team, sh.values || savedShadows(current));
     }
     if (Object.keys(setFields).length === 0) {
       return res.status(400).json({ message: "Nothing to update." });
@@ -410,6 +513,21 @@ router.patch('/remove-staff/:id', async (req, res) => {
     if (rates.length > 0) {
       setFields.staffRates = rates.map(r => (r.staffId === sid ? { ...r, active: false } : r));
       Object.assign(setFields, teamTotals(setFields.staffRates, project.projectType));
+    }
+    // Shadows they were in (as the shadow or the person covered) end the day before that month
+    const shadows = savedShadows(project);
+    if (shadows.some(s => s.staffId === sid || s.forStaffId === sid)) {
+      const endDay = new Date(Date.UTC(fromYear, fromMonth, 1) - DAY);
+      setFields.shadows = shadows
+        .map(s => {
+          if ((s.staffId !== sid && s.forStaffId !== sid) || !isRunning(s)) return s;
+          if (new Date(s.from) > endDay) return null; // hadn't started by then
+          return { ...s, to: s.to && new Date(s.to) < endDay ? s.to : endDay };
+        })
+        .filter(Boolean);
+      // Their shadows (or the shadow being removed) come off the login list too
+      const endedShadowIds = new Set(shadows.filter(s => s.staffId === sid || s.forStaffId === sid).map(s => s.staffId));
+      setFields.assignedStaff = setFields.assignedStaff.filter(x => !endedShadowIds.has(x) || rates.some(r => r.staffId === x && r.active !== false));
     }
 
     const updated = await Project.findOneAndUpdate(

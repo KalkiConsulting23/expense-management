@@ -66,6 +66,31 @@ const MENU_WIDTH = 190
 const MENU_HEIGHT = 290
 const BULK_MENU_WIDTH = 230
 const BULK_MENU_HEIGHT = 230
+const ACCESS_MENU_WIDTH = 260
+const ACCESS_MENU_HEIGHT = 300
+
+// ── Backdate access helpers (India dates, "YYYY-MM-DD") ──
+const istToday = () =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+const addDaysYmd = (s, n) => {
+  const [y, m, d] = s.split('-').map(Number)
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10)
+}
+// Same rules as the server: week = today + 6 days before, month = 1st of this month → today
+const accessRange = (scope) => {
+  const t = istToday()
+  return { fromDate: scope === 'week' ? addDaysYmd(t, -6) : `${t.slice(0, 8)}01`, toDate: t }
+}
+const fmtYmd = (s) => {
+  if (!s) return ''
+  const [, m, d] = s.split('-').map(Number)
+  return `${d} ${MONTH_FULL[m - 1].slice(0, 3)}`
+}
+const fmtExpiry = (iso) => {
+  const d = new Date(iso)
+  return isNaN(d) ? '' : d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' })
+}
+const ACCESS_VALIDITY = [1, 3, 7]
 
 const Attendance = () => {
   const navigate = useNavigate()
@@ -86,7 +111,18 @@ const Attendance = () => {
   const [projects, setProjects] = useState([])         // projects running this month
   const [projectAtt, setProjectAtt] = useState([])     // project sheets for the month
   const [view, setView] = useState('all')              // 'all' | 'office' | projectId
+  const [access, setAccess] = useState([])             // active backdate-access grants
+  const [accessSaving, setAccessSaving] = useState(null) // staffId being granted/revoked
+  const [accessDays, setAccessDays] = useState(3)      // how long a new grant lasts
   const menuRef = useRef(null)
+
+  // staffId → active grant
+  const accessMap = useMemo(() => {
+    const map = {}
+    const now = Date.now()
+    access.forEach(g => { if (new Date(g.expiresAt).getTime() > now) map[String(g.staffId)] = g })
+    return map
+  }, [access])
 
   const showToast = (type, msg) => {
     setToast({ type, msg })
@@ -211,6 +247,7 @@ const Attendance = () => {
         setHolidays(monthData.holidays || [])
         setProjects(monthData.projects || [])
         setProjectAtt(monthData.projectAttendance || [])
+        setAccess(monthData.access || [])
       } catch (err) {
         if (!cancelled) setError(err.message)
       } finally {
@@ -220,6 +257,19 @@ const Attendance = () => {
     load()
     return () => { cancelled = true }
   }, [year, month, fetchStaff, fetchMonth])
+
+  // ── Shadows ──
+  // While Deepak shadows Simrat on a project, both can mark that project and BOTH rows show the better
+  // of the two marks each day (the server works this out). So saving one row can change the other —
+  // after a project save the month's project attendance is reloaded so both rows are up to date.
+  const hasShadows = projects.some(p => (p.shadows || []).length > 0)
+  const reloadProjectAtt = async () => {
+    if (!hasShadows) return
+    try {
+      const monthData = await fetchMonth(year, month)
+      setProjectAtt(monthData.projectAttendance || [])
+    } catch { /* keep current view */ }
+  }
 
   // ── Close the dropdown on outside click, Escape, scroll or resize ──
   useEffect(() => {
@@ -264,6 +314,63 @@ const Attendance = () => {
     const fitsBelow = rect.bottom + 6 + BULK_MENU_HEIGHT < window.innerHeight
     const top = fitsBelow ? rect.bottom + 6 : Math.max(8, rect.top - 6 - BULK_MENU_HEIGHT)
     setMenu({ kind: 'bulk', staffId, projectId, top, left })
+  }
+
+  // ── Open the past-day access menu under a staff name ──
+  const openAccessMenu = (e, staffId) => {
+    const rect = e.currentTarget.getBoundingClientRect()
+    const left = Math.min(Math.max(8, rect.left), window.innerWidth - ACCESS_MENU_WIDTH - 8)
+    const fitsBelow = rect.bottom + 6 + ACCESS_MENU_HEIGHT < window.innerHeight
+    const top = fitsBelow ? rect.bottom + 6 : Math.max(8, rect.top - 6 - ACCESS_MENU_HEIGHT)
+    setMenu({ kind: 'access', staffId, top, left })
+  }
+
+  const staffName = (staffId) => {
+    const s = staff.find(x => x._id === staffId)
+    return s ? `${s.firstName} ${s.lastName}` : 'this staff member'
+  }
+
+  // ── Let a staff member mark past days (last week or this month) ──
+  const grantAccess = async (staffId, scope) => {
+    setMenu(null)
+    setAccessSaving(staffId)
+    try {
+      const token = await getToken()
+      const res = await fetch(`${API_BASE}/attendance/access`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ staffId, scope, validDays: accessDays }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Could not give access')
+      setAccess(list => [...list.filter(g => String(g.staffId) !== String(staffId)), data])
+      showToast('success', `${staffName(staffId)} can mark ${fmtYmd(data.fromDate)} – ${fmtYmd(data.toDate)} until ${fmtExpiry(data.expiresAt)}`)
+    } catch (err) {
+      showToast('error', err.message || 'Something went wrong')
+    } finally {
+      setAccessSaving(null)
+    }
+  }
+
+  // ── Take the access away ──
+  const revokeAccess = async (staffId) => {
+    setMenu(null)
+    setAccessSaving(staffId)
+    try {
+      const token = await getToken()
+      const res = await fetch(`${API_BASE}/attendance/access/${staffId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok && res.status !== 404) throw new Error(data.error || 'Could not revoke access')
+      setAccess(list => list.filter(g => String(g.staffId) !== String(staffId)))
+      showToast('success', `Past-day access removed for ${staffName(staffId)}`)
+    } catch (err) {
+      showToast('error', err.message || 'Something went wrong')
+    } finally {
+      setAccessSaving(null)
+    }
   }
 
   // ── Save one day's status (status = null clears the day) ──
@@ -446,6 +553,7 @@ const Attendance = () => {
           })
           return copy
         })
+        await reloadProjectAtt() // the people they shadow change too
       }
 
       if (failedParts.length) {
@@ -538,6 +646,7 @@ const Attendance = () => {
         if (idx > -1) { const copy = [...recs]; copy[idx] = saved; return copy }
         return [...recs, saved]
       })
+      await reloadProjectAtt() // the person they shadow changes too
       showToast('success', checked
         ? `${name} marked Present on ${project.projectName} for ${monthName}`
         : `Cleared Present for ${name} on ${project.projectName}`)
@@ -631,6 +740,7 @@ const Attendance = () => {
         if (idx > -1) { const copy = [...recs]; copy[idx] = saved; return copy }
         return [...recs, saved]
       })
+      await reloadProjectAtt() // the person they shadow changes too
     } catch (err) {
       setProjectAtt(prev)
       showToast('error', err.message || 'Something went wrong')
@@ -917,6 +1027,26 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
         .proj-full { font-size: 10px; font-weight: 600; color: #16a34a; margin-top: 3px; }
         .proj-full.busy { color: #9ca3af; }
 
+        /* Past-day access button under the staff name */
+        .access-btn {
+          display: flex; align-items: center; gap: 5px; margin-top: 4px; width: fit-content; max-width: 100%;
+          font: inherit; font-size: 10.5px; font-weight: 600; color: #6b7280; background: transparent;
+          border: 1px dashed #d1d5db; border-radius: 6px; padding: 2px 7px; cursor: pointer;
+          white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: all 0.12s;
+        }
+        .access-btn:hover, .access-btn.open { color: #4338ca; border-color: #a5b4fc; background: #eef2ff; }
+        .access-btn.on { color: #b45309; background: #fffbeb; border: 1px solid #fde68a; }
+        .access-btn.on:hover, .access-btn.on.open { background: #fef3c7; border-color: #fcd34d; color: #92400e; }
+        .access-btn:disabled { opacity: 0.5; cursor: progress; }
+        .access-current { font-size: 12px; color: #92400e; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 7px 9px; margin: 0 2px 6px; line-height: 1.45; white-space: normal; }
+        .access-valid { display: flex; align-items: center; gap: 6px; padding: 4px 9px 8px; font-size: 11.5px; color: #64748b; }
+        .access-valid button {
+          font: inherit; font-size: 11.5px; font-weight: 600; border: 1px solid #e2e8f0; background: #fff; color: #475569;
+          border-radius: 999px; padding: 2px 9px; cursor: pointer;
+        }
+        .access-valid button.on { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+        .att-menu-sub { display: block; font-size: 11px; color: #94a3b8; font-weight: 500; margin-top: 1px; }
+
         .att-menu-item:disabled { opacity: 0.45; cursor: not-allowed; background: transparent; }
         .att-menu-note { font-size: 10.5px; color: #9ca3af; padding: 6px 8px 2px; line-height: 1.45; white-space: normal; }
         .att-view {
@@ -972,6 +1102,7 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
           <h2 className="att-title">Staff Attendance</h2>
           <p className="att-sub">
             Click a day to choose Present, Absent, WFH, Leave or Half Day · tick <b style={{ color: '#16a34a' }}>Full month present</b> to mark every working day at once · <b>—</b> weekend · <b style={{ color: '#4338ca' }}>★</b> holiday (click "+ Hol" on a date; click a ★ cell to mark someone who worked that holiday)
+ · <b style={{ color: '#b45309' }}>⏱</b> let someone mark their last week or this month
             {projects.length > 0 && <> · <b style={{ color: '#4338ca' }}>↳</b> project rows (<b style={{ color: '#ea580c' }}>LT</b> = late · <b>⋯</b> to fill the month or remove someone from a project)</>}
           </p>
         </div>
@@ -1129,6 +1260,27 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
                               />
                               {isBulk ? 'Saving…' : 'Full month present'}
                             </label>
+                            {(() => {
+                              const grant = accessMap[String(s._id)]
+                              const open = menu?.kind === 'access' && menu.staffId === s._id
+                              const busy = accessSaving === s._id
+                              return (
+                                <button
+                                  type="button"
+                                  data-bulk-trigger
+                                  className={`access-btn${grant ? ' on' : ''}${open ? ' open' : ''}`}
+                                  onClick={(e) => (open ? setMenu(null) : openAccessMenu(e, s._id))}
+                                  disabled={busy}
+                                  title={grant
+                                    ? `Can mark ${fmtYmd(grant.fromDate)} – ${fmtYmd(grant.toDate)} · access ends ${fmtExpiry(grant.expiresAt)}`
+                                    : 'Let this person mark past days (last week or this month)'}
+                                  aria-haspopup="menu"
+                                  aria-expanded={open}
+                                >
+                                  ⏱ {busy ? 'Saving…' : grant ? `Can mark ${fmtYmd(grant.fromDate)} – ${fmtYmd(grant.toDate)}` : 'Past-day access'}
+                                </button>
+                              )
+                            })()}
                           </td>
                           {dayList.map(day => {
                             const wknd = isWeekend(year, month, day)
@@ -1221,7 +1373,15 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
                               const meta = entry ? PROJECT_META[entry.status] : null
                               const isOpen = menu && String(menu.projectId) === String(p._id) && menu.staffId === s._id && menu.day === day
                               const loggedAt = entry?.at ? ` · logged in ${fmtClock(entry.at)}` : ''
-                              const byWho = entry ? (entry.by === 'employee' ? ' (self)' : ' (admin)') : ''
+                              // Shadow pairs share their marks on this project: show whose mark this day came from
+                              const otherId = entry && (entry.shadowBy || entry.shadowOf)
+                              const other = otherId ? staff.find(x => String(x._id) === String(otherId)) : null
+                              const otherName = other ? `${other.firstName} ${other.lastName}`.trim() : ''
+                              const byWho = entry
+                                ? (entry.shadowBy ? ` (marked by shadow ${otherName})`
+                                    : entry.shadowOf ? ` (marked by ${otherName}, whom they shadow)`
+                                    : entry.by === 'employee' ? ' (self)' : ' (admin)')
+                                : ''
                               return (
                                 <td key={day} className={`att-cell${hol ? ' holiday' : ''}${savingKey === key || isPBulk ? ' saving' : ''}`}>
                                   <button
@@ -1265,8 +1425,77 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
         </div>
       )}
 
+      {/* Past-day access menu */}
+      {menu?.kind === 'access' && (() => {
+        const grant = accessMap[String(menu.staffId)]
+        const week = accessRange('week')
+        const mon = accessRange('month')
+        const options = [
+          { scope: 'week', label: 'Last week', range: week },
+          { scope: 'month', label: 'This month', range: mon },
+        ]
+        return (
+          <div
+            ref={menuRef}
+            className="att-menu"
+            role="menu"
+            style={{ top: menu.top, left: menu.left, width: ACCESS_MENU_WIDTH }}
+          >
+            <div className="att-menu-title">{staffName(menu.staffId)} · mark past days</div>
+            {grant && (
+              <div className="access-current">
+                Can mark <b>{fmtYmd(grant.fromDate)} – {fmtYmd(grant.toDate)}</b><br />
+                Access ends {fmtExpiry(grant.expiresAt)}
+              </div>
+            )}
+            <div className="access-valid">
+              Valid for
+              {ACCESS_VALIDITY.map(n => (
+                <button key={n} type="button" className={accessDays === n ? 'on' : ''} onClick={() => setAccessDays(n)}>
+                  {n} day{n > 1 ? 's' : ''}
+                </button>
+              ))}
+            </div>
+            {options.map(o => {
+              const active = grant && grant.scope === o.scope
+              return (
+                <button
+                  key={o.scope}
+                  type="button"
+                  role="menuitem"
+                  className={`att-menu-item${active ? ' active' : ''}`}
+                  onClick={() => grantAccess(menu.staffId, o.scope)}
+                >
+                  <span className="att-chip" style={{ background: '#fffbeb', color: '#b45309', borderColor: '#fde68a' }}>
+                    {o.scope === 'week' ? '7' : 'M'}
+                  </span>
+                  <span>
+                    {grant ? (active ? `Renew: ${o.label}` : `Switch to ${o.label}`) : o.label}
+                    <span className="att-menu-sub">{fmtYmd(o.range.fromDate)} – {fmtYmd(o.range.toDate)}</span>
+                  </span>
+                </button>
+              )
+            })}
+            <div className="att-menu-note">
+              They can mark any day in the range until the access ends. Future days can never be marked.
+            </div>
+            {grant && (
+              <button
+                type="button"
+                role="menuitem"
+                className="att-menu-item att-menu-danger"
+                onClick={() => revokeAccess(menu.staffId)}
+              >
+                <span className="att-chip" style={{ background: '#fef2f2', color: '#dc2626', borderColor: '#fecaca' }}>✕</span>
+                Revoke access
+              </button>
+            )}
+          </div>
+        )
+      })()}
+
       {/* Status dropdown for the clicked day */}
-      {menu && menu.kind !== 'bulk' && (
+      {menu && menu.kind !== 'bulk' && menu.kind !== 'access' && (
         <div
           ref={menuRef}
           className="att-menu"

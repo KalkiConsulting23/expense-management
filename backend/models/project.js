@@ -70,6 +70,21 @@ const projectSchema = new mongoose.Schema({
     rate:    { type: Number, default: 0, min: 0 },
     active:  { type: Boolean, default: true },
   }],
+  // ─── Shadows ───
+  // Someone who works on a project on behalf of a billed team member, e.g. Indra shadows Deepak on BV.
+  // From `from` (to `to`, if ended), the person covered (forStaffId) and the shadow can both mark
+  // attendance on THIS project, and both of them show the better of the two marks each day
+  // (either of them Present → both Present here). Only the covered person is billed.
+  // Only this project changes — the covered person's other projects and office attendance stay their own.
+  // The shadow is not billed (not in staffRates) but is in assignedStaff so they can log in to the project.
+  shadows: [{
+    _id: false,
+    staffId:     { type: mongoose.Schema.Types.ObjectId, ref: 'Staff', required: true }, // the shadow (Indra)
+    forStaffId:  { type: mongoose.Schema.Types.ObjectId, ref: 'Staff', required: true }, // the person covered (Deepak)
+    from:        { type: Date, required: true },
+    to:          { type: Date, default: null }, // null = still shadowing
+  }],
+
   // ─── Invoicing ───
   // Remembered from the last invoice raised for this project, so the next one is pre-filled
   customerId:       { type: mongoose.Schema.Types.ObjectId, ref: 'Customer', default: null },
@@ -102,5 +117,63 @@ const projectSchema = new mongoose.Schema({
 // Fast lookup of "which projects is this staff member on?"
 projectSchema.index({ userId: 1, assignedStaff: 1 });
 
+// ─── Shadows applied to a month of project attendance ───
+// sheets: [{ projectId, staffId, year, month, days: { "5": { status, ... } } }] (plain objects)
+// Returns a copy where, for every shadow running in that month, each day on that project shows the
+// better of the two marks on BOTH people's sheets (marking either one updates both):
+//   Present > Late > Half Day > Leave > Absent > nothing  (a tie keeps each person's own mark).
+// A day taken from the shadow gets shadowBy (on the covered person's sheet); a day taken from the
+// covered person gets shadowOf (on the shadow's sheet). The covered person's sheet gets shadowedBy,
+// and the shadow's sheet gets shadowFor — it is NOT billed (the covered person is).
+const SHADOW_RANK = { present: 5, late: 4, halfday: 3, leave: 2, absent: 1 };
+const statusOf = (v) => (v && typeof v === 'object' ? v.status : v);
+const utcDay = (v) => {
+  if (!v) return null;
+  const d = new Date(v);
+  return isNaN(d) ? null : Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+};
+const applyShadows = (projects, sheets, year, month) => {
+  const out = (sheets || []).map(s => ({ ...s, days: { ...(s.days || {}) } }));
+  const find = (pid, sid) => out.find(s => String(s.projectId) === pid && String(s.staffId) === sid);
+  const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  (projects || []).forEach(p => {
+    const pid = String(p._id);
+    (p.shadows || []).forEach(sh => {
+      const from = utcDay(sh.from);
+      const to = utcDay(sh.to);
+      if (from === null) return;
+      const shadowId = String(sh.staffId);
+      const forId = String(sh.forStaffId);
+      const src = find(pid, shadowId);
+      let dst = find(pid, forId);
+      let touched = false;
+      let srcSheet = src;
+      for (let d = 1; d <= last; d++) {
+        const k = Date.UTC(year, month, d);
+        if (k < from || (to !== null && k > to)) continue;
+        touched = true;
+        const key = String(d);
+        const shadowMark = srcSheet ? srcSheet.days[key] : undefined; // the shadow's own mark
+        const ownMark = dst ? dst.days[key] : undefined;              // the covered person's own mark
+        const rs = SHADOW_RANK[statusOf(shadowMark)] || 0;
+        const ro = SHADOW_RANK[statusOf(ownMark)] || 0;
+        if (rs > ro) {        // shadow's mark is better → covered person shows it too
+          if (!dst) { dst = { projectId: p._id, staffId: sh.forStaffId, year, month, days: {} }; out.push(dst); }
+          dst.days[key] = typeof shadowMark === 'object' ? { ...shadowMark, shadowBy: shadowId } : shadowMark;
+        } else if (ro > rs) { // covered person's mark is better → shadow shows it too
+          if (!srcSheet) { srcSheet = { projectId: p._id, staffId: sh.staffId, year, month, days: {} }; out.push(srcSheet); }
+          srcSheet.days[key] = typeof ownMark === 'object' ? { ...ownMark, shadowOf: forId } : ownMark;
+        }
+      }
+      if (touched) {
+        if (dst) dst.shadowedBy = shadowId;
+        if (srcSheet) srcSheet.shadowFor = forId;
+      }
+    });
+  });
+  return out;
+};
+
 module.exports = mongoose.model('Project', projectSchema);
 module.exports.LOGIN_TIME_REGEX = LOGIN_TIME_REGEX;
+module.exports.applyShadows = applyShadows;

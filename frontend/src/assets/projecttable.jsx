@@ -92,6 +92,8 @@ function summariseAttendance(data, year, monthIndex) {
   const holidaySet = new Set((data.holidays || []).map(h => Number(h.day)));
   const byProject = {};
   (data.projectAttendance || []).forEach(sheet => {
+    // A shadow's own sheet isn't billed — the person they cover already has these days (server applies shadows)
+    if (sheet.shadowFor) return;
     const pid = String(sheet.projectId);
     const sid = String(sheet.staffId);
     const entry = byProject[pid] || (byProject[pid] = { days: 0, staff: new Set(), byStaff: {} });
@@ -118,7 +120,8 @@ function computeRow(p, monthIndex, year, att, over = {}) {
 
   // Staff on the project this month: assigned now + anyone with attendance on it
   const stats = (att && att.byProject[String(p._id)]) || { days: 0, staff: new Set(), byStaff: {} };
-  const staffIds = new Set([...(p.assignedStaff || []).map(String), ...stats.staff]);
+  const shadowIds = new Set((p.shadows || []).map(s => String(s.staffId)));
+  const staffIds = new Set([...(p.assignedStaff || []).map(String), ...stats.staff].filter(id => !shadowIds.has(id)));
   const staffCount = staffIds.size;
   const days = round2(stats.days);                  // person-days worked
   const workingDays = att ? att.workingDays : 0;
@@ -132,7 +135,7 @@ function computeRow(p, monthIndex, year, att, over = {}) {
     const rateOf = new Map(rateList.map(r => [String(r.staffId), Number(r.rate) || 0]));
     const ids = new Set([
       ...rateList.filter(r => r.active !== false).map(r => String(r.staffId)),
-      ...Object.keys(stats.byStaff || {}).filter(id => (stats.byStaff[id] || 0) > 0),
+      ...Object.keys(stats.byStaff || {}).filter(id => (stats.byStaff[id] || 0) > 0 && rateOf.has(id)),
     ]);
     staffLines = [...ids].map(id => {
       const d = round2((stats.byStaff || {})[id] || 0);
@@ -444,6 +447,22 @@ const PT_STYLES = `
   .team-rate-x:hover { color: #dc2626; background: #fef2f2; }
   .team-rate-total { display: flex; justify-content: space-between; padding: 9px 12px; background: #f8fafc; font-size: 12.5px; color: #64748b; }
   .team-rate-total b { color: #0f172a; font-variant-numeric: tabular-nums; }
+
+  /* Shadows */
+  .team-badge.shadow { background: #f5f3ff; border-color: #ddd6fe; color: #6d28d9; }
+  .pt-via { font-style: normal; color: #7c3aed; }
+  .team-sh { border: 1px solid #ede9fe; background: #faf8ff; border-radius: 12px; padding: 12px; margin-bottom: 14px; }
+  .team-sh-title { font-size: 12px; font-weight: 600; color: #5b21b6; margin-bottom: 4px; }
+  .team-sh-help { font-size: 11.5px; color: #6b7280; line-height: 1.55; margin-bottom: 10px; }
+  .team-sh-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; margin-bottom: 6px; border-radius: 9px; background: #fff; border: 1px solid #ede9fe; font-size: 12.5px; color: #334155; }
+  .team-sh-row b { color: #0f172a; font-weight: 600; }
+  .team-sh-add { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .team-sh-add select, .team-sh-add input { height: 34px; border: 1px solid #e2e8f0; border-radius: 9px; background: #fff; font: inherit; font-size: 12.5px; color: #0f172a; padding: 0 8px; min-width: 0; }
+  .team-sh-add select { flex: 1 1 120px; }
+  .team-sh-add input { flex: 0 0 132px; }
+  .team-sh-word { font-size: 12px; color: #6b7280; }
+  .team-sh-btn { height: 34px; padding: 0 14px; border: none; border-radius: 9px; background: #6d28d9; color: #fff; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+  .team-sh-btn:disabled { opacity: 0.5; }
 `;
 
 // "09:00" → "9:00 AM"
@@ -481,6 +500,20 @@ const initialStaffRates = (p) => {
   ids.forEach(id => { out[id] = each > 0 ? String(round2(each)) : ''; });
   return out;
 };
+// ─── Shadows ───
+const isoDay = (d) => { if (!d) return ''; const x = new Date(d); return isNaN(x) ? '' : x.toISOString().slice(0, 10); };
+const todayISO = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+const fmtDay = (iso) => { const [y, m, d] = String(iso || '').split('-').map(Number); return y ? `${d} ${CAL_MONTHS[m - 1]} ${y}` : ''; };
+// Shadows still running today (the ones shown and edited in the team popup)
+const runningShadows = (p) => (p.shadows || []).filter(s => !s.to || isoDay(s.to) >= todayISO())
+  .map(s => ({ staffId: String(s.staffId), forStaffId: String(s.forStaffId), from: isoDay(s.from) }));
+// Who covered this person on project p during a month (for the "via" note on their line)
+const shadowInMonth = (p, staffId, monthIndex, year) => {
+  const first = `${year}-${String(monthIndex + 1).padStart(2, '0')}-01`;
+  const last = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(new Date(year, monthIndex + 1, 0).getDate()).padStart(2, '0')}`;
+  return (p.shadows || []).find(s => String(s.forStaffId) === String(staffId) && isoDay(s.from) <= last && (!s.to || isoDay(s.to) >= first));
+};
+
 // "/month", "/day" or "/hr" for a project
 const rateUnit = (p) => ({ hourly: '/hr', daily: '/day' }[(p.projectType || 'monthly').toLowerCase()] || '/month');
 // Symbol the project's rates are entered in
@@ -544,6 +577,8 @@ const ProjectTable = () => {
   const [teamSearch, setTeamSearch] = useState('');
   const [teamSaving, setTeamSaving] = useState(false);
   const [teamError, setTeamError] = useState('');
+  const [teamShadows, setTeamShadows] = useState([]);          // [{ staffId, forStaffId, from: 'YYYY-MM-DD' }]
+  const [shadowPick, setShadowPick] = useState({ staffId: '', forStaffId: '', from: '' });
 
   const showToast = (type, msg) => {
     setToast({ type, msg });
@@ -674,12 +709,28 @@ const ProjectTable = () => {
     setTeamLateWindow(String(project.lateWindowMinutes ?? 30));
     setTeamSelected((project.assignedStaff || []).map(String));
     setTeamRates(initialStaffRates(project));
+    const sh = runningShadows(project);
+    setTeamShadows(sh);
+    // Shadows aren't billed team members — keep them out of the rates list
+    setTeamSelected((project.assignedStaff || []).map(String).filter(id => !sh.some(x => x.staffId === id)));
+    setShadowPick({ staffId: '', forStaffId: '', from: todayISO() });
     setTeamSearch('');
     setTeamError('');
   };
 
+  const addShadow = () => {
+    const { staffId, forStaffId, from } = shadowPick;
+    if (!staffId || !forStaffId) { setTeamError('Pick the shadow and the person they cover.'); return; }
+    if (staffId === forStaffId) { setTeamError("Someone can't shadow themselves."); return; }
+    setTeamShadows(list => [...list.filter(x => x.staffId !== staffId), { staffId, forStaffId, from: from || todayISO() }]);
+    setShadowPick({ staffId: '', forStaffId: '', from: todayISO() });
+    setTeamError('');
+  };
+
   const toggleTeamStaff = (id) => {
-    setTeamSelected(sel => (sel.includes(id) ? sel.filter(x => x !== id) : [...sel, id]));
+    const removing = teamSelected.includes(id);
+    setTeamSelected(sel => (removing ? sel.filter(x => x !== id) : [...sel, id]));
+    setTeamShadows(list => list.filter(x => (removing ? x.forStaffId !== id : x.staffId !== id)));
   };
 
   const saveTeam = async () => {
@@ -702,6 +753,7 @@ const ProjectTable = () => {
           loginTime: teamLoginTime,
           lateWindowMinutes: teamLateWindow === '' ? 30 : Number(teamLateWindow) || 0,
           staffRates: teamSelected.map(id => ({ staffId: id, rate: Number(teamRates[id]) || 0 })),
+          shadows: teamShadows.filter(x => teamSelected.includes(x.forStaffId) && !teamSelected.includes(x.staffId)),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -711,7 +763,7 @@ const ProjectTable = () => {
           ? {
               ...p,
               loginTime: data.loginTime, lateWindowMinutes: data.lateWindowMinutes,
-              assignedStaff: data.assignedStaff, staffRates: data.staffRates,
+              assignedStaff: data.assignedStaff, staffRates: data.staffRates, shadows: data.shadows,
               expectedAmount: data.expectedAmount, defaultDailyRate: data.defaultDailyRate, defaultHourlyRate: data.defaultHourlyRate,
             }
           : p));
@@ -1200,9 +1252,17 @@ const ProjectTable = () => {
                                       {Ico.doc} {inv.invoiceNumber}{inv.status === 'paid' ? ' · Paid' : ''}
                                     </span>
                                   )}
+                                  {runningShadows(p).length > 0 && (
+                                    <span className="team-badge shadow" title={runningShadows(p).map(x => {
+                                      const n = (id) => { const st = staffList.find(s => String(s._id) === id); return st ? staffName(st) : 'Staff'; };
+                                      return `${n(x.staffId)} shadows ${n(x.forStaffId)} from ${fmtDay(x.from)}`;
+                                    }).join('\n')} onClick={(e) => { e.stopPropagation(); openTeam(p); }}>
+                                      ⇄ {runningShadows(p).length} shadow{runningShadows(p).length !== 1 ? 's' : ''}
+                                    </span>
+                                  )}
                                   {(p.assignedStaff || []).length > 0 && (
                                     <span className="team-badge" title="Assigned staff — click to manage" onClick={(e) => { e.stopPropagation(); openTeam(p); }}>
-                                      {Ico.user} {p.assignedStaff.length}
+                                      {Ico.user} {p.assignedStaff.length - runningShadows(p).length}
                                       {p.loginTime ? (Number(p.lateWindowMinutes) === 0 ? ' · Any time' : ` · ${fmtTime12(p.loginTime)}`) : ''}
                                     </span>
                                   )}
@@ -1237,9 +1297,12 @@ const ProjectTable = () => {
                                 : r.type === 'daily'
                                   ? `${l.days}d × ${money(l.rate)}`
                                   : `${l.days}d × ${r.hoursPerDay}h × ${money(l.rate)}`;
+                              const sh = shadowInMonth(p, l.staffId, t.month, t.year);
+                              const shadowWho = sh && staffList.find(s => String(s._id) === String(sh.staffId));
                               return (
-                                <span key={l.staffId} className="pt-staff-line">
+                                <span key={l.staffId} className="pt-staff-line" title={sh ? `From ${fmtDay(isoDay(sh.from))} each day counts their own mark or ${shadowWho ? staffName(shadowWho) : 'the shadow'}'s (shadow), whichever is better` : undefined}>
                                   {who ? staffName(who) : 'Staff'}: {calc}{r.foreign ? ` = ${fmtCur(l.amount, r.currency)}` : ''}
+                                  {sh && <em className="pt-via"> · with shadow {shadowWho ? staffName(shadowWho) : ''}</em>}
                                 </span>
                               );
                             })}
@@ -1424,6 +1487,45 @@ const ProjectTable = () => {
                   <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 12 }}>No one assigned yet. Pick staff below.</div>
                 )}
 
+                {/* ─── Shadows ─── */}
+                <div className="team-sh">
+                  <div className="team-sh-title">Shadows ({teamShadows.length})</div>
+                  <div className="team-sh-help">
+                    A shadow works on this project for a team member. Both of them can mark attendance here, and both rows show the same day:
+                    if <b>either</b> is <b style={{ color: '#16a34a' }}>Present</b>, the person is Present on {teamProject.projectName}.
+                    The person's other projects don't change, and the shadow isn't billed.
+                  </div>
+                  {teamShadows.map(x => {
+                    const n = (id) => { const st = staffList.find(s => String(s._id) === id); return st ? staffName(st) : 'Staff'; };
+                    return (
+                      <div key={x.staffId} className="team-sh-row">
+                        <span><b>{n(x.staffId)}</b> shadows <b>{n(x.forStaffId)}</b> · from {fmtDay(x.from)}</span>
+                        <button type="button" className="team-rate-x" aria-label={`Stop ${n(x.staffId)} shadowing`} title="Stop shadowing (months already worked stay as they are)"
+                          onClick={() => setTeamShadows(list => list.filter(y => y.staffId !== x.staffId))} disabled={teamSaving}>×</button>
+                      </div>
+                    );
+                  })}
+                  {teamSelected.length > 0 ? (
+                    <div className="team-sh-add">
+                      <select value={shadowPick.staffId} onChange={e => setShadowPick(v => ({ ...v, staffId: e.target.value }))} disabled={teamSaving} aria-label="Shadow">
+                        <option value="">Shadow…</option>
+                        {staffList.filter(st => !teamSelected.includes(String(st._id))).map(st => (
+                          <option key={st._id} value={String(st._id)}>{staffName(st)}</option>
+                        ))}
+                      </select>
+                      <span className="team-sh-word">shadows</span>
+                      <select value={shadowPick.forStaffId} onChange={e => setShadowPick(v => ({ ...v, forStaffId: e.target.value }))} disabled={teamSaving} aria-label="Person covered">
+                        <option value="">Team member…</option>
+                        {selectedStaff.map(st => <option key={st._id} value={String(st._id)}>{staffName(st)}</option>)}
+                      </select>
+                      <input type="date" value={shadowPick.from} onChange={e => setShadowPick(v => ({ ...v, from: e.target.value }))} disabled={teamSaving} aria-label="From" title="Shadowing starts on" />
+                      <button type="button" className="team-sh-btn" onClick={addShadow} disabled={teamSaving}>Add</button>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 12, color: '#9ca3af' }}>Assign a team member first, then add who shadows them.</div>
+                  )}
+                </div>
+
                 <input
                   className="team-search"
                   placeholder="Search staff…"
@@ -1442,7 +1544,7 @@ const ProjectTable = () => {
                         <input type="checkbox" checked={teamSelected.includes(id)} onChange={() => toggleTeamStaff(id)} disabled={teamSaving} />
                         <div style={{ minWidth: 0 }}>
                           <div>{staffName(s)}</div>
-                          <div className="meta">{[s.employeeId, s.designation].filter(Boolean).join(' · ')}</div>
+                          <div className="meta">{[s.employeeId, s.designation, teamShadows.some(x => x.staffId === id) && 'shadow (not billed)'].filter(Boolean).join(' · ')}</div>
                         </div>
                       </label>
                     );

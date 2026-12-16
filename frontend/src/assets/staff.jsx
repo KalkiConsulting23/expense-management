@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useLocation } from 'react-router-dom'
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:5000/api'
 
@@ -401,6 +401,46 @@ const STF_STYLES = `
     .stf-foot-btns .stf-btn { flex: 1; }
   }
 
+  /* ─── Tabs: Staff directory / Monthly payroll ─── */
+  .stf-tabs { display: inline-flex; gap: 4px; padding: 4px; margin: -8px 0 22px; background: #eef2ff; border: 1px solid #e0e7ff; border-radius: 12px; }
+  .stf-tabs button { height: 36px; padding: 0 16px; border: none; border-radius: 9px; background: transparent; font-family: inherit; font-size: 14px; font-weight: 600; color: #4338ca; cursor: pointer; white-space: nowrap; }
+  .stf-tabs button.on { background: #fff; color: #0f172a; box-shadow: 0 1px 3px rgba(15,23,42,0.12); }
+
+  /* ─── Monthly payroll ─── */
+  .stf-pr-bar { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin-bottom: 18px; padding: 18px 22px; border-radius: 18px; color: #fff; background: linear-gradient(90deg, #312e81 0%, #3730a3 50%, #1e1b4b 100%); box-shadow: 0 12px 30px rgba(30,27,75,0.18); }
+  .stf-pr-month { display: flex; align-items: center; gap: 8px; }
+  .stf-pr-month .stf-btn.small { font-size: 18px; width: 38px; padding: 0; height: 42px; }
+  .stf-pr-month .stf-select { min-width: 170px; font-weight: 600; }
+  .stf-pr-stats { display: flex; gap: clamp(16px, 3vw, 40px); flex-wrap: wrap; }
+  .stf-pr-stats > div { display: flex; flex-direction: column; min-width: 0; }
+  .stf-pr-stats span { font-size: 11.5px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; color: #c7d2fe; }
+  .stf-pr-stats b { font-size: clamp(18px, 1.8vw, 24px); font-weight: 800; margin-top: 3px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .stf-pr-stats b.ok { color: #6ee7b7; }
+  .stf-pr-stats b.warn { color: #fcd34d; }
+  .stf-pr-stats i { font-style: normal; font-size: 12.5px; color: #a5b4fc; margin-top: 2px; }
+  .stf-pr-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  .stf-pr-date { display: inline-flex; align-items: center; gap: 8px; height: 42px; padding: 0 10px 0 12px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; font-size: 13px; color: #64748b; }
+  .stf-pr-date input { border: none; outline: none; font-family: inherit; font-size: 13.5px; color: #0f172a; background: transparent; }
+  .stf-pr-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .stf-pill.pr-pending { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+  .stf-pr-total td { background: #f8fafc; font-weight: 600; color: #0f172a; border-bottom: none; }
+  .stf-pr-modal { max-width: 760px; }
+  .stf-pr-calc { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 20px; padding: 14px 16px; border-radius: 12px; background: #eef2ff; border: 1px solid #e0e7ff; font-size: 13.5px; color: #475569; }
+  .stf-pr-calc .net { margin-left: auto; font-size: 15px; color: #0f172a; }
+  .stf-pr-calc .net b { font-size: 18px; color: #4338ca; }
+  @media (max-width: 640px) {
+    .stf-tabs { display: flex; margin: 0 0 18px; }
+    .stf-tabs button { flex: 1; }
+    .stf-pr-bar { padding: 16px; border-radius: 12px; }
+    .stf-pr-month { width: 100%; }
+    .stf-pr-month .stf-select-wrap { flex: 1; }
+    .stf-pr-month .stf-select { width: 100%; max-width: none; }
+    .stf-pr-tools .stf-search { flex: 1 1 100%; }
+    .stf-pr-tools .stf-controls-right { width: 100%; }
+    .stf-pr-calc .net { margin-left: 0; width: 100%; }
+    .stf-pr-modal .stf-field[style] { grid-column: 1 / -1 !important; }
+  }
+
   /* ═════════ MOBILE VIEW (phones only, ≤ 640px) — laptop layout is untouched ═════════ */
   .stf-page.stf-m-page { background: #f8f9ff; padding: 20px 16px 96px; }
   .stf-m-h { font-family: 'Plus Jakarta Sans', 'Inter', sans-serif; }
@@ -509,8 +549,400 @@ const useIsMobile = () => {
   return isMobile
 }
 
+// ═════════════════════════════════════════════════════════════
+//  MONTHLY PAYROLL  (tab on the Staff page)
+//  One row per person for the chosen month. Rows start from the staff member's
+//  salary (calendar days, joined / left mid-month counted) and are saved once you
+//  edit them or mark them paid. Saved months keep their figures even if the salary changes later.
+// ═════════════════════════════════════════════════════════════
+const PR_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const prMoney = (n) => '₹' + (Number(n) || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })
+const prToday = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
+const prDate = (iso) => {
+  if (!iso) return ''
+  const [y, m, d] = String(iso).split('-').map(Number)
+  return y && m && d ? `${String(d).padStart(2, '0')} ${PR_MONTHS[m - 1].slice(0, 3)} ${y}` : iso
+}
+const prNet = (f) => {
+  const salary = Math.max(0, Number(f.salary) || 0)
+  const eligible = Number(f.eligibleDays) || 0
+  const lop = Math.min(Math.max(0, Number(f.lopDays) || 0), eligible)
+  const paidDays = Math.round((eligible - lop) * 100) / 100
+  const earned = f.daysInMonth > 0 ? Math.round(salary * paidDays / f.daysInMonth * 100) / 100 : 0
+  const net = Math.round((earned + Math.max(0, Number(f.bonus) || 0) - Math.max(0, Number(f.deductions) || 0)) * 100) / 100
+  return { paidDays, earned, net }
+}
+const PR_MODES = ['Bank Transfer', 'UPI', 'Cash', 'Cheque']
+
+const Avatar = ({ r, size = 36 }) => {
+  const c = avatarColor(r)
+  return (
+    <span className="stf-avatar" style={{ width: size, height: size, background: c.bg, borderColor: c.border, color: c.text, fontSize: size > 40 ? 15 : 12.5 }}>
+      {initialsOf(r)}
+    </span>
+  )
+}
+
+const PayrollPanel = ({ isMobile }) => {
+  const now = new Date()
+  const [ym, setYm] = useState({ y: now.getFullYear(), m: now.getMonth() })
+  const [rows, setRows] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState('all')
+  const [busy, setBusy] = useState('')
+  const [edit, setEdit] = useState(null) // { row, form }
+  const [editErr, setEditErr] = useState('')
+  const [bulkDate, setBulkDate] = useState(prToday())
+  const [toast, setToast] = useState('')
+  const say = (t) => { setToast(t); setTimeout(() => setToast(''), 2500) }
+
+  const load = async () => {
+    setLoading(true); setError('')
+    try {
+      const res = await fetch(`${API_BASE}/staff/payroll/month?year=${ym.y}&month=${ym.m}`)
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(res.status === 404 ? 'The server does not have payroll yet — replace routes/staffRoutes.js and models/staff.js and restart it' : (data.message || 'Could not load payroll'))
+      setRows(Array.isArray(data.rows) ? data.rows : [])
+    } catch (err) { setError(err.message === 'Failed to fetch' ? 'Could not reach the server' : err.message) } finally { setLoading(false) }
+  }
+  useEffect(() => { load() }, [ym.y, ym.m]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const shift = (d) => setYm(({ y, m }) => { const k = y * 12 + m + d; return { y: Math.floor(k / 12), m: k % 12 } })
+  // Month picker: the last 24 months and the next 2
+  const monthChoices = useMemo(() => {
+    const base = now.getFullYear() * 12 + now.getMonth()
+    const list = []
+    for (let k = base + 2; k >= base - 24; k--) list.push({ y: Math.floor(k / 12), m: k % 12 })
+    if (!list.some(o => o.y === ym.y && o.m === ym.m)) list.push(ym)
+    return list
+  }, [ym]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const shown = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return rows.filter(r => (status === 'all' || r.status === status) &&
+      (!q || [r.name, r.employeeId, r.designation, r.department].filter(Boolean).join(' ').toLowerCase().includes(q)))
+  }, [rows, search, status])
+
+  const totals = useMemo(() => {
+    const t = { count: rows.length, net: 0, paid: 0, paidCount: 0, pending: 0, pendingCount: 0, deductions: 0, bonus: 0 }
+    rows.forEach(r => {
+      t.net += r.netPay; t.deductions += r.deductions || 0; t.bonus += r.bonus || 0
+      if (r.status === 'paid') { t.paid += r.netPay; t.paidCount++ } else { t.pending += r.netPay; t.pendingCount++ }
+    })
+    return t
+  }, [rows])
+  const monthName = `${PR_MONTHS[ym.m]} ${ym.y}`
+
+  const putRow = (row) => setRows(rs => rs.map(r => (r.staffId === row.staffId ? row : r)))
+  const save = async (row, body) => {
+    const res = await fetch(`${API_BASE}/staff/payroll/${row.staffId}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ year: ym.y, month: ym.m, ...body }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.message || 'Could not save')
+    putRow(data.row)
+    return data.row
+  }
+  const togglePaid = async (row) => {
+    setBusy(row.staffId)
+    try {
+      const r = await save(row, row.status === 'paid' ? { status: 'pending' } : { status: 'paid', paidDate: bulkDate || prToday() })
+      say(r.status === 'paid' ? `${r.name} marked paid` : `${r.name} marked pending`)
+    } catch (err) { say(err.message) } finally { setBusy('') }
+  }
+  const payAll = async () => {
+    const ids = shown.filter(r => r.status !== 'paid' && r.netPay > 0).map(r => r.staffId)
+    if (!ids.length) return
+    if (!window.confirm(`Mark ${ids.length} salar${ids.length === 1 ? 'y' : 'ies'} for ${monthName} as paid on ${prDate(bulkDate || prToday())}?`)) return
+    setBusy('all')
+    try {
+      const res = await fetch(`${API_BASE}/staff/payroll-month/pay`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ year: ym.y, month: ym.m, paidDate: bulkDate || prToday(), ids }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.message || 'Could not mark as paid')
+      ;(data.rows || []).forEach(putRow)
+      say(`${ids.length} marked paid`)
+    } catch (err) { say(err.message) } finally { setBusy('') }
+  }
+
+  const openEdit = (row) => {
+    setEditErr('')
+    setEdit({ row, form: {
+      salary: String(row.salary ?? ''), lopDays: String(row.lopDays || 0), bonus: String(row.bonus || 0), deductions: String(row.deductions || 0),
+      deductionNote: row.deductionNote || '', paymentMode: row.paymentMode || row.defaultPaymentMode || '', status: row.status,
+      paidDate: row.paidDate || prToday(), note: row.note || '',
+    } })
+  }
+  const setF = (k, v) => setEdit(e => ({ ...e, form: { ...e.form, [k]: v } }))
+  const submitEdit = async (ev) => {
+    ev.preventDefault()
+    const { row, form } = edit
+    if (prNet({ ...row, ...form }).net < 0) { setEditErr('Deductions are more than the pay for the month.'); return }
+    setBusy(row.staffId); setEditErr('')
+    try {
+      await save(row, { ...form, paidDate: form.status === 'paid' ? form.paidDate : '' })
+      setEdit(null); say(`${row.name} — ${monthName} saved`)
+    } catch (err) { setEditErr(err.message) } finally { setBusy('') }
+  }
+  const resetRow = async () => {
+    const { row } = edit
+    if (!window.confirm(`Clear the saved ${monthName} figures for ${row.name} and start again from the salary?`)) return
+    setBusy(row.staffId)
+    try {
+      const res = await fetch(`${API_BASE}/staff/payroll/${row.staffId}?year=${ym.y}&month=${ym.m}`, { method: 'DELETE' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.message || 'Could not reset')
+      putRow(data.row); setEdit(null); say('Reset to the salary')
+    } catch (err) { setEditErr(err.message) } finally { setBusy('') }
+  }
+
+  const exportCSV = () => {
+    const esc = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s }
+    const head = ['Employee ID', 'Name', 'Designation', 'Monthly Salary', 'Days in Month', 'Days on Payroll', 'LOP Days', 'Paid Days', 'Earned', 'Bonus', 'Deductions', 'Deduction Note', 'Net Pay', 'Status', 'Paid On', 'Payment Mode', 'Bank', 'Account No.', 'IFSC']
+    const lines = [head.join(',')]
+    shown.forEach(r => lines.push([r.employeeId, r.name, r.designation, r.salary, r.daysInMonth, r.eligibleDays, r.lopDays, r.paidDays, r.earned, r.bonus, r.deductions, r.deductionNote, r.netPay,
+      r.status === 'paid' ? 'Paid' : 'Pending', r.paidDate, r.paymentMode, r.bankName, r.accountNumber, r.ifscCode].map(esc).join(',')))
+    const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a'); a.href = url; a.download = `Payroll_${PR_MONTHS[ym.m]}_${ym.y}.csv`; a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const pendingShown = shown.filter(r => r.status !== 'paid' && r.netPay > 0).length
+  const daysText = (r) => `${r.paidDays} / ${r.daysInMonth}`
+  const daysSub = (r) => [r.eligibleDays < r.daysInMonth ? `on payroll ${r.eligibleDays} days` : '', r.lopDays > 0 ? `${r.lopDays} LOP` : ''].filter(Boolean).join(' · ')
+  const StatusPill = ({ r }) => (
+    <span className={`stf-pill ${r.status === 'paid' ? 'active' : 'pr-pending'}`}><span className="dot" />{r.status === 'paid' ? 'Paid' : 'Pending'}</span>
+  )
+  const live = edit ? prNet({ ...edit.row, ...edit.form }) : null
+
+  return (
+    <div className="stf-pr">
+      {/* Month + summary */}
+      <div className="stf-pr-bar">
+        <div className="stf-pr-month">
+          <button className="stf-btn ghost small" onClick={() => shift(-1)} aria-label="Previous month">‹</button>
+          <div className="stf-select-wrap">
+            <select className="stf-select" value={`${ym.y}-${ym.m}`} onChange={e => { const [y, m] = e.target.value.split('-').map(Number); setYm({ y, m }) }} aria-label="Payroll month">
+              {monthChoices.map(o => <option key={`${o.y}-${o.m}`} value={`${o.y}-${o.m}`}>{PR_MONTHS[o.m]} {o.y}</option>)}
+            </select>
+            <span className="caret">{Icon.down}</span>
+          </div>
+          <button className="stf-btn ghost small" onClick={() => shift(1)} aria-label="Next month">›</button>
+        </div>
+        <div className="stf-pr-stats">
+          <div><span>Net payable</span><b>{prMoney(totals.net)}</b><i>{totals.count} staff</i></div>
+          <div><span>Paid</span><b className="ok">{prMoney(totals.paid)}</b><i>{totals.paidCount} of {totals.count}</i></div>
+          <div><span>Pending</span><b className="warn">{prMoney(totals.pending)}</b><i>{totals.pendingCount} to pay</i></div>
+          {!isMobile && <div><span>Bonus / Deductions</span><b>{prMoney(totals.bonus)} / {prMoney(totals.deductions)}</b><i>{monthName}</i></div>}
+        </div>
+      </div>
+
+      {/* Tools */}
+      <div className="stf-pr-tools">
+        <div className="stf-search">
+          <span className="ico">{Icon.search}</span>
+          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search name, ID, designation…" aria-label="Search payroll" />
+          {search && <button className="clear" onClick={() => setSearch('')} aria-label="Clear search">×</button>}
+        </div>
+        <div className="stf-controls-right">
+          <div className="stf-select-wrap">
+            <select className="stf-select" value={status} onChange={e => setStatus(e.target.value)} aria-label="Filter by payment status">
+              <option value="all">Status: All</option>
+              <option value="pending">Status: Pending</option>
+              <option value="paid">Status: Paid</option>
+            </select>
+            <span className="caret">{Icon.down}</span>
+          </div>
+          <label className="stf-pr-date" title="Date used when marking salaries paid">
+            Paid on <input type="date" value={bulkDate} onChange={e => setBulkDate(e.target.value)} />
+          </label>
+          <button className="stf-btn primary small" onClick={payAll} disabled={!pendingShown || busy === 'all'}>
+            {busy === 'all' ? 'Saving…' : `Mark ${pendingShown || ''} paid`.replace('  ', ' ')}
+          </button>
+          <button className="stf-btn ghost small" onClick={exportCSV} disabled={!shown.length}>{Icon.dl} CSV</button>
+        </div>
+      </div>
+
+      <div className={isMobile ? '' : 'stf-card'}>
+        {!isMobile && (
+          <div className="stf-card-head">
+            <div className="stf-card-title">{Icon.doc} {monthName} • Monthly Payroll</div>
+            <div className="stf-card-meta">{shown.length} of {rows.length} staff</div>
+          </div>
+        )}
+        {loading ? <div className={`stf-state${isMobile ? ' stf-m-state' : ''}`}><span className="stf-spin" /> Loading payroll…</div>
+          : error ? <div className={`stf-state stf-err${isMobile ? ' stf-m-state' : ''}`}>{error} <button className="stf-btn ghost small" onClick={load}>Try again</button></div>
+          : rows.length === 0 ? <div className={`stf-state${isMobile ? ' stf-m-state' : ''}`}>No staff on the payroll in {monthName}. Staff show here from their date of joining, with the salary from their staff details.</div>
+          : shown.length === 0 ? <div className={`stf-state${isMobile ? ' stf-m-state' : ''}`}>No one matches. <button className="stf-link" onClick={() => { setSearch(''); setStatus('all') }}>Clear filters</button></div>
+          : isMobile ? (
+            <div className="stf-m-list">
+              {shown.map(r => (
+                <article key={r.staffId} className="stf-m-card">
+                  <div className="stf-m-top">
+                    <div className="stf-m-who">
+                      <span className="stf-m-avatar stf-m-h">{initialsOf({ firstName: r.name })}</span>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="stf-m-name-row"><span className="stf-m-name stf-m-h">{r.name}</span>{r.employeeId && <span className="stf-m-id">{r.employeeId}</span>}</div>
+                        <div className="stf-m-role">{r.designation || '—'}</div>
+                      </div>
+                    </div>
+                    <StatusPill r={r} />
+                  </div>
+                  <div className="stf-m-rows">
+                    <div className="stf-m-row"><span className="k">Salary</span><span className="v">{prMoney(r.salary)}</span></div>
+                    <div className="stf-m-row"><span className="k">Paid days</span><span className="v">{daysText(r)}{daysSub(r) ? ` · ${daysSub(r)}` : ''}</span></div>
+                    {(r.bonus > 0 || r.deductions > 0) && <div className="stf-m-row"><span className="k">Bonus / Deductions</span><span className="v">+{prMoney(r.bonus)} / −{prMoney(r.deductions)}</span></div>}
+                    <div className="stf-m-row"><span className="k">Net pay</span><span className="v" style={{ fontWeight: 700 }}>{prMoney(r.netPay)}</span></div>
+                    {r.status === 'paid' && <div className="stf-m-row"><span className="k">Paid on</span><span className="v">{prDate(r.paidDate)}{r.paymentMode ? ` · ${r.paymentMode}` : ''}</span></div>}
+                  </div>
+                  <div className="stf-m-foot">
+                    <button className="stf-link" onClick={() => openEdit(r)}>Edit</button>
+                    <button className={`stf-m-btn ${r.status === 'paid' ? 'ghost' : 'dark'}`} onClick={() => togglePaid(r)} disabled={busy === r.staffId}>
+                      {busy === r.staffId ? '…' : r.status === 'paid' ? 'Mark pending' : 'Mark paid'}
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <div className="stf-table-wrap">
+              <table className="stf-table">
+                <thead>
+                  <tr>
+                    <th className="num">#</th><th>Employee</th><th className="right">Salary</th><th>Paid days</th>
+                    <th className="right">Bonus</th><th className="right">Deductions</th><th className="right">Net pay</th><th>Status</th><th className="right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((r, i) => (
+                    <tr key={r.staffId}>
+                      <td className="num">{i + 1}</td>
+                      <td>
+                        <div className="stf-person">
+                          <Avatar r={{ firstName: r.name }} />
+                          <div style={{ minWidth: 0 }}>
+                            <div className="stf-name">{r.name}</div>
+                            <div className="stf-sub">{[r.employeeId, r.designation].filter(Boolean).join(' · ') || '—'}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="right stf-pr-num">{prMoney(r.salary)}</td>
+                      <td>
+                        <div className="stf-pr-num">{daysText(r)}</div>
+                        {daysSub(r) && <div className="stf-sub">{daysSub(r)}</div>}
+                      </td>
+                      <td className="right stf-pr-num">{r.bonus > 0 ? '+' + prMoney(r.bonus) : <span className="stf-muted">—</span>}</td>
+                      <td className="right stf-pr-num" title={r.deductionNote || ''}>
+                        {r.deductions > 0 ? '−' + prMoney(r.deductions) : <span className="stf-muted">—</span>}
+                        {r.deductionNote && <div className="stf-sub">{r.deductionNote}</div>}
+                      </td>
+                      <td className="right stf-pr-num"><b>{prMoney(r.netPay)}</b></td>
+                      <td>
+                        <StatusPill r={r} />
+                        {r.status === 'paid' && <div className="stf-sub">{prDate(r.paidDate)}{r.paymentMode ? ` · ${r.paymentMode}` : ''}</div>}
+                      </td>
+                      <td className="right">
+                        <div className="stf-actions" style={{ gap: 6 }}>
+                          <button className="stf-btn ghost small" onClick={() => openEdit(r)}>{Icon.edit} Edit</button>
+                          <button className={`stf-btn small ${r.status === 'paid' ? 'ghost' : 'primary'}`} onClick={() => togglePaid(r)} disabled={busy === r.staffId}>
+                            {busy === r.staffId ? '…' : r.status === 'paid' ? 'Mark pending' : 'Mark paid'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="stf-pr-total">
+                    <td className="num" />
+                    <td>Total · {shown.length} staff</td>
+                    <td className="right stf-pr-num">{prMoney(shown.reduce((s, r) => s + (r.salary || 0), 0))}</td>
+                    <td />
+                    <td className="right stf-pr-num">{prMoney(shown.reduce((s, r) => s + (r.bonus || 0), 0))}</td>
+                    <td className="right stf-pr-num">{prMoney(shown.reduce((s, r) => s + (r.deductions || 0), 0))}</td>
+                    <td className="right stf-pr-num"><b>{prMoney(shown.reduce((s, r) => s + (r.netPay || 0), 0))}</b></td>
+                    <td colSpan={2} />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+      </div>
+
+      {edit && (
+        <div className="stf-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) setEdit(null) }}>
+          <form className="stf-modal stf-pr-modal" onSubmit={submitEdit} role="dialog" aria-modal="true" aria-labelledby="stf-pr-title">
+            <div className="stf-modal-head">
+              <div style={{ minWidth: 0 }}>
+                <div className="stf-crumb small"><span className="dot" />Payroll · {monthName}</div>
+                <div className="stf-modal-title" id="stf-pr-title">{edit.row.name}</div>
+                <div className="stf-modal-sub">{[edit.row.employeeId, edit.row.designation].filter(Boolean).join(' · ')} · {edit.row.eligibleDays} of {edit.row.daysInMonth} days on the payroll</div>
+              </div>
+              <button type="button" className="stf-x" aria-label="Close" onClick={() => setEdit(null)}>×</button>
+            </div>
+            <div className="stf-modal-body">
+              <div className="stf-section">
+                <div className="stf-section-title">Pay</div>
+                <div className="stf-form-grid">
+                  <div className="stf-field"><label htmlFor="pr-salary">Monthly salary (₹)</label><input id="pr-salary" className="stf-input" type="number" min="0" step="any" value={edit.form.salary} onChange={e => setF('salary', e.target.value)} /></div>
+                  <div className="stf-field"><label htmlFor="pr-lop">Unpaid leave (LOP days)</label><input id="pr-lop" className="stf-input" type="number" min="0" max={edit.row.eligibleDays} step="0.5" value={edit.form.lopDays} onChange={e => setF('lopDays', e.target.value)} /></div>
+                  <div className="stf-field"><label htmlFor="pr-bonus">Bonus / allowances (₹)</label><input id="pr-bonus" className="stf-input" type="number" min="0" step="any" value={edit.form.bonus} onChange={e => setF('bonus', e.target.value)} /></div>
+                  <div className="stf-field"><label htmlFor="pr-ded">Deductions (₹)</label><input id="pr-ded" className="stf-input" type="number" min="0" step="any" value={edit.form.deductions} onChange={e => setF('deductions', e.target.value)} /></div>
+                  <div className="stf-field" style={{ gridColumn: 'span 2' }}><label htmlFor="pr-dednote">Deduction details</label><input id="pr-dednote" className="stf-input" placeholder="e.g. PF ₹1,800 + TDS ₹2,000" value={edit.form.deductionNote} onChange={e => setF('deductionNote', e.target.value)} /></div>
+                </div>
+              </div>
+              <div className="stf-section">
+                <div className="stf-section-title">Payment</div>
+                <div className="stf-form-grid">
+                  <div className="stf-field">
+                    <label htmlFor="pr-status">Status</label>
+                    <select id="pr-status" className="stf-input" value={edit.form.status} onChange={e => setF('status', e.target.value)}>
+                      <option value="pending">Pending</option><option value="paid">Paid</option>
+                    </select>
+                  </div>
+                  <div className="stf-field"><label htmlFor="pr-date">Paid on</label><input id="pr-date" className="stf-input" type="date" value={edit.form.paidDate} disabled={edit.form.status !== 'paid'} onChange={e => setF('paidDate', e.target.value)} /></div>
+                  <div className="stf-field">
+                    <label htmlFor="pr-mode">Payment mode</label>
+                    <input id="pr-mode" className="stf-input" list="pr-mode-list" value={edit.form.paymentMode} onChange={e => setF('paymentMode', e.target.value)} />
+                    <datalist id="pr-mode-list">{PR_MODES.map(m => <option key={m} value={m} />)}</datalist>
+                  </div>
+                  <div className="stf-field wide"><label htmlFor="pr-note">Note</label><input id="pr-note" className="stf-input" value={edit.form.note} onChange={e => setF('note', e.target.value)} /></div>
+                </div>
+              </div>
+              <div className="stf-pr-calc">
+                <span>{prMoney(edit.form.salary)} × {live.paidDays} ÷ {edit.row.daysInMonth} days = <b>{prMoney(live.earned)}</b></span>
+                <span>+ bonus {prMoney(edit.form.bonus)} − deductions {prMoney(edit.form.deductions)}</span>
+                <span className="net">Net pay <b>{prMoney(live.net)}</b></span>
+              </div>
+              {editErr && <div className="stf-save-err">{editErr}</div>}
+            </div>
+            <div className="stf-modal-foot">
+              <div>{edit.row.saved && <button type="button" className="stf-link" onClick={resetRow} disabled={!!busy}>Reset to salary</button>}</div>
+              <div className="stf-foot-btns">
+                <button type="button" className="stf-btn ghost" onClick={() => setEdit(null)} disabled={!!busy}>Cancel</button>
+                <button type="submit" className="stf-btn primary" disabled={!!busy}>{busy ? 'Saving…' : 'Save'}</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+      {toast && <div className="stf-toast">{toast}</div>}
+    </div>
+  )
+}
+
 const Staff = () => {
   const navigate = useNavigate()
+  const location = useLocation()
+  // Tab: 'directory' (staff list) or 'payroll' (monthly payroll) — the navbar's "Staff Payroll" opens the payroll tab
+  const tab = location.state && location.state.staffTab === 'payroll' ? 'payroll' : 'directory'
+  const setTab = (t) => navigate('/staff', { replace: true, state: { staffTab: t } })
   const isMobile = useIsMobile()
   const [records, setRecords] = useState([])
   const [loading, setLoading] = useState(true)
@@ -813,14 +1245,6 @@ const Staff = () => {
       </span>
     )
   }
-  const Avatar = ({ r, size = 36 }) => {
-    const c = avatarColor(r)
-    return (
-      <span className="stf-avatar" style={{ width: size, height: size, background: c.bg, borderColor: c.border, color: c.text, fontSize: size > 40 ? 15 : 12.5 }}>
-        {initialsOf(r)}
-      </span>
-    )
-  }
   const RowActions = ({ r }) => (
     <div className="stf-actions">
       <button className="stf-icon-btn" title="Edit staff" onClick={(e) => { e.stopPropagation(); openEdit(r) }}>{Icon.edit}</button>
@@ -856,6 +1280,11 @@ const Staff = () => {
         </div>
       </div>
 
+      <div className="stf-tabs" role="tablist" aria-label="Staff sections">
+        <button role="tab" aria-selected={tab === 'directory'} className={tab === 'directory' ? 'on' : ''} onClick={() => setTab('directory')}>Staff Directory</button>
+        <button role="tab" aria-selected={tab === 'payroll'} className={tab === 'payroll' ? 'on' : ''} onClick={() => setTab('payroll')}>Monthly Payroll</button>
+      </div>
+      {tab === 'payroll' ? <PayrollPanel isMobile /> : (<>
       <div className="stf-m-strip">
         <div className="stf-m-strip-text">
           <b>{kpi.total} Member{kpi.total !== 1 ? 's' : ''}</b>
@@ -952,6 +1381,7 @@ const Staff = () => {
           <button className="stf-page-btn" disabled={safePage >= pageCount} onClick={() => setPage(safePage + 1)}>Next</button>
         </div>
       )}
+      </>)}
     </>
   )
 
@@ -983,6 +1413,12 @@ const Staff = () => {
         </div>
       </div>
 
+      <div className="stf-tabs" role="tablist" aria-label="Staff sections">
+        <button role="tab" aria-selected={tab === 'directory'} className={tab === 'directory' ? 'on' : ''} onClick={() => setTab('directory')}>Staff Directory</button>
+        <button role="tab" aria-selected={tab === 'payroll'} className={tab === 'payroll' ? 'on' : ''} onClick={() => setTab('payroll')}>Monthly Payroll</button>
+      </div>
+
+      {tab === 'payroll' ? <PayrollPanel isMobile={false} /> : (<>
       {/* ─── KPI banner ─── */}
       <div className="stf-kpi">
         <div className="stf-kpi-glow" />
@@ -1177,6 +1613,7 @@ const Staff = () => {
           </div>
         )}
       </div>
+      </>)}
 
       </>)}
 

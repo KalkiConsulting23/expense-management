@@ -5,6 +5,7 @@ const staffRouter = express.Router() // staff's own routes → mounted at /api (
 const Attendance = require('../models/attendance')
 const Holiday = require('../models/holiday')
 const Project = require('../models/project')
+const { applyShadows } = require('../models/project')
 const ProjectAttendance = require('../models/projectAttendance')
 const { PROJECT_STATUSES, projectDaysToObject } = require('../models/projectAttendance')
 const { getAuth, clerkClient } = require('@clerk/express')
@@ -52,13 +53,14 @@ const projectsForMonth = (userId, year, month) => {
     userId,
     startDate: { $lte: monthEnd },
     endDate: { $gte: monthStart },
-  }).select('projectName loginTime lateWindowMinutes assignedStaff startDate endDate')
+  }).select('projectName loginTime lateWindowMinutes assignedStaff startDate endDate shadows')
 }
 
 // ─── GET attendance for a whole month (all staff) ───
 // Returns { attendance, holidays, projects, projectAttendance } for the given year/month.
 //   projects          → projects with assigned staff active in this month
 //   projectAttendance → project sheets ({ staffId, projectId, days: { day: { status, at, by } } })
+//   Shadows: while Indra shadows Deepak on a project, Deepak's days on THAT project are Indra's days.
 router.get('/month', async (req, res) => {
   try {
     const { userId } = getAuth(req)
@@ -79,7 +81,8 @@ router.get('/month', async (req, res) => {
       attendance: attendance.map(toClient),
       holidays,
       projects,
-      projectAttendance: projectAttendance.map(projectToClient),
+      // Shadows: the person covered gets the shadow's days on that project (see models/project.js)
+      projectAttendance: applyShadows(projects, projectAttendance.map(projectToClient), year, month),
       access, // active backdate-access grants (not tied to the month shown)
     })
   } catch (err) {

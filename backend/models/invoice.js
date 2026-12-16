@@ -79,8 +79,11 @@ const invoiceSchema = new mongoose.Schema(
     seller: { type: mongoose.Schema.Types.Mixed, default: {} }, // copy of the company (no logo)
     buyer: { type: mongoose.Schema.Types.Mixed, default: {} },  // copy of the customer
 
-    status: { type: String, enum: ['issued', 'paid', 'cancelled'], default: 'issued' },
+    // draft = raised automatically at month end, waiting for you to confirm (it gets its number then)
+    status: { type: String, enum: ['draft', 'issued', 'paid', 'cancelled'], default: 'issued' },
     template: { type: String, enum: TEMPLATES, default: 'modern' }, // which design the invoice prints in
+    // Month-end draft still following the attendance sheet (recalculated until you edit or confirm it)
+    autoLines: { type: Boolean, default: false },
   },
   { timestamps: true }
 )
