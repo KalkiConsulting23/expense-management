@@ -80,8 +80,9 @@ const readCustomer = async (userId, body) => {
 // ─── Staff rates ───
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-// Body staffRates [{ staffId, rate }] → valid, unique staff of this admin with a rate ≥ 0.
-// Returns { error } or { values: [{ staffId, rate }] } in the order they were picked.
+// Body staffRates [{ staffId, rate, cost? }] → valid, unique staff of this admin with a rate ≥ 0.
+// cost = what you pay them on this project (₹, same unit as the rate). Left out → their saved cost is kept.
+// Returns { error } or { values: [{ staffId, rate, cost? }] } in the order they were picked.
 const readStaffRates = async (userId, list) => {
   if (!Array.isArray(list)) return { error: 'staffRates must be a list.' };
   const seen = new Set();
@@ -92,21 +93,33 @@ const readStaffRates = async (userId, list) => {
     const raw = item.rate;
     const rate = raw === '' || raw === null || raw === undefined ? 0 : Number(raw);
     if (!Number.isFinite(rate) || rate < 0) return { error: 'Staff rates must be 0 or more.' };
+    const entry = { staffId: id, rate: round2(rate) };
+    if (item.cost !== undefined) {
+      const cost = item.cost === '' || item.cost === null ? 0 : Number(item.cost);
+      if (!Number.isFinite(cost) || cost < 0) return { error: 'Staff pay must be 0 or more.' };
+      entry.cost = round2(cost);
+    }
     seen.add(id);
-    out.push({ staffId: id, rate: round2(rate) });
+    out.push(entry);
   }
   const allowed = new Set(await cleanStaffIds(userId, out.map(r => r.staffId)));
   return { values: out.filter(r => allowed.has(r.staffId)) };
 };
 
 // The list sent is the whole current team. Anyone on the old list who isn't sent
-// stays as inactive with their rate kept, so months they already worked bill correctly.
+// stays as inactive with their rate (and pay) kept, so months they already worked bill correctly.
+// A person sent without a cost keeps the pay saved for them before.
 const mergeStaffRates = (existing, incoming) => {
   const sent = new Set(incoming.map(r => r.staffId));
-  const merged = incoming.map(r => ({ staffId: r.staffId, rate: r.rate, active: true }));
+  const savedCost = new Map((existing || []).map(r => [String(r.staffId), Number(r.cost) || 0]));
+  const merged = incoming.map(r => ({
+    staffId: r.staffId, rate: r.rate,
+    cost: r.cost !== undefined ? r.cost : (savedCost.get(r.staffId) || 0),
+    active: true,
+  }));
   (existing || []).forEach(r => {
     const id = String(r.staffId);
-    if (!sent.has(id)) merged.push({ staffId: id, rate: Number(r.rate) || 0, active: false });
+    if (!sent.has(id)) merged.push({ staffId: id, rate: Number(r.rate) || 0, cost: Number(r.cost) || 0, active: false });
   });
   return merged;
 };
@@ -125,7 +138,7 @@ const teamTotals = (rates, projectType) => {
 
 // Plain copy of a project's saved rates
 const savedRates = (project) => (project.staffRates || []).map(r => ({
-  staffId: String(r.staffId), rate: Number(r.rate) || 0, active: r.active !== false,
+  staffId: String(r.staffId), rate: Number(r.rate) || 0, cost: Number(r.cost) || 0, active: r.active !== false,
 }));
 
 // Work out the new team from a request body (staffRates, or the older assignedStaff list).
@@ -427,7 +440,8 @@ router.patch('/update/:id', updateProject);
 router.put('/update/:id', updateProject);
 
 // ─── UPDATE TEAM (staff + rates, login time, late window) ───
-// Body (send any of): { staffRates: [{ staffId, rate }], loginTime: "09:00", lateWindowMinutes: 30 }
+// Body (send any of): { staffRates: [{ staffId, rate, cost }], loginTime: "09:00", lateWindowMinutes: 30 }
+//   cost = what you pay that person on this project (₹ per month / day / hour)
 //   (assignedStaff: [staffId] still works; it keeps each person's saved rate)
 //   shadows: [{ staffId, forStaffId, from: "YYYY-MM-DD" }] — the whole list of current shadows
 router.patch('/team/:id', async (req, res) => {

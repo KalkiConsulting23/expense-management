@@ -11,7 +11,7 @@ const isValidId = (id) => /^[0-9a-fA-F]{24}$/.test(id);
 // backend at creation time and must not be overwritten by client input.
 const STAFF_FIELDS = [
   'firstName', 'lastName', 'department', 'email', 'designation',
-  'workPhoneNumber', 'dateOfJoining', 'reportingManager', 'dateOfBirth',
+  'workPhoneNumber', 'dateOfJoining', 'reportingManager', 'managerId', 'dateOfBirth',
   'personalMobileNumber', 'personalEmailAddress', 'dateOfExit', 'gender',
   'maritalStatus', 'sourceOfHire', 'employeeStatus', 'employmentType', 'age',
   'salary',
@@ -22,6 +22,7 @@ const STAFF_FIELDS = [
 
 // Dates and numbers can't be saved as "" — an empty value means "clear it".
 const BLANK_TO_NULL_FIELDS = new Set([
+  'managerId',
   'dateOfJoining', 'dateOfBirth', 'dateOfExit',
   'age', 'salary', 'currentExperience', 'totalExperience',
 ]);
@@ -42,6 +43,49 @@ const pickStaffFields = (body = {}, mode = 'add') => {
     data[field] = value;
   });
   return data;
+};
+
+// ─── Salary history ───
+// [{ amount, from: "YYYY-MM-DD" | null, note }] sorted by date (an undated one = from joining, comes first)
+const dayKey = (d) => {
+  if (!d) return '';
+  const x = new Date(d);
+  return isNaN(x) ? '' : x.toISOString().slice(0, 10);
+};
+const sortRevisions = (list) => [...list].sort((a, b) => dayKey(a.from).localeCompare(dayKey(b.from)));
+
+// The saved history, or one entry made from an older record's single salary
+const historyOf = (s) => {
+  const list = (s.salaryHistory || []).map(r => ({ amount: Number(r.amount) || 0, from: r.from || null, note: r.note || '' }));
+  if (list.length) return sortRevisions(list);
+  if (s.salary !== undefined && s.salary !== null && s.salary !== '') {
+    return [{ amount: Number(s.salary) || 0, from: s.dateOfJoining || null, note: 'Starting salary' }];
+  }
+  return [];
+};
+
+// Salary in force on a day ("YYYY-MM-DD")
+const salaryOn = (history, day) => {
+  let amount = history.length ? history[0].amount : 0; // before the first dated revision → the first salary
+  history.forEach(r => { if (!r.from || dayKey(r.from) <= day) amount = r.amount; });
+  return amount;
+};
+
+// Check the history sent from the form. Returns { error } or { values }.
+const readSalaryHistory = (list) => {
+  if (!Array.isArray(list)) return { error: 'Salary history must be a list.' };
+  const values = [];
+  const seen = new Set();
+  for (const item of list) {
+    const amount = Number(item && item.amount);
+    if (!Number.isFinite(amount) || amount < 0) return { error: 'Each salary must be a number of 0 or more.' };
+    const raw = item.from ? String(item.from).slice(0, 10) : '';
+    if (raw && !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return { error: 'Each salary needs a valid "from" date.' };
+    if (seen.has(raw)) return { error: raw ? `Two salaries start on ${raw}.` : 'Only the first salary can be left without a date.' };
+    seen.add(raw);
+    values.push({ amount: Math.round(amount * 100) / 100, from: raw ? new Date(`${raw}T00:00:00.000Z`) : null, note: String(item.note || '').trim().slice(0, 200) });
+  }
+  return { values: sortRevisions(values) };
 };
 
 // Turn Mongoose errors into a clear message for the form.
@@ -74,12 +118,36 @@ const generateEmployeeId = async (userId, firstName) => {
   return `${prefix}${Date.now().toString().slice(-4)}`;
 };
 
+// managerId must be another staff member of the same admin. Fills reportingManager with their name.
+// Returns an error message, or null when it's fine.
+const checkManager = async (userId, data, selfId = null) => {
+  if (!('managerId' in data) || data.managerId === null) return null;
+  const id = String(data.managerId);
+  if (!isValidId(id)) return 'Invalid manager.';
+  if (selfId && id === String(selfId)) return "A staff member can't be their own manager.";
+  const manager = await Staff.findOne({ _id: id, userId }).select('firstName lastName');
+  if (!manager) return 'Manager not found.';
+  data.reportingManager = `${manager.firstName || ''} ${manager.lastName || ''}`.trim();
+  return null;
+};
+
 // ─── ADD STAFF ───
 router.post('/add', async (req, res) => {
   try {
     const { userId } = getAuth(req);
 
     const data = pickStaffFields(req.body, 'add');
+    const managerError = await checkManager(userId, data);
+    if (managerError) return res.status(400).json({ message: managerError });
+    if (req.body.salaryHistory !== undefined) {
+      const sh = readSalaryHistory(req.body.salaryHistory);
+      if (sh.error) return res.status(400).json({ message: sh.error });
+      data.salaryHistory = sh.values;
+      data.salary = salaryOn(sh.values, todayIST());
+    } else if (data.salary !== undefined && data.salary !== null) {
+      // The salary typed when adding is the starting salary, from the date of joining
+      data.salaryHistory = [{ amount: Number(data.salary) || 0, from: data.dateOfJoining ? new Date(data.dateOfJoining) : null, note: 'Starting salary' }];
+    }
     const employeeId = await generateEmployeeId(userId, data.firstName);
 
     const newStaff = new Staff({ userId, employeeId, ...data });
@@ -98,6 +166,15 @@ router.get('/all', async (req, res) => {
   try {
     const { userId } = getAuth(req);
     const staff = await Staff.find({ userId });
+    // A revision that has started since → its amount becomes the current salary
+    const today = todayIST();
+    const fixes = [];
+    staff.forEach(s => {
+      if (!(s.salaryHistory || []).length) return;
+      const now = salaryOn(historyOf(s), today);
+      if (Number(s.salary) !== now) { s.salary = now; fixes.push(Staff.updateOne({ _id: s._id, userId }, { $set: { salary: now } })); }
+    });
+    if (fixes.length) await Promise.all(fixes);
     res.status(200).json(staff);
   } catch (err) {
     res.status(500).json({ message: 'Server error', error: err.message });
@@ -145,6 +222,25 @@ const computePay = ({ salary, daysInMonth, eligibleDays, lopDays, bonus, deducti
 
 const staffName = (s) => `${s.firstName || ''} ${s.lastName || ''}`.trim();
 
+// Monthly salary for a payroll month, from the salary history.
+// A raise part-way through the month counts day by day over the days on the payroll,
+// e.g. ₹10,000 for 1–14 and ₹20,000 for 15–30 → ₹15,333.33 for the month.
+const salaryForMonth = (s, y, m) => {
+  const history = historyOf(s);
+  if (!history.length) return num(s.salary);
+  const daysInMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  const join = dayIn(s.dateOfJoining, y, m);
+  const exit = dayIn(s.dateOfExit, y, m);
+  const first = join && join > 0 && join !== 99 ? join : 1;
+  const last = exit && exit > 0 && exit !== 99 ? exit : daysInMonth;
+  if (last < first) return salaryOn(history, `${y}-${String(m + 1).padStart(2, '0')}-01`);
+  let total = 0;
+  for (let d = first; d <= last; d++) {
+    total += salaryOn(history, `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+  }
+  return round2(total / (last - first + 1));
+};
+
 // The month's row for one person: what is saved, or a fresh (unsaved) row from their salary
 const payrollRow = (s, y, m) => {
   const saved = (s.payroll || []).find(p => p.year === y && p.month === m);
@@ -159,7 +255,7 @@ const payrollRow = (s, y, m) => {
     return { ...base, ...p, saved: true };
   }
   const { daysInMonth, eligibleDays } = eligibleDaysFor(s, y, m);
-  const salary = num(s.salary);
+  const salary = salaryForMonth(s, y, m);
   return {
     ...base, saved: false, year: y, month: m, salary, daysInMonth, eligibleDays,
     bonus: 0, deductions: 0, deductionNote: '', status: 'pending', paidDate: '', paymentMode: s.paymentMode || '', note: '',
@@ -311,12 +407,21 @@ const updateStaff = async (req, res) => {
     if (!isValidId(id)) return res.status(400).json({ message: 'Invalid staff ID.' });
 
     const setFields = pickStaffFields(req.body, 'update');
+    // Salary history (from the Edit popup) — the current salary follows it
+    if (req.body.salaryHistory !== undefined) {
+      const sh = readSalaryHistory(req.body.salaryHistory);
+      if (sh.error) return res.status(400).json({ message: sh.error });
+      setFields.salaryHistory = sh.values;
+      setFields.salary = sh.values.length ? salaryOn(sh.values, todayIST()) : null;
+    }
     if (Object.keys(setFields).length === 0) {
       return res.status(400).json({ message: 'No fields to update.' });
     }
     if ('firstName' in setFields && !setFields.firstName) {
       return res.status(400).json({ message: 'First name cannot be empty.' });
     }
+    const managerError = await checkManager(userId, setFields, id);
+    if (managerError) return res.status(400).json({ message: managerError });
 
     const updated = await Staff.findOneAndUpdate(
       { _id: id, userId },

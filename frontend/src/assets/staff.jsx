@@ -9,7 +9,8 @@ const DETAIL_FIELDS = [
   ['gender', 'Gender'],
   ['maritalStatus', 'Marital Status'],
   ['age', 'Age'],
-  ['salary', 'Salary'],
+  ['salary', 'Current Salary'],
+  ['salaryHistory', 'Salary History'],
   ['aadhaar', 'Aadhaar'],
   ['pan', 'PAN'],
   ['permanentAddress', 'Permanent Address'],
@@ -43,7 +44,9 @@ const EDIT_SECTIONS = [
       { key: 'email', label: 'Work Email', type: 'email' },
       { key: 'workPhoneNumber', label: 'Work Phone Number', type: 'tel' },
       { key: 'dateOfJoining', label: 'Date of Joining', type: 'date' },
-      { key: 'reportingManager', label: 'Reporting Manager', type: 'choice' },
+      // Picked from your staff — leave requests go to this person for approval
+      { key: 'managerId', label: 'Reporting Manager', type: 'manager' },
+      { key: 'reportingManager', hidden: true }, // the manager's name, filled in from the picker
       { key: 'employeeStatus', label: 'Employee Status', type: 'choice' },
       { key: 'employmentType', label: 'Employment Type', type: 'choice' },
       { key: 'sourceOfHire', label: 'Source of Hire', type: 'choice' },
@@ -67,7 +70,8 @@ const EDIT_SECTIONS = [
   {
     title: 'Salary & Experience',
     fields: [
-      { key: 'salary', label: 'Salary (₹)', type: 'number' },
+      // Current salary + earlier / upcoming revisions (e.g. ₹10,000 from 18 May 2026, ₹35,000 from 1 Jan 2027)
+      { key: 'salaryHistory', label: 'Salary', type: 'salaryHistory', wide: true },
       { key: 'currentExperience', label: 'Current Experience (yrs)', type: 'number' },
       { key: 'totalExperience', label: 'Total Experience (yrs)', type: 'number' },
     ],
@@ -120,12 +124,50 @@ const toInputDate = (d) => {
   return isNaN(dt) ? '' : dt.toISOString().slice(0, 10)
 }
 
+// ─── Salary history ───
+// [{ amount, from: "YYYY-MM-DD" | "", note }] — "" = from the date of joining.
+// The salary on a day is the latest revision that has started by then.
+const todayIso = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
+const historyOf = (r) => {
+  const list = (r.salaryHistory || []).map(h => ({ amount: Number(h.amount) || 0, from: toInputDate(h.from), note: h.note || '' }))
+  if (list.length) return list.sort((a, b) => a.from.localeCompare(b.from))
+  if (r.salary !== undefined && r.salary !== null && r.salary !== '') {
+    return [{ amount: Number(r.salary) || 0, from: toInputDate(r.dateOfJoining), note: 'Starting salary' }]
+  }
+  return []
+}
+const salaryOn = (hist, day) => {
+  let amount = hist.length ? hist[0].amount : 0
+  hist.forEach(h => { if (!h.from || h.from <= day) amount = h.amount })
+  return amount
+}
+const currentSalaryOf = (r) => { const h = historyOf(r); return h.length ? salaryOn(h, todayIso()) : (Number(r.salary) || 0) }
+const dayBefore = (iso) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10) }
+const shortDate = (iso) => (iso ? new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '')
+const rupees = (n) => '₹' + (Number(n) || 0).toLocaleString('en-IN')
+// Each revision with its period and whether it is previous / current / upcoming
+const salaryPeriods = (hist, joining) => {
+  const today = todayIso()
+  const current = hist.reduce((cur, h, i) => (!h.from || h.from <= today ? i : cur), hist.length ? 0 : -1)
+  return hist.map((h, i) => {
+    const next = hist[i + 1]
+    const start = h.from || joining || ''
+    const end = next && next.from ? dayBefore(next.from) : ''
+    return {
+      ...h,
+      state: i === current ? 'current' : i < current ? 'previous' : 'upcoming',
+      period: `${start ? shortDate(start) : 'From joining'} – ${end ? shortDate(end) : 'onwards'}`,
+    }
+  })
+}
+
 // Staff record → form values (every value as a string)
 const recordToForm = (r) => {
   const form = {}
   EDIT_FIELDS.forEach(({ key, type }) => {
     const v = r[key]
-    if (type === 'date') form[key] = toInputDate(v)
+    if (type === 'salaryHistory') form[key] = JSON.stringify(historyOf(r).map(h => ({ amount: String(h.amount), from: h.from, note: h.note })))
+    else if (type === 'date') form[key] = toInputDate(v)
     else form[key] = v === undefined || v === null ? '' : String(v)
   })
   return form
@@ -378,6 +420,7 @@ const STF_STYLES = `
   .stf-input:focus { border-color: #4f46e5; background: #fff; box-shadow: 0 0 0 3px rgba(79,70,229,0.14); }
   .stf-input.changed { border-color: #f59e0b; background: #fffbeb; }
   .stf-input:disabled { background: #f1f5f9; color: #64748b; }
+  .stf-field-hint { font-size: 11.5px; color: #b45309; margin-top: 5px; line-height: 1.4; }
   .stf-clear { position: absolute; top: 0; right: 0; border: none; background: none; font-size: 12px; font-weight: 500; color: #64748b; cursor: pointer; padding: 0; font-family: inherit; }
   .stf-clear:hover { color: #e11d48; text-decoration: underline; }
   .stf-save-err { margin: 16px 0 0; padding: 11px 14px; border-radius: 10px; background: #fef2f2; color: #b91c1c; font-size: 13.5px; border: 1px solid #fecaca; }
@@ -399,6 +442,28 @@ const STF_STYLES = `
     .stf-form-grid { grid-template-columns: 1fr; }
     .stf-modal-foot { flex-direction: column; align-items: stretch; }
     .stf-foot-btns .stf-btn { flex: 1; }
+  }
+
+  /* ─── Salary history (edit popup + details) ─── */
+  .stf-sal { border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background: #fff; }
+  .stf-sal-row { display: grid; grid-template-columns: 1.1fr 1.1fr 1.6fr auto; gap: 10px; align-items: end; padding: 12px 14px; border-bottom: 1px solid #f1f5f9; }
+  .stf-sal-row .stf-input { height: 38px; }
+  .stf-sal-row label { font-size: 11.5px; font-weight: 600; color: #64748b; margin-bottom: 4px; display: block; }
+  .stf-sal-top { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: #64748b; margin-bottom: -2px; }
+  .stf-sal-tag { display: inline-flex; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid; }
+  .stf-sal-tag.current { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+  .stf-sal-tag.previous { background: #f8fafc; border-color: #e2e8f0; color: #64748b; }
+  .stf-sal-tag.upcoming { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
+  .stf-sal-x { height: 38px; width: 38px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; color: #94a3b8; font-size: 18px; cursor: pointer; }
+  .stf-sal-x:hover:not(:disabled) { color: #e11d48; border-color: #fecdd3; background: #fff1f2; }
+  .stf-sal-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 14px; background: #f8fafc; font-size: 13px; color: #64748b; }
+  .stf-sal-foot b { color: #0f172a; }
+  .stf-sal-list { display: flex; flex-direction: column; gap: 4px; }
+  .stf-sal-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13.5px; }
+  .stf-sal-line .per { color: #64748b; font-size: 12.5px; font-weight: 400; }
+  @media (max-width: 640px) {
+    .stf-sal-row { grid-template-columns: 1fr 1fr; }
+    .stf-sal-row .note { grid-column: 1 / 2; }
   }
 
   /* ─── Tabs: Staff directory / Monthly payroll ─── */
@@ -1001,8 +1066,8 @@ const Staff = () => {
   // Banner figures
   const kpi = useMemo(() => {
     const active = records.filter(r => String(r.employeeStatus || '').trim() === 'Active')
-    const payroll = active.reduce((s, r) => s + (Number(r.salary) || 0), 0)
-    const withSalary = active.filter(r => Number(r.salary) > 0).length
+    const payroll = active.reduce((s, r) => s + currentSalaryOf(r), 0)
+    const withSalary = active.filter(r => currentSalaryOf(r) > 0).length
     return {
       total: records.length,
       active: active.length,
@@ -1016,16 +1081,49 @@ const Staff = () => {
   const fyText = `FY ${fyStart}-${String((fyStart + 1) % 100).padStart(2, '0')}`
   const monthText = now.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })
 
+  // Every staff detail (opens in Excel). Long numbers (Aadhaar, account no., phones) are kept as text
+  // so Excel doesn't turn them into 1.23E+15 or drop leading zeros.
   const exportCSV = () => {
+    const TEXT = 'text', DATE = 'date'
     const cols = [
       ['employeeId', 'Employee ID'], ['firstName', 'First Name'], ['lastName', 'Last Name'],
       ['department', 'Department'], ['designation', 'Designation'], ['email', 'Work Email'],
-      ['workPhoneNumber', 'Work Phone'], ['dateOfJoining', 'Date of Joining'], ['employeeStatus', 'Status'],
-      ['employmentType', 'Employment Type'], ['reportingManager', 'Reporting Manager'],
+      ['workPhoneNumber', 'Work Phone Number', TEXT], ['dateOfJoining', 'Date of Joining', DATE],
+      ['employeeStatus', 'Employee Status'], ['employmentType', 'Employment Type'],
+      ['reportingManager', 'Reporting Manager'], ['sourceOfHire', 'Source of Hire'], ['dateOfExit', 'Date of Exit', DATE],
+      ['fatherName', "Father's Name"], ['dateOfBirth', 'Date of Birth', DATE], ['age', 'Age'],
+      ['gender', 'Gender'], ['maritalStatus', 'Marital Status'],
+      ['personalMobileNumber', 'Personal Mobile Number', TEXT], ['personalEmailAddress', 'Personal Email Address'],
+      ['permanentAddress', 'Permanent Address'], ['aadhaar', 'Aadhaar', TEXT], ['pan', 'PAN'],
+      ['currentSalary', 'Current Salary'], ['salaryFrom', 'Current Salary From'],
+      ['previousSalary', 'Previous Salary'], ['upcomingSalary', 'Upcoming Salary'], ['salaryHistoryText', 'Salary History'],
+      ['currentExperience', 'Current Experience (yrs)'], ['totalExperience', 'Total Experience (yrs)'],
+      ['paymentMode', 'Payment Mode'], ['bankHolderName', 'Bank Holder Name'], ['bankName', 'Bank Name'],
+      ['accountNumber', 'Account Number', TEXT], ['ifscCode', 'IFSC Code'], ['bankAccountType', 'Bank Account Type'],
+      ['createdAt', 'Added On', DATE], ['updatedAt', 'Last Updated', DATE],
     ]
     const esc = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s }
+    const valueOf = (r, key, kind) => {
+      const periods = salaryPeriods(historyOf(r), toInputDate(r.dateOfJoining))
+      const cur = periods.find(p => p.state === 'current')
+      const prev = periods.filter(p => p.state === 'previous').pop()
+      const next = periods.find(p => p.state === 'upcoming')
+      const derived = {
+        age: calcAge(r.dateOfBirth),
+        currentSalary: cur ? cur.amount : '',
+        salaryFrom: cur ? (cur.from || toInputDate(r.dateOfJoining)) : '',
+        previousSalary: prev ? prev.amount : '',
+        upcomingSalary: next ? `${next.amount} from ${next.from}` : '',
+        salaryHistoryText: periods.map(p => `${rupees(p.amount)} (${p.period})${p.note ? ` ${p.note}` : ''}`).join('; '),
+      }
+      const v = key in derived ? derived[key] : r[key]
+      if (v === undefined || v === null || v === '') return ''
+      if (kind === DATE) return toInputDate(v)
+      if (kind === TEXT && /^\+?\d[\d\s-]{5,}$/.test(String(v))) return `="${String(v).trim()}"`
+      return v
+    }
     const lines = [cols.map(c => c[1]).join(',')]
-    filtered.forEach(r => lines.push(cols.map(([k]) => esc(k === 'dateOfJoining' ? toInputDate(r[k]) : r[k])).join(',')))
+    filtered.forEach(r => lines.push(cols.map(([k, , kind]) => esc(valueOf(r, k, kind))).join(',')))
     const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -1137,8 +1235,20 @@ const Staff = () => {
       const field = EDIT_FIELDS.find(f => f.key === k)
       const v = typeof form[k] === 'string' ? form[k].trim() : form[k]
       if (field.type === 'number') payload[k] = v === '' ? '' : Number(v)
+      else if (field.type === 'salaryHistory') {
+        payload[k] = JSON.parse(form[k] || '[]').map(h => ({ amount: Number(h.amount), from: h.from || null, note: String(h.note || '').trim() }))
+      }
       else payload[k] = v
     })
+    if (payload.salaryHistory) {
+      const list = payload.salaryHistory
+      if (list.some(h => !Number.isFinite(h.amount) || h.amount < 0 || String(h.amount) === '')) { setSaveError('Enter an amount for every salary.'); return }
+      const raw = JSON.parse(form.salaryHistory || '[]')
+      if (raw.some(h => String(h.amount).trim() === '')) { setSaveError('Enter an amount for every salary.'); return }
+      if (list.filter(h => !h.from).length > 1) { setSaveError('Only the first salary can be left without a "from" date.'); return }
+      const dates = list.map(h => h.from).filter(Boolean)
+      if (new Set(dates).size !== dates.length) { setSaveError('Two salaries start on the same date.'); return }
+    }
     // Keep the saved age in step with a changed date of birth
     if ('dateOfBirth' in payload) payload.age = calcAge(payload.dateOfBirth)
 
@@ -1176,8 +1286,25 @@ const Staff = () => {
       return a === '' ? '—' : a
     }
     if (key === 'salary') {
-      if (value === undefined || value === null || value === '') return '—'
-      return '₹' + Number(value).toLocaleString('en-IN')
+      const hist = historyOf(record)
+      if (!hist.length) return '—'
+      const cur = salaryPeriods(hist, toInputDate(record.dateOfJoining)).find(p => p.state === 'current')
+      return cur ? <>{rupees(cur.amount)} <span style={{ color: '#64748b', fontWeight: 400, fontSize: 12.5 }}>since {cur.from ? shortDate(cur.from) : 'joining'}</span></> : '—'
+    }
+    if (key === 'salaryHistory') {
+      const periods = salaryPeriods(historyOf(record), toInputDate(record.dateOfJoining))
+      if (periods.length < 2) return periods.length ? <span style={{ color: '#94a3b8' }}>No revisions yet</span> : '—'
+      return (
+        <span className="stf-sal-list">
+          {[...periods].reverse().map((p, i) => (
+            <span key={i} className="stf-sal-line">
+              <b>{rupees(p.amount)}</b>
+              <span className={`stf-sal-tag ${p.state}`}>{p.state === 'current' ? 'Current' : p.state === 'previous' ? 'Previous' : 'Upcoming'}</span>
+              <span className="per">{p.period}{p.note ? ` · ${p.note}` : ''}</span>
+            </span>
+          ))}
+        </span>
+      )
     }
     if (value === undefined || value === null || value === '') return '—'
     if (DATE_FIELDS.has(key)) return formatDate(value)
@@ -1185,7 +1312,89 @@ const Staff = () => {
   }
 
   const renderInput = (field) => {
+    if (field.hidden) return null
     const { key, label, type = 'text', required, upper } = field
+    if (type === 'salaryHistory') {
+      const list = (() => { try { return JSON.parse(form[key] || '[]') } catch { return [] } })()
+      const put = (next) => setForm(f => ({ ...f, [key]: JSON.stringify(next) }))
+      const edit = (i, k, v) => put(list.map((h, j) => (j === i ? { ...h, [k]: v } : h)))
+      const joining = form.dateOfJoining || ''
+      // Tags and periods follow the dates, whatever order the rows are in
+      const order = list.map((h, i) => ({ ...h, amount: Number(h.amount) || 0, i })).sort((a, b) => (a.from || '').localeCompare(b.from || ''))
+      const periods = salaryPeriods(order, joining)
+      const infoOf = (i) => periods[order.findIndex(o => o.i === i)] || {}
+      const now = periods.find(p => p.state === 'current')
+      const nextMonth = (() => { const d = new Date(`${todayIso()}T00:00:00Z`); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString().slice(0, 10) })()
+      return (
+        <div className="stf-field wide" key={key}>
+          <label>{label} <span style={{ fontWeight: 400, color: '#94a3b8' }}>· monthly, in ₹ — add a revision when the salary changes; earlier salaries are kept</span></label>
+          <div className={'stf-sal' + (changedKeys.includes(key) ? ' changed' : '')} style={changedKeys.includes(key) ? { borderColor: '#f59e0b' } : undefined}>
+            {list.length === 0 && <div style={{ padding: '12px 14px', fontSize: 13, color: '#94a3b8' }}>No salary set yet.</div>}
+            {list.map((h, i) => {
+              const info = infoOf(i)
+              return (
+                <div className="stf-sal-row" key={i}>
+                  <div className="stf-sal-top">
+                    {info.state && <span className={`stf-sal-tag ${info.state}`}>{info.state === 'current' ? 'Current' : info.state === 'previous' ? 'Previous' : 'Upcoming'}</span>}
+                    <span>{info.period}</span>
+                  </div>
+                  <div>
+                    <label htmlFor={`sal-amt-${i}`}>Monthly salary (₹)</label>
+                    <input id={`sal-amt-${i}`} className="stf-input" type="number" min="0" step="any" value={h.amount} onChange={e => edit(i, 'amount', e.target.value)} disabled={saving} />
+                  </div>
+                  <div>
+                    <label htmlFor={`sal-from-${i}`}>From</label>
+                    <input id={`sal-from-${i}`} className="stf-input" type="date" value={h.from || ''} onChange={e => edit(i, 'from', e.target.value)} disabled={saving} title={h.from ? '' : 'Empty = from the date of joining'} />
+                  </div>
+                  <div className="note">
+                    <label htmlFor={`sal-note-${i}`}>Note</label>
+                    <input id={`sal-note-${i}`} className="stf-input" placeholder={i === 0 ? 'Starting salary' : 'e.g. Annual increment'} value={h.note || ''} onChange={e => edit(i, 'note', e.target.value)} disabled={saving} />
+                  </div>
+                  <button type="button" className="stf-sal-x" aria-label="Remove this salary" title="Remove this salary" onClick={() => put(list.filter((_, j) => j !== i))} disabled={saving}>×</button>
+                </div>
+              )
+            })}
+            <div className="stf-sal-foot">
+              <span>{now ? <>Current salary <b>{rupees(now.amount)}</b>{periods.some(p => p.state === 'upcoming') ? <> · next: <b>{rupees(periods.find(p => p.state === 'upcoming').amount)}</b> from {shortDate(periods.find(p => p.state === 'upcoming').from)}</> : ''}</> : 'Add the starting salary'}</span>
+              <button type="button" className="stf-btn ghost small" disabled={saving}
+                onClick={() => put([...list, list.length === 0
+                  ? { amount: '', from: joining, note: 'Starting salary' }
+                  : { amount: '', from: nextMonth, note: '' }])}>
+                {Icon.plus} {list.length === 0 ? 'Add salary' : 'Add salary revision'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )
+    }
+    if (type === 'manager') {
+      const id = `stf-edit-${key}`
+      const others = records.filter(r => editing && r._id !== editing._id)
+        .slice().sort((a, b) => `${a.firstName} ${a.lastName}`.localeCompare(`${b.firstName} ${b.lastName}`))
+      const legacy = !form.managerId && form.reportingManager // typed before managers were linked
+      return (
+        <div className="stf-field" key={key}>
+          <label htmlFor={id}>{label}</label>
+          <select
+            id={id}
+            className={'stf-input' + (changedKeys.includes(key) ? ' changed' : '')}
+            value={form.managerId || ''}
+            disabled={saving}
+            onChange={(e) => {
+              const v = e.target.value
+              const m = records.find(r => r._id === v)
+              setForm(f => ({ ...f, managerId: v, reportingManager: m ? `${m.firstName || ''} ${m.lastName || ''}`.trim() : '' }))
+            }}
+          >
+            <option value="">No manager (leave goes to admin)</option>
+            {others.map(r => (
+              <option key={r._id} value={r._id}>{`${r.firstName || ''} ${r.lastName || ''}`.trim()}{r.designation ? ` · ${r.designation}` : ''}</option>
+            ))}
+          </select>
+          {legacy && <div className="stf-field-hint">Was typed as “{form.reportingManager}” — pick them from the list so leave requests reach them.</div>}
+        </div>
+      )
+    }
     const id = `stf-edit-${key}`
     const common = {
       id,
@@ -1255,7 +1464,7 @@ const Staff = () => {
     <div className="stf-detail">
       <div className="stf-detail-grid">
         {DETAIL_FIELDS.map(([key, label]) => (
-          <div className="stf-detail-item" key={key}>
+          <div className="stf-detail-item" key={key} style={key === 'salaryHistory' ? { gridColumn: 'span 2' } : undefined}>
             <span className="stf-detail-label">{label}</span>
             <span className="stf-detail-value">{formatValue(key, r[key], r)}</span>
           </div>

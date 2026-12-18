@@ -27,13 +27,27 @@ const payrollSchema = new mongoose.Schema(
   { _id: false, timestamps: true }
 );
 
+// ─── Salary history ───
+// Each revision: the monthly salary and the day it starts. The first one can have no date
+// (= from joining). The salary in force on a day is the latest revision that has started by then,
+// e.g. ₹10,000 from 18 May 2026 and ₹35,000 from 1 Jan 2027.
+const salaryRevisionSchema = new mongoose.Schema(
+  {
+    amount: { type: Number, required: true, min: 0 },
+    from: { type: Date, default: null }, // null = from the date of joining
+    note: { type: String, trim: true, default: "" },
+  },
+  { _id: false }
+);
+
 const staffSchema = new mongoose.Schema(
   {
     userId: { type: String, required: true, index: true },
 
     // Auto-generated on the backend (e.g. "DEEP1033"); client does not send it.
     employeeId: { type: String, trim: true, index: true },
-    salary: { type: Number },
+    salary: { type: Number },        // current monthly salary (kept in step with salaryHistory)
+    salaryHistory: { type: [salaryRevisionSchema], default: [] },
     firstName: { type: String, required: true, trim: true },
     lastName: { type: String, required: true, trim: true },
     department: { type: String, trim: true },
@@ -41,7 +55,9 @@ const staffSchema = new mongoose.Schema(
     designation: { type: String, trim: true },
     workPhoneNumber: { type: String, trim: true },
     dateOfJoining: { type: Date },
-    reportingManager: { type: String, trim: true },
+    reportingManager: { type: String, trim: true },   // manager's name (shown on the staff list)
+    // The staff member's manager (another staff record) — leave requests go to them for approval
+    managerId: { type: mongoose.Schema.Types.ObjectId, ref: "Staff", default: null, index: true },
     dateOfBirth: { type: Date },
     personalMobileNumber: { type: String, trim: true },
     personalEmailAddress: { type: String, trim: true },

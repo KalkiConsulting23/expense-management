@@ -64,10 +64,14 @@ const projectSchema = new mongoose.Schema({
   // active = false keeps the rate of someone taken off the project, so months they
   // already worked are still billed correctly.
   // Older projects have no staffRates and keep using the single amount above.
+  // cost = what you pay this person for the project, in ₹, per the same unit as the rate
+  //   (per month / per day / per hour). Worked out from attendance the same way as the rate,
+  //   and taken off the billing to give the project revenue (Project Tracker → Project revenue).
   staffRates: [{
     _id: false,
     staffId: { type: mongoose.Schema.Types.ObjectId, ref: 'Staff', required: true },
     rate:    { type: Number, default: 0, min: 0 },
+    cost:    { type: Number, default: 0, min: 0 },
     active:  { type: Boolean, default: true },
   }],
   // ─── Shadows ───

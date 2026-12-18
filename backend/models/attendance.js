@@ -169,7 +169,43 @@ const canStaffMarkDay = async ({ userId, staffId, year, month, day }) => {
   }
 }
 
+// ─────────────────────────────────────────────────────────────
+// Leave requests: a staff member asks for leave, their manager (or the admin) approves it.
+// On approval each working day in the range (weekends and company holidays skipped) is
+// marked 'leave' — or 'halfday' for a half-day request — on the office attendance sheet.
+// Those dates are kept in `markedDays` so a later cancel can take the marks off again.
+// ─────────────────────────────────────────────────────────────
+const LEAVE_STATUSES = ['pending', 'approved', 'rejected', 'cancelled']
+const LEAVE_TYPES = ['casual', 'sick', 'earned', 'unpaid', 'other']
+
+const leaveRequestSchema = new mongoose.Schema(
+  {
+    userId: { type: String, required: true, index: true },        // admin / company owner
+    staffId: { type: mongoose.Schema.Types.ObjectId, ref: 'Staff', required: true, index: true },
+    managerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Staff', default: null, index: true }, // who approves (null → admin)
+    fromDate: { type: String, required: true },                   // 'YYYY-MM-DD'
+    toDate: { type: String, required: true },                     // 'YYYY-MM-DD'
+    halfDay: { type: Boolean, default: false },                   // only for a single day
+    leaveType: { type: String, enum: LEAVE_TYPES, default: 'casual' },
+    reason: { type: String, trim: true, default: '' },
+    days: { type: Number, default: 0 },                           // working days asked for (0.5 for a half day)
+    status: { type: String, enum: LEAVE_STATUSES, default: 'pending', index: true },
+    decidedBy: { type: String, enum: ['manager', 'admin', 'employee', ''], default: '' },
+    decidedByName: { type: String, trim: true, default: '' },
+    decisionNote: { type: String, trim: true, default: '' },
+    decidedAt: { type: Date, default: null },
+    markedDays: { type: [String], default: [] },                  // 'YYYY-MM-DD' marked on approval
+  },
+  { timestamps: true }
+)
+leaveRequestSchema.index({ userId: 1, staffId: 1, fromDate: -1 })
+
+const LeaveRequest = mongoose.model('LeaveRequest', leaveRequestSchema)
+
 module.exports = Attendance
+module.exports.LeaveRequest = LeaveRequest
+module.exports.LEAVE_STATUSES = LEAVE_STATUSES
+module.exports.LEAVE_TYPES = LEAVE_TYPES
 module.exports.ATTENDANCE_STATUSES = ATTENDANCE_STATUSES
 module.exports.ATTENDANCE_LABELS = ATTENDANCE_LABELS
 module.exports.LEGACY_STATUS_MAP = LEGACY_STATUS_MAP

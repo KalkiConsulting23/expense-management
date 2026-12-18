@@ -64,6 +64,27 @@ const fmtExpiry = (iso) => {
   return isNaN(d) ? '' : d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' })
 }
 
+// ── Leave requests ──
+const LEAVE_TYPE_NAMES = { casual: 'Casual leave', sick: 'Sick leave', earned: 'Earned leave', unpaid: 'Unpaid leave', other: 'Other' }
+const LEAVE_STATUS_META = {
+  pending:   { name: 'Pending',   color: '#b45309', bg: '#fffbeb', border: '#fde68a' },
+  approved:  { name: 'Approved',  color: '#15803d', bg: '#f0fdf4', border: '#bbf7d0' },
+  rejected:  { name: 'Rejected',  color: '#b91c1c', bg: '#fef2f2', border: '#fecaca' },
+  cancelled: { name: 'Withdrawn', color: '#6b7280', bg: '#f4f4f5', border: '#e4e4e7' },
+}
+const fmtDayYmd = (s) => { const [y, m, d] = String(s || '').split('-').map(Number); return y ? `${WEEKDAY_SHORT[new Date(y, m - 1, d).getDay()]} ${d} ${MONTH_FULL[m - 1].slice(0, 3)}` : '' }
+const fmtLeaveRange = (l) => (l.fromDate === l.toDate ? fmtDayYmd(l.fromDate) : `${fmtDayYmd(l.fromDate)} – ${fmtDayYmd(l.toDate)}`)
+// Mon–Fri between two dates (company holidays are left out by the server)
+const weekdaysBetween = (from, to) => {
+  if (!from || !to || to < from) return 0
+  let n = 0
+  const [y, m, d] = from.split('-').map(Number)
+  for (let dt = new Date(y, m - 1, d); ymd(dt.getFullYear(), dt.getMonth(), dt.getDate()) <= to; dt.setDate(dt.getDate() + 1)) {
+    const wd = dt.getDay(); if (wd !== 0 && wd !== 6) n++
+  }
+  return n
+}
+
 const daysInMonth = (year, month) => new Date(year, month + 1, 0).getDate()
 const weekdayOf = (year, month, day) => new Date(year, month, day).getDay()
 const isWeekend = (year, month, day) => {
@@ -98,6 +119,28 @@ const MyAttendance = ({ me }) => {
   const [projFetchedAt, setProjFetchedAt] = useState(0)
   const [projLoggingIn, setProjLoggingIn] = useState(null) // projectId being saved
   const [, setTick] = useState(0)                 // re-render so Present → Late → Closed updates live
+
+  // ── Leave requests (mine, and my team's when I'm a manager) ──
+  const [leaves, setLeaves] = useState(null)       // { mine, team, isManager, manager }
+  const [leaveForm, setLeaveForm] = useState(null)  // the open request form, or null
+  const [leaveSaving, setLeaveSaving] = useState(false)
+  const [leaveBusy, setLeaveBusy] = useState(null)  // request id being withdrawn / decided
+  const [teamFilter, setTeamFilter] = useState('pending')
+
+  const loadLeaves = useCallback(async () => {
+    try {
+      const token = await getToken()
+      const res = await fetch(`${API_BASE}/my-leaves`, { headers: { Authorization: `Bearer ${token}` } })
+      const body = await res.json().catch(() => ({}))
+      if (res.ok) setLeaves(body)
+    } catch { /* keep what we have */ }
+  }, [getToken])
+
+  useEffect(() => {
+    loadLeaves()
+    const t = setInterval(loadLeaves, 2 * 60 * 1000) // new requests / decisions show up without a reload
+    return () => clearInterval(t)
+  }, [loadLeaves])
 
   const loadProjects = useCallback(async () => {
     try {
@@ -302,6 +345,86 @@ const MyAttendance = ({ me }) => {
     }
   }
 
+  const todayStr = ymd(today.year, today.month, today.day)
+  const openLeaveForm = () => setLeaveForm({ fromDate: todayStr, toDate: todayStr, halfDay: false, leaveType: 'casual', reason: '' })
+  const setLF = (k, v) => setLeaveForm(f => {
+    const next = { ...f, [k]: v }
+    if (k === 'fromDate' && (!next.toDate || next.toDate < v)) next.toDate = v
+    if (next.fromDate !== next.toDate) next.halfDay = false
+    return next
+  })
+
+  const submitLeave = async (e) => {
+    e.preventDefault()
+    if (leaveSaving) return
+    if (!leaveForm.reason.trim()) { showToast('error', 'Add a reason for your manager'); return }
+    setLeaveSaving(true)
+    try {
+      const token = await getToken()
+      const res = await fetch(`${API_BASE}/my-leaves`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(leaveForm),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(body.error || 'Could not send the request')
+      setLeaves(l => ({ ...(l || {}), mine: [body, ...((l && l.mine) || [])] }))
+      setLeaveForm(null)
+      showToast('success', `Leave request sent to ${body.managerName || 'your admin'}`)
+    } catch (err) {
+      showToast('error', err.message)
+    } finally {
+      setLeaveSaving(false)
+    }
+  }
+
+  const withdrawLeave = async (l) => {
+    if (leaveBusy) return
+    if (!window.confirm(`Withdraw your leave request for ${fmtLeaveRange(l)}?`)) return
+    setLeaveBusy(l._id)
+    try {
+      const token = await getToken()
+      const res = await fetch(`${API_BASE}/my-leaves/${l._id}/cancel`, { method: 'PATCH', headers: { Authorization: `Bearer ${token}` } })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(body.error || 'Could not withdraw')
+      setLeaves(cur => ({ ...cur, mine: cur.mine.map(x => (x._id === body._id ? body : x)) }))
+      if (l.status === 'approved') { load(view.year, view.month, { silent: true }); load(today.year, today.month, { silent: true, todayOnly: true }) } // Leave marks come off
+      showToast('success', 'Request withdrawn')
+    } catch (err) {
+      showToast('error', err.message)
+    } finally {
+      setLeaveBusy(null)
+    }
+  }
+
+  // Manager: approve or reject a team member's request
+  const decideLeave = async (l, decision) => {
+    if (leaveBusy) return
+    let note = ''
+    if (decision === 'rejected') {
+      note = window.prompt(`Why are you rejecting ${l.staffName}'s leave for ${fmtLeaveRange(l)}?`) || ''
+      if (!note.trim()) return
+    } else if (!window.confirm(`Approve ${l.staffName}'s ${LEAVE_TYPE_NAMES[l.leaveType] || 'leave'} for ${fmtLeaveRange(l)}${l.halfDay ? ' (half day)' : ''}?\n\nThose days will be marked as ${l.halfDay ? 'Half Day' : 'Leave'} in their attendance.`)) return
+    setLeaveBusy(l._id)
+    try {
+      const token = await getToken()
+      const res = await fetch(`${API_BASE}/team-leaves/${l._id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ decision, note }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(body.error || 'Could not save')
+      setLeaves(cur => ({ ...cur, team: cur.team.map(x => (x._id === body._id ? body : x)) }))
+      showToast('success', `${decision === 'approved' ? 'Approved' : 'Rejected'} ${l.staffName}'s leave`)
+    } catch (err) {
+      showToast('error', err.message)
+      loadLeaves()
+    } finally {
+      setLeaveBusy(null)
+    }
+  }
+
   // Counts for the month being viewed (weekends & holidays excluded)
   const counts = useMemo(() => {
     const c = { present: 0, absent: 0, wfh: 0, leave: 0, halfday: 0 }
@@ -409,6 +532,40 @@ const MyAttendance = ({ me }) => {
         .ma-proj-pill { display: inline-flex; align-items: center; gap: 5px; padding: 6px 11px; border-radius: 999px; font-size: 12.5px; font-weight: 600; border: 1px solid; white-space: nowrap; }
         .ma-proj-muted { font-size: 12.5px; color: #9ca3af; white-space: nowrap; text-align: right; }
 
+        /* Leave */
+        .ma-leave-new { padding: 8px 13px; border-radius: 9px; border: none; background: #18181b; color: #fff; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+        .ma-leave-new:hover { background: #000; }
+        .ma-leave-form { border: 1px solid #ddd6fe; background: #faf8ff; border-radius: 12px; padding: 14px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 10px; }
+        .ma-leave-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+        .ma-leave-form label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; color: #52525b; }
+        .ma-leave-form input[type=date], .ma-leave-form select, .ma-leave-form textarea { font: inherit; font-size: 13.5px; font-weight: 400; color: #18181b; border: 1px solid #e4e4e7; border-radius: 9px; padding: 8px 10px; background: #fff; outline: none; width: 100%; }
+        .ma-leave-form input:focus, .ma-leave-form select:focus, .ma-leave-form textarea:focus { border-color: #8b5cf6; box-shadow: 0 0 0 3px rgba(139,92,246,0.14); }
+        .ma-leave-form textarea { resize: vertical; min-height: 56px; }
+        label.ma-leave-half { flex-direction: row; align-items: center; gap: 7px; font-weight: 500; }
+        .ma-leave-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12px; color: #6b7280; }
+        .ma-leave-foot > div { display: flex; gap: 8px; }
+        .ma-leave-send { padding: 8px 14px; border-radius: 9px; border: none; background: #7c3aed; color: #fff; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+        .ma-leave-send:disabled { opacity: 0.6; cursor: wait; }
+        .ma-leaves { display: flex; flex-direction: column; gap: 8px; }
+        .ma-leave { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 13px; border: 1px solid #ececec; border-radius: 11px; }
+        .ma-leave-when { font-size: 13.5px; font-weight: 600; color: #18181b; }
+        .ma-leave-sub { font-size: 12px; color: #6b7280; margin-top: 2px; }
+        .ma-leave-note { font-size: 12px; color: #52525b; margin-top: 4px; font-style: italic; overflow-wrap: anywhere; }
+        .ma-leave-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+        .ma-leave-link { border: none; background: none; font: inherit; font-size: 12.5px; font-weight: 600; color: #6b7280; cursor: pointer; padding: 4px; }
+        .ma-leave-link:hover { color: #dc2626; text-decoration: underline; }
+        .ma-leave-ok, .ma-leave-no { padding: 7px 12px; border-radius: 9px; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; border: 1px solid; }
+        .ma-leave-ok { background: #16a34a; border-color: #16a34a; color: #fff; }
+        .ma-leave-ok:hover { background: #15803d; }
+        .ma-leave-no { background: #fff; border-color: #fecaca; color: #b91c1c; }
+        .ma-leave-no:hover { background: #fef2f2; }
+        .ma-leave-ok:disabled, .ma-leave-no:disabled { opacity: 0.6; cursor: wait; }
+        .ma-team { border-color: #c7d2fe; }
+        .ma-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px; margin-left: 6px; border-radius: 999px; background: #dc2626; color: #fff; font-size: 11px; font-weight: 700; vertical-align: 2px; }
+        .ma-seg { display: inline-flex; padding: 3px; gap: 2px; background: #f4f4f5; border-radius: 9px; }
+        .ma-seg button { border: none; background: transparent; font: inherit; font-size: 12px; font-weight: 600; color: #6b7280; padding: 5px 10px; border-radius: 7px; cursor: pointer; }
+        .ma-seg button.on { background: #fff; color: #18181b; box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
+
         .ma-state { text-align: center; padding: 36px 16px; color: #9ca3af; font-size: 14px; }
         .ma-state.err { color: #dc2626; }
         .ma-toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); padding: 11px 16px; border-radius: 12px; font-size: 13px; font-weight: 500; background: #fff; box-shadow: 0 8px 28px rgba(16,24,40,0.16); z-index: 9999; white-space: nowrap; }
@@ -423,6 +580,10 @@ const MyAttendance = ({ me }) => {
           .ma-proj { flex-direction: column; align-items: stretch; }
           .ma-proj-btn, .ma-proj-pill { width: 100%; justify-content: center; text-align: center; }
           .ma-proj-muted { text-align: left; white-space: normal; }
+          .ma-leave-grid { grid-template-columns: 1fr 1fr; }
+          .ma-leave-grid label:last-child { grid-column: 1 / -1; }
+          .ma-leave { flex-direction: column; align-items: stretch; }
+          .ma-leave-right { justify-content: flex-end; }
         }
       `}</style>
 
@@ -578,6 +739,129 @@ const MyAttendance = ({ me }) => {
             )}
           </div>
         )}
+
+        {/* ── My leave ── */}
+        <div className="ma-card">
+          <div className="ma-cal-head" style={{ marginBottom: 6 }}>
+            <h3 style={{ margin: 0 }}>My leave</h3>
+            {!leaveForm && <button type="button" className="ma-leave-new" onClick={openLeaveForm}>+ Request leave</button>}
+          </div>
+          <p className="ma-hint">
+            {leaves?.manager
+              ? <>Requests go to your manager <b>{leaves.manager.name}</b>. Once approved, those days are marked <b style={{ color: STATUS_META.leave.color }}>Leave</b>.</>
+              : <>Requests go to your admin. Once approved, those days are marked <b style={{ color: STATUS_META.leave.color }}>Leave</b>.</>}
+          </p>
+
+          {leaveForm && (
+            <form className="ma-leave-form" onSubmit={submitLeave}>
+              <div className="ma-leave-grid">
+                <label>From<input type="date" value={leaveForm.fromDate} onChange={e => setLF('fromDate', e.target.value)} required /></label>
+                <label>To<input type="date" value={leaveForm.toDate} min={leaveForm.fromDate} onChange={e => setLF('toDate', e.target.value)} required /></label>
+                <label>Type
+                  <select value={leaveForm.leaveType} onChange={e => setLF('leaveType', e.target.value)}>
+                    {Object.entries(LEAVE_TYPE_NAMES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                  </select>
+                </label>
+              </div>
+              {leaveForm.fromDate && leaveForm.fromDate === leaveForm.toDate && (
+                <label className="ma-leave-half">
+                  <input type="checkbox" checked={leaveForm.halfDay} onChange={e => setLF('halfDay', e.target.checked)} /> Half day only
+                </label>
+              )}
+              <label className="ma-leave-reason">Reason
+                <textarea rows={2} maxLength={1000} value={leaveForm.reason} onChange={e => setLF('reason', e.target.value)} placeholder="e.g. Family function, doctor's appointment…" required />
+              </label>
+              <div className="ma-leave-foot">
+                <span>
+                  {leaveForm.halfDay ? 'Half a day' : (() => { const n = weekdaysBetween(leaveForm.fromDate, leaveForm.toDate); return `${n} working day${n === 1 ? '' : 's'} (weekends and holidays don't count)` })()}
+                </span>
+                <div>
+                  <button type="button" className="ma-signout" onClick={() => setLeaveForm(null)} disabled={leaveSaving}>Cancel</button>
+                  <button type="submit" className="ma-leave-send" disabled={leaveSaving}>{leaveSaving ? 'Sending…' : 'Send request'}</button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          {!leaves ? (
+            <div className="ma-state" style={{ padding: 16 }}>Loading…</div>
+          ) : leaves.mine.length === 0 ? (
+            !leaveForm && <div className="ma-note info">You haven't asked for any leave yet.</div>
+          ) : (
+            <div className="ma-leaves">
+              {leaves.mine.slice(0, 12).map(l => {
+                const sm = LEAVE_STATUS_META[l.status] || LEAVE_STATUS_META.pending
+                const canWithdraw = l.status === 'pending' || (l.status === 'approved' && l.fromDate > todayStr)
+                return (
+                  <div key={l._id} className="ma-leave">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="ma-leave-when">{fmtLeaveRange(l)}{l.halfDay ? ' · half day' : ''}</div>
+                      <div className="ma-leave-sub">
+                        {LEAVE_TYPE_NAMES[l.leaveType] || 'Leave'} · {l.days} day{l.days === 1 ? '' : 's'}
+                        {l.status !== 'pending' && l.decidedByName && l.status !== 'cancelled' ? ` · by ${l.decidedByName}` : ''}
+                      </div>
+                      {l.decisionNote && l.status === 'rejected' && <div className="ma-leave-note">“{l.decisionNote}”</div>}
+                    </div>
+                    <div className="ma-leave-right">
+                      <span className="ma-proj-pill" style={{ color: sm.color, background: sm.bg, borderColor: sm.border }}>{sm.name}</span>
+                      {canWithdraw && (
+                        <button type="button" className="ma-leave-link" onClick={() => withdrawLeave(l)} disabled={leaveBusy === l._id}>
+                          {leaveBusy === l._id ? '…' : 'Withdraw'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* ── Team leave requests (managers only) ── */}
+        {leaves?.isManager && (() => {
+          const pending = leaves.team.filter(l => l.status === 'pending')
+          const shown = teamFilter === 'pending' ? pending : leaves.team
+          return (
+            <div className="ma-card ma-team">
+              <div className="ma-cal-head" style={{ marginBottom: 6 }}>
+                <h3 style={{ margin: 0 }}>Team leave requests {pending.length > 0 && <span className="ma-badge">{pending.length}</span>}</h3>
+                <div className="ma-seg">
+                  <button type="button" className={teamFilter === 'pending' ? 'on' : ''} onClick={() => setTeamFilter('pending')}>Waiting</button>
+                  <button type="button" className={teamFilter === 'all' ? 'on' : ''} onClick={() => setTeamFilter('all')}>All</button>
+                </div>
+              </div>
+              <p className="ma-hint">You're the manager for these people. Approving marks the days as Leave in their attendance.</p>
+              {shown.length === 0 ? (
+                <div className="ma-note info">{teamFilter === 'pending' ? 'Nothing waiting for you.' : 'No requests from your team yet.'}</div>
+              ) : (
+                <div className="ma-leaves">
+                  {shown.map(l => {
+                    const sm = LEAVE_STATUS_META[l.status] || LEAVE_STATUS_META.pending
+                    return (
+                      <div key={l._id} className="ma-leave">
+                        <div style={{ minWidth: 0 }}>
+                          <div className="ma-leave-when"><b>{l.staffName}</b> · {fmtLeaveRange(l)}{l.halfDay ? ' · half day' : ''}</div>
+                          <div className="ma-leave-sub">{LEAVE_TYPE_NAMES[l.leaveType] || 'Leave'} · {l.days} day{l.days === 1 ? '' : 's'}</div>
+                          {l.reason && <div className="ma-leave-note">“{l.reason}”</div>}
+                        </div>
+                        <div className="ma-leave-right">
+                          {l.status === 'pending' ? (
+                            <>
+                              <button type="button" className="ma-leave-ok" onClick={() => decideLeave(l, 'approved')} disabled={leaveBusy === l._id}>{leaveBusy === l._id ? '…' : 'Approve'}</button>
+                              <button type="button" className="ma-leave-no" onClick={() => decideLeave(l, 'rejected')} disabled={leaveBusy === l._id}>Reject</button>
+                            </>
+                          ) : (
+                            <span className="ma-proj-pill" style={{ color: sm.color, background: sm.bg, borderColor: sm.border }}>{sm.name}</span>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )
+        })()}
 
         {/* ── Month calendar (past days in the access range can be tapped) ── */}
         <div className="ma-card">

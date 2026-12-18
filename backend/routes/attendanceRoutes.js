@@ -13,6 +13,7 @@ const {
   ATTENDANCE_STATUSES, normalizeStatus,
   AttendanceAccess, ACCESS_SCOPES, MAX_VALID_DAYS, istToday, addDays, endOfIstDay, accessWindow,
   getActiveAccess, canStaffMarkDay,
+  LeaveRequest, LEAVE_TYPES,
 } = require('../models/attendance')
 
 const isValidId = (id) => /^[0-9a-fA-F]{24}$/.test(id)
@@ -474,6 +475,239 @@ staffRouter.patch('/my-attendance/mark-past', requireStaff, async (req, res) => 
     record.days = new Map(Object.entries(current))
     const saved = await record.save()
     res.json({ year: y, month: m, days: normalizedDays(saved.days) })
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+// ═════════════════════════════════════════════════════════════
+//  LEAVE REQUESTS
+//  Staff:    GET  /api/my-leaves                 → { mine, team, manager, isManager }
+//            POST /api/my-leaves                 → ask for leave { fromDate, toDate, halfDay, leaveType, reason }
+//            PATCH /api/my-leaves/:id/cancel     → withdraw a request (an approved one only before it starts)
+//  Manager:  PATCH /api/team-leaves/:id          → { decision: 'approved' | 'rejected', note }
+//  Admin:    GET  /api/attendance/leaves         → every request (?status=pending)
+//            PATCH /api/attendance/leaves/:id    → approve / reject / cancel any request
+//  Approving marks each working day 'leave' ('halfday' for a half day) on the office sheet.
+// ═════════════════════════════════════════════════════════════
+const YMD = /^\d{4}-\d{2}-\d{2}$/
+const ymdParts = (s) => { const [y, m, d] = s.split('-').map(Number); return { y, m: m - 1, d } }
+const validYmd = (s) => {
+  if (!YMD.test(String(s || ''))) return false
+  const { y, m, d } = ymdParts(s)
+  const dt = new Date(Date.UTC(y, m, d))
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m && dt.getUTCDate() === d
+}
+const MAX_LEAVE_SPAN = 62 // calendar days in one request
+const fullName = (s) => (s ? `${s.firstName || ''} ${s.lastName || ''}`.trim() : '')
+
+// Working days (Mon–Fri, not a company holiday) between two dates, as 'YYYY-MM-DD'
+const workingDatesBetween = async (ownerId, fromDate, toDate) => {
+  const out = []
+  const holidayCache = {}
+  for (let cur = fromDate; cur <= toDate; cur = addDays(cur, 1)) {
+    const { y, m, d } = ymdParts(cur)
+    const wd = new Date(Date.UTC(y, m, d)).getUTCDay()
+    if (wd === 0 || wd === 6) continue
+    const key = `${y}-${m}`
+    if (!holidayCache[key]) {
+      holidayCache[key] = new Set((await Holiday.find({ userId: ownerId, year: y, month: m })).map(h => Number(h.day)))
+    }
+    if (!holidayCache[key].has(d)) out.push(cur)
+  }
+  return out
+}
+
+// Mark (or unmark) office attendance for a list of dates, one write per month
+const markOfficeDays = async (ownerId, staffId, dates, status, { onlyIf = null } = {}) => {
+  const byMonth = {}
+  dates.forEach(s => { const { y, m, d } = ymdParts(s); (byMonth[`${y}-${m}`] = byMonth[`${y}-${m}`] || { y, m, days: [] }).days.push(d) })
+  for (const { y, m, days } of Object.values(byMonth)) {
+    const record = await Attendance.findOne({ userId: ownerId, staffId, year: y, month: m })
+      || new Attendance({ userId: ownerId, staffId, year: y, month: m, days: {} })
+    const current = normalizedDays(record.days)
+    days.forEach(d => {
+      if (status === null) { if (!onlyIf || onlyIf.includes(current[String(d)])) delete current[String(d)] }
+      else current[String(d)] = status
+    })
+    record.days = new Map(Object.entries(current))
+    await record.save()
+  }
+}
+
+// Approve: mark the days. Undo: take off the marks this request made (if nobody changed them since).
+const approveLeave = async (leave) => {
+  const dates = await workingDatesBetween(leave.userId, leave.fromDate, leave.toDate)
+  await markOfficeDays(leave.userId, leave.staffId, dates, leave.halfDay ? 'halfday' : 'leave')
+  return dates
+}
+const undoLeave = async (leave) => {
+  if (!leave.markedDays || !leave.markedDays.length) return
+  await markOfficeDays(leave.userId, leave.staffId, leave.markedDays, null, { onlyIf: [leave.halfDay ? 'halfday' : 'leave'] })
+}
+
+// The decision itself (shared by managers and the admin)
+const decideLeave = async (leave, decision, { by, byName, note }) => {
+  if (decision === 'approved') {
+    leave.markedDays = await approveLeave(leave)
+  } else if (leave.status === 'approved') {
+    await undoLeave(leave) // rejecting / cancelling something already approved
+    leave.markedDays = []
+  }
+  leave.status = decision
+  leave.decidedBy = by
+  leave.decidedByName = byName || ''
+  leave.decisionNote = String(note || '').trim().slice(0, 500)
+  leave.decidedAt = new Date()
+  return leave.save()
+}
+
+const leaveToClient = (l, names = {}) => {
+  const o = typeof l.toObject === 'function' ? l.toObject() : { ...l }
+  return { ...o, staffName: names[String(o.staffId)] || '', managerName: names[String(o.managerId)] || '' }
+}
+const namesFor = async (ownerId) => {
+  const Staff = mongoose.model('Staff')
+  const list = await Staff.find({ userId: ownerId }).select('firstName lastName')
+  return Object.fromEntries(list.map(s => [String(s._id), fullName(s)]))
+}
+
+// ─── GET my leave requests (+ my team's, if I'm a manager) ───
+staffRouter.get('/my-leaves', requireStaff, async (req, res) => {
+  try {
+    const me = req.staff
+    const Staff = mongoose.model('Staff')
+    const [mine, team, reports, names] = await Promise.all([
+      LeaveRequest.find({ userId: me.userId, staffId: me._id }).sort({ fromDate: -1 }).limit(100),
+      LeaveRequest.find({ userId: me.userId, managerId: me._id }).sort({ status: 1, fromDate: -1 }).limit(200),
+      Staff.countDocuments({ userId: me.userId, managerId: me._id }),
+      namesFor(me.userId),
+    ])
+    res.json({
+      mine: mine.map(l => leaveToClient(l, names)),
+      team: team.map(l => leaveToClient(l, names)),
+      isManager: reports > 0 || team.length > 0,
+      manager: me.managerId ? { id: me.managerId, name: names[String(me.managerId)] || me.reportingManager || '' } : null,
+      types: LEAVE_TYPES,
+    })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ─── ASK for leave ───
+// Body: { fromDate: 'YYYY-MM-DD', toDate: 'YYYY-MM-DD', halfDay?: boolean, leaveType?: string, reason?: string }
+staffRouter.post('/my-leaves', requireStaff, async (req, res) => {
+  try {
+    const me = req.staff
+    const fromDate = String(req.body.fromDate || '')
+    const toDate = String(req.body.toDate || fromDate)
+    if (!validYmd(fromDate) || !validYmd(toDate)) return res.status(400).json({ error: 'Choose valid dates' })
+    if (toDate < fromDate) return res.status(400).json({ error: 'The end date is before the start date' })
+    const { y: fy, m: fm, d: fd } = ymdParts(fromDate), { y: ty, m: tm, d: td } = ymdParts(toDate)
+    const span = Math.round((Date.UTC(ty, tm, td) - Date.UTC(fy, fm, fd)) / 86400000) + 1
+    if (span > MAX_LEAVE_SPAN) return res.status(400).json({ error: `One request can cover up to ${MAX_LEAVE_SPAN} days` })
+    const halfDay = Boolean(req.body.halfDay)
+    if (halfDay && fromDate !== toDate) return res.status(400).json({ error: 'A half day is for one date only' })
+    const leaveType = LEAVE_TYPES.includes(req.body.leaveType) ? req.body.leaveType : 'casual'
+    const reason = String(req.body.reason || '').trim().slice(0, 1000)
+    if (!reason) return res.status(400).json({ error: 'Add a reason for your manager' })
+
+    const dates = await workingDatesBetween(me.userId, fromDate, toDate)
+    if (!dates.length) return res.status(400).json({ error: 'There are no working days in those dates (weekends and holidays are off anyway)' })
+
+    // No two open requests for the same days
+    const clash = await LeaveRequest.findOne({
+      userId: me.userId, staffId: me._id, status: { $in: ['pending', 'approved'] },
+      fromDate: { $lte: toDate }, toDate: { $gte: fromDate },
+    })
+    if (clash) return res.status(409).json({ error: `You already have a ${clash.status} request for ${clash.fromDate === clash.toDate ? clash.fromDate : `${clash.fromDate} – ${clash.toDate}`}` })
+
+    const leave = await LeaveRequest.create({
+      userId: me.userId, staffId: me._id, managerId: me.managerId || null,
+      fromDate, toDate, halfDay, leaveType, reason, days: halfDay ? 0.5 : dates.length,
+    })
+    const names = await namesFor(me.userId)
+    res.status(201).json(leaveToClient(leave, names))
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+// ─── WITHDRAW my request ───
+// Pending → cancelled. Approved → cancelled and the Leave marks are taken off, but only before it starts.
+staffRouter.patch('/my-leaves/:id/cancel', requireStaff, async (req, res) => {
+  try {
+    const me = req.staff
+    if (!isValidId(req.params.id)) return res.status(400).json({ error: 'Invalid request' })
+    const leave = await LeaveRequest.findOne({ _id: req.params.id, userId: me.userId, staffId: me._id })
+    if (!leave) return res.status(404).json({ error: 'Request not found' })
+    if (!['pending', 'approved'].includes(leave.status)) return res.status(400).json({ error: `This request is already ${leave.status}` })
+    if (leave.status === 'approved' && leave.fromDate <= istToday()) {
+      return res.status(403).json({ error: 'This leave has already started — ask your admin to change it' })
+    }
+    const saved = await decideLeave(leave, 'cancelled', { by: 'employee', byName: fullName(me), note: 'Withdrawn' })
+    res.json(leaveToClient(saved, await namesFor(me.userId)))
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+// ─── MANAGER approves / rejects a team member's request ───
+// Body: { decision: 'approved' | 'rejected', note? }
+staffRouter.patch('/team-leaves/:id', requireStaff, async (req, res) => {
+  try {
+    const me = req.staff
+    if (!isValidId(req.params.id)) return res.status(400).json({ error: 'Invalid request' })
+    const decision = req.body.decision
+    if (!['approved', 'rejected'].includes(decision)) return res.status(400).json({ error: 'decision must be approved or rejected' })
+    const leave = await LeaveRequest.findOne({ _id: req.params.id, userId: me.userId, managerId: me._id })
+    if (!leave) return res.status(404).json({ error: 'Request not found' })
+    if (String(leave.staffId) === String(me._id)) return res.status(403).json({ error: "You can't decide your own leave" })
+    if (leave.status !== 'pending') return res.status(400).json({ error: `This request is already ${leave.status}` })
+    if (decision === 'rejected' && !String(req.body.note || '').trim()) {
+      return res.status(400).json({ error: 'Add a short note saying why it is rejected' })
+    }
+    const saved = await decideLeave(leave, decision, { by: 'manager', byName: fullName(me), note: req.body.note })
+    res.json(leaveToClient(saved, await namesFor(me.userId)))
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+// ─── ADMIN: every request ───
+router.get('/leaves', async (req, res) => {
+  try {
+    const { userId } = getAuth(req)
+    const filter = { userId }
+    if (['pending', 'approved', 'rejected', 'cancelled'].includes(req.query.status)) filter.status = req.query.status
+    const [list, names] = await Promise.all([
+      LeaveRequest.find(filter).sort({ createdAt: -1 }).limit(300),
+      namesFor(userId),
+    ])
+    res.json(list.map(l => leaveToClient(l, names)))
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ─── ADMIN: approve / reject a pending request, or cancel an approved one ───
+// Body: { decision: 'approved' | 'rejected' | 'cancelled', note? }
+router.patch('/leaves/:id', async (req, res) => {
+  try {
+    const { userId } = getAuth(req)
+    if (!isValidId(req.params.id)) return res.status(400).json({ error: 'Invalid request' })
+    const decision = req.body.decision
+    if (!['approved', 'rejected', 'cancelled'].includes(decision)) {
+      return res.status(400).json({ error: 'decision must be approved, rejected or cancelled' })
+    }
+    const leave = await LeaveRequest.findOne({ _id: req.params.id, userId })
+    if (!leave) return res.status(404).json({ error: 'Request not found' })
+    if (decision === 'cancelled' ? leave.status !== 'approved' && leave.status !== 'pending' : leave.status !== 'pending') {
+      return res.status(400).json({ error: `This request is already ${leave.status}` })
+    }
+    const saved = await decideLeave(leave, decision, { by: 'admin', byName: 'Admin', note: req.body.note })
+    res.json(leaveToClient(saved, await namesFor(userId)))
   } catch (err) {
     res.status(400).json({ error: err.message })
   }

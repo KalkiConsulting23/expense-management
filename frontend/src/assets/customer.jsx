@@ -69,6 +69,24 @@ const addressText = (a = {}) =>
   [a.line1, a.line2, a.city, a.state && a.state !== a.city ? a.state : '', a.pincode, a.country && a.country !== 'India' ? a.country : '']
     .filter(Boolean).join(', ')
 
+// ─── Billed amount helpers ───
+// Billing is counted on the invoice date, by Indian financial year (April → March).
+// Only issued and paid invoices count — drafts and cancelled invoices are left out.
+const FY_MONTHS = ['Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar']
+const BILLED_STATUSES = ['issued', 'paid']
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}/
+const fyOf = (iso) => { const [y, m] = String(iso).split('-').map(Number); return m >= 4 ? y : y - 1 }
+const fyText = (fy) => `FY ${fy}-${String((fy + 1) % 100).padStart(2, '0')}`
+const fyMonthIndex = (iso) => (Number(String(iso).slice(5, 7)) + 8) % 12 // Apr → 0 … Mar → 11
+const todayIso = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10) // India time
+const inr = (n) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`
+// Amount of an invoice in ₹ (foreign-currency invoices use their exchange rate)
+const invoiceInr = (inv, basis) => {
+  const amount = Number(basis === 'subtotal' ? inv.subtotal : inv.total) || 0
+  const fx = inv.currency && inv.currency !== 'INR' ? (Number(inv.fxRate) || 1) : 1
+  return amount * fx
+}
+
 const Customers = () => {
   const [customers, setCustomers] = useState([])
   const [loading, setLoading] = useState(true)
@@ -84,6 +102,15 @@ const Customers = () => {
   const [lookup, setLookup] = useState(null) // { status: 'loading' | 'ok' | 'offline' | 'existing' | 'error', message, existing }
   const [toast, setToast] = useState(null)
   const [confirmDelete, setConfirmDelete] = useState(null)
+
+  // Billed amount table
+  const [invoices, setInvoices] = useState([])
+  const [invLoading, setInvLoading] = useState(true)
+  const [invError, setInvError] = useState('')
+  const [billView, setBillView] = useState('month') // month = month-wise in one FY · year = year-wise
+  const [billFy, setBillFy] = useState(() => fyOf(todayIso()))
+  const [billBasis, setBillBasis] = useState('total') // total = with GST · subtotal = before GST
+  const [showUnbilled, setShowUnbilled] = useState(false)
 
   const showToast = (type, msg) => {
     setToast({ type, msg })
@@ -102,6 +129,22 @@ const Customers = () => {
         setError(err.message)
       } finally {
         setLoading(false)
+      }
+    })()
+  }, [])
+
+  // ─── Load invoices (for the Billed amount table) ───
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/invoices/all`)
+        const data = await res.json().catch(() => [])
+        if (!res.ok) throw new Error(data.error || 'Could not load invoices')
+        setInvoices(Array.isArray(data) ? data : [])
+      } catch (err) {
+        setInvError(err.message)
+      } finally {
+        setInvLoading(false)
       }
     })()
   }, [])
@@ -264,6 +307,69 @@ const Customers = () => {
     unregistered: customers.filter(c => c.type === 'unregistered').length,
     international: customers.filter(c => c.type === 'international').length,
   }), [customers])
+
+  // ─── Billed amount: per customer, per financial year, per month ───
+  const billing = useMemo(() => {
+    const rows = new Map() // customer id → { id, name, type, gstin, deleted, years: { fy: { months[12], total, count } }, total, count }
+    const fys = new Set([fyOf(todayIso())])
+    for (const c of customers) {
+      rows.set(String(c._id), { id: String(c._id), name: c.legalName, type: c.type, gstin: c.gstin || '', deleted: false, years: {}, total: 0, count: 0 })
+    }
+    for (const inv of invoices) {
+      if (!BILLED_STATUSES.includes(inv.status) || !ISO_DAY.test(inv.invoiceDate || '')) continue
+      const id = String(inv.customerId || `name:${inv.buyer?.legalName || 'Unknown customer'}`)
+      if (!rows.has(id)) {
+        // The customer was deleted — keep their billing under the name on the invoice
+        rows.set(id, { id, name: inv.buyer?.legalName || 'Unknown customer', type: inv.buyer?.type || '', gstin: inv.buyer?.gstin || '', deleted: true, years: {}, total: 0, count: 0 })
+      }
+      const row = rows.get(id)
+      const fy = fyOf(inv.invoiceDate)
+      fys.add(fy)
+      const year = row.years[fy] || (row.years[fy] = { months: Array(12).fill(0), total: 0, count: 0 })
+      const amount = invoiceInr(inv, billBasis)
+      year.months[fyMonthIndex(inv.invoiceDate)] += amount
+      year.total += amount
+      year.count += 1
+      row.total += amount
+      row.count += 1
+    }
+    return { rows: [...rows.values()], fys: [...fys].sort((a, b) => a - b) }
+  }, [customers, invoices, billBasis])
+
+  // Rows shown: same search and type tabs as the customer list above
+  const billRows = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    const amountOf = (r) => (billView === 'month' ? (r.years[billFy]?.total || 0) : r.total)
+    return billing.rows
+      .filter(r => typeFilter === 'all' || r.type === typeFilter)
+      .filter(r => !q || `${r.name} ${r.gstin}`.toLowerCase().includes(q))
+      .filter(r => showUnbilled || amountOf(r) > 0)
+      .sort((a, b) => amountOf(b) - amountOf(a) || a.name.localeCompare(b.name))
+  }, [billing, search, typeFilter, showUnbilled, billView, billFy])
+
+  // Column totals for the footer
+  const billTotals = useMemo(() => {
+    const months = Array(12).fill(0)
+    const years = {}
+    let fyTotal = 0, allTotal = 0
+    for (const r of billRows) {
+      const y = r.years[billFy]
+      if (y) { y.months.forEach((v, i) => { months[i] += v }); fyTotal += y.total }
+      for (const fy of billing.fys) years[fy] = (years[fy] || 0) + (r.years[fy]?.total || 0)
+      allTotal += r.total
+    }
+    return { months, years, fyTotal, allTotal }
+  }, [billRows, billFy, billing.fys])
+
+  // Months of the chosen FY that haven't started yet (shown dimmed)
+  const today = todayIso()
+  const isFutureMonth = (i) => {
+    const year = i <= 8 ? billFy : billFy + 1
+    const month = ((i + 3) % 12) + 1
+    return `${year}-${String(month).padStart(2, '0')}` > today.slice(0, 7)
+  }
+  const thisMonthIdx = fyOf(today) === billFy ? fyMonthIndex(today) : -1
+  const billCell = (v) => (v > 0 ? inr(v) : <span className="cu-zero">—</span>)
 
   // ─── Form fields (plain JSX, so inputs keep focus while typing) ───
   const input = (label, value, onChange, opts = {}) => (
@@ -434,6 +540,44 @@ const Customers = () => {
         .cu-toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); padding: 12px 18px; border-radius: 11px; font-size: 14px; font-weight: 500; z-index: 1100; box-shadow: 0 10px 30px rgba(15,23,42,0.25); }
         .cu-toast.success { background: #0f172a; color: #fff; }
         .cu-toast.error { background: #fff; color: #e11d48; border: 1px solid #fecdd3; }
+        /* Billed amount */
+        .cu-bill { margin-top: 30px; }
+        .cu-bill-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+        .cu-bill-title { font-size: 21px; font-weight: 700; letter-spacing: -0.4px; margin: 0; }
+        .cu-bill-sub { font-size: 13.5px; color: #64748b; margin-top: 4px; }
+        .cu-bill-tools { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+        .cu-bill-tools .cu-select { height: 40px; width: auto; min-width: 150px; font-size: 14px; padding-left: 14px; border-radius: 10px; }
+        .cu-bill-tools .cu-tab { height: 32px; }
+        .cu-check { display: inline-flex; align-items: center; gap: 7px; font-size: 13.5px; color: #475569; cursor: pointer; user-select: none; }
+        .cu-check input { width: 16px; height: 16px; accent-color: #4f46e5; cursor: pointer; }
+        .cu-bill-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 14px; }
+        .cu-stat { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 14px 18px; }
+        .cu-stat-label { font-size: 12px; font-weight: 600; letter-spacing: 0.8px; text-transform: uppercase; color: #64748b; }
+        .cu-stat-val { font-size: 21px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+        .cu-stat-sub { font-size: 12.5px; color: #94a3b8; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .cu-bt { width: 100%; border-collapse: separate; border-spacing: 0; min-width: 980px; font-variant-numeric: tabular-nums; }
+        .cu-bt th { font-size: 12px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.7px; padding: 13px 12px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; text-align: right; white-space: nowrap; }
+        .cu-bt td { padding: 13px 12px; border-bottom: 1px solid #f1f5f9; font-size: 13.5px; color: #1e293b; text-align: right; white-space: nowrap; }
+        .cu-bt th:first-child, .cu-bt td:first-child { text-align: left; position: sticky; left: 0; z-index: 1; background: #fff; min-width: 210px; max-width: 260px; white-space: normal; box-shadow: 1px 0 0 #e2e8f0; }
+        .cu-bt th:first-child { background: #f8fafc; }
+        .cu-bt td.tot, .cu-bt th.tot { font-weight: 700; background: #f5f3ff; color: #3730a3; }
+        .cu-bt th.now { color: #4f46e5; }
+        .cu-bt th.future, .cu-bt td.future { color: #cbd5e1; }
+        .cu-bt tbody tr:hover td { background: #f8fafc; }
+        .cu-bt tbody tr:hover td.tot { background: #ede9fe; }
+        .cu-bt tfoot td { font-weight: 700; background: #f8fafc; border-top: 2px solid #e2e8f0; border-bottom: none; color: #0f172a; }
+        .cu-bt tfoot td:first-child { background: #f8fafc; }
+        .cu-bt tfoot td.tot { background: #ede9fe; }
+        .cu-bt .cu-zero { color: #cbd5e1; }
+        .cu-bt .nm { font-weight: 600; color: #0f172a; font-size: 14px; }
+        .cu-bt .nm-sub { display: block; font-size: 12px; color: #94a3b8; font-weight: 400; margin-top: 2px; }
+        @media (max-width: 720px) {
+          .cu-bill-tools { width: 100%; }
+          .cu-bill-tools .cu-select { flex: 1; }
+          .cu-bill-stats { grid-template-columns: 1fr 1fr; }
+          .cu-stat-val { font-size: 18px; }
+          .cu-bt th:first-child, .cu-bt td:first-child { min-width: 150px; }
+        }
         @media (max-width: 720px) {
           .cu-grid { grid-template-columns: 1fr; }
           .cu-types { grid-template-columns: 1fr; }
@@ -556,6 +700,148 @@ const Customers = () => {
           </>
         )}
       </div>
+
+      {/* ─── Billed amount: month-wise and year-wise, per customer ─── */}
+      {!loading && !error && (
+        <div className="cu-bill">
+          <div className="cu-bill-head">
+            <div>
+              <h2 className="cu-bill-title">Billed amount</h2>
+              <div className="cu-bill-sub">
+                Issued and paid invoices, by invoice date{billBasis === 'total' ? ', including GST' : ', before GST'} · drafts and cancelled invoices are not counted
+              </div>
+            </div>
+            <div className="cu-bill-tools">
+              <div className="cu-tabs" role="tablist" aria-label="Billing view">
+                <button type="button" role="tab" aria-selected={billView === 'month'} className={`cu-tab${billView === 'month' ? ' on' : ''}`} onClick={() => setBillView('month')}>Month-wise</button>
+                <button type="button" role="tab" aria-selected={billView === 'year'} className={`cu-tab${billView === 'year' ? ' on' : ''}`} onClick={() => setBillView('year')}>Year-wise</button>
+              </div>
+              {billView === 'month' && (
+                <select className="cu-select" value={billFy} onChange={e => setBillFy(Number(e.target.value))} aria-label="Financial year">
+                  {[...billing.fys].reverse().map(fy => <option key={fy} value={fy}>{fyText(fy)}</option>)}
+                </select>
+              )}
+              <select className="cu-select" value={billBasis} onChange={e => setBillBasis(e.target.value)} aria-label="Amount">
+                <option value="total">With GST</option>
+                <option value="subtotal">Before GST</option>
+              </select>
+              <label className="cu-check">
+                <input type="checkbox" checked={showUnbilled} onChange={e => setShowUnbilled(e.target.checked)} />
+                Show customers with no billing
+              </label>
+            </div>
+          </div>
+
+          {!invLoading && !invError && (() => {
+            const top = billRows[0]
+            const topAmount = top ? (billView === 'month' ? (top.years[billFy]?.total || 0) : top.total) : 0
+            const thisMonth = thisMonthIdx >= 0 ? billTotals.months[thisMonthIdx] : null
+            return (
+              <div className="cu-bill-stats">
+                {billView === 'month' ? (
+                  <>
+                    <div className="cu-stat"><div className="cu-stat-label">Billed in {fyText(billFy)}</div><div className="cu-stat-val">{inr(billTotals.fyTotal)}</div></div>
+                    {thisMonth !== null && (
+                      <div className="cu-stat"><div className="cu-stat-label">This month ({FY_MONTHS[thisMonthIdx]})</div><div className="cu-stat-val">{inr(thisMonth)}</div></div>
+                    )}
+                  </>
+                ) : (
+                  <div className="cu-stat"><div className="cu-stat-label">Billed — all years</div><div className="cu-stat-val">{inr(billTotals.allTotal)}</div></div>
+                )}
+                <div className="cu-stat">
+                  <div className="cu-stat-label">Top customer</div>
+                  <div className="cu-stat-val">{topAmount > 0 ? inr(topAmount) : '—'}</div>
+                  <div className="cu-stat-sub">{topAmount > 0 ? top.name : 'No billing yet'}</div>
+                </div>
+              </div>
+            )
+          })()}
+
+          <div className="cu-card">
+            {invLoading ? (
+              <div className="cu-empty">Loading invoices…</div>
+            ) : invError ? (
+              <div className="cu-empty" style={{ color: '#e11d48' }}>{invError}</div>
+            ) : billRows.length === 0 ? (
+              <div className="cu-empty">
+                {billView === 'month' ? `No invoices billed in ${fyText(billFy)}` : 'No invoices billed yet'}
+                {(search || typeFilter !== 'all') ? ' for the customers in this search.' : '.'}
+              </div>
+            ) : (
+              <div className="cu-scroll">
+                {billView === 'month' ? (
+                  <table className="cu-bt">
+                    <thead>
+                      <tr>
+                        <th>Customer</th>
+                        {FY_MONTHS.map((m, i) => (
+                          <th key={m} className={isFutureMonth(i) ? 'future' : i === thisMonthIdx ? 'now' : ''}>
+                            {m} {String(i <= 8 ? billFy : billFy + 1).slice(2)}
+                          </th>
+                        ))}
+                        <th className="tot">{fyText(billFy)}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {billRows.map(r => {
+                        const y = r.years[billFy]
+                        return (
+                          <tr key={r.id}>
+                            <td>
+                              <span className="nm">{r.name}</span>
+                              <span className="nm-sub">{r.deleted ? 'Deleted customer · ' : ''}{y?.count || 0} invoice{(y?.count || 0) !== 1 ? 's' : ''}</span>
+                            </td>
+                            {FY_MONTHS.map((m, i) => (
+                              <td key={m} className={isFutureMonth(i) ? 'future' : ''}>{billCell(y ? y.months[i] : 0)}</td>
+                            ))}
+                            <td className="tot">{billCell(y?.total || 0)}</td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr>
+                        <td>Total</td>
+                        {billTotals.months.map((v, i) => <td key={i} className={isFutureMonth(i) ? 'future' : ''}>{billCell(v)}</td>)}
+                        <td className="tot">{inr(billTotals.fyTotal)}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                ) : (
+                  <table className="cu-bt" style={{ minWidth: Math.max(560, 260 + billing.fys.length * 150) }}>
+                    <thead>
+                      <tr>
+                        <th>Customer</th>
+                        {billing.fys.map(fy => <th key={fy}>{fyText(fy)}</th>)}
+                        <th className="tot">All years</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {billRows.map(r => (
+                        <tr key={r.id}>
+                          <td>
+                            <span className="nm">{r.name}</span>
+                            <span className="nm-sub">{r.deleted ? 'Deleted customer · ' : ''}{r.count} invoice{r.count !== 1 ? 's' : ''}</span>
+                          </td>
+                          {billing.fys.map(fy => <td key={fy}>{billCell(r.years[fy]?.total || 0)}</td>)}
+                          <td className="tot">{billCell(r.total)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr>
+                        <td>Total</td>
+                        {billing.fys.map(fy => <td key={fy}>{billCell(billTotals.years[fy] || 0)}</td>)}
+                        <td className="tot">{inr(billTotals.allTotal)}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* ─── Add / edit popup ─── */}
       {editing && (

@@ -92,6 +92,11 @@ const fmtExpiry = (iso) => {
 }
 const ACCESS_VALIDITY = [1, 3, 7]
 
+// Leave requests (asked by staff, approved by their manager or here)
+const LEAVE_TYPE_NAMES = { casual: 'Casual', sick: 'Sick', earned: 'Earned', unpaid: 'Unpaid', other: 'Other' }
+const fmtLeaveDay = (s) => { const [y, m, d] = String(s || '').split('-').map(Number); return y ? `${WEEKDAY[new Date(y, m - 1, d).getDay()]} ${d} ${MONTH_FULL[m - 1].slice(0, 3)}` : '' }
+const fmtLeaveRange = (l) => (l.fromDate === l.toDate ? fmtLeaveDay(l.fromDate) : `${fmtLeaveDay(l.fromDate)} – ${fmtLeaveDay(l.toDate)}`)
+
 const Attendance = () => {
   const navigate = useNavigate()
   const { getToken } = useAuth()
@@ -115,6 +120,9 @@ const Attendance = () => {
   const [accessSaving, setAccessSaving] = useState(null) // staffId being granted/revoked
   const [accessDays, setAccessDays] = useState(3)      // how long a new grant lasts
   const menuRef = useRef(null)
+  const [leaveReqs, setLeaveReqs] = useState([])   // pending leave requests
+  const [leaveOpen, setLeaveOpen] = useState(true)
+  const [leaveBusy, setLeaveBusy] = useState(null)
 
   // staffId → active grant
   const accessMap = useMemo(() => {
@@ -257,6 +265,49 @@ const Attendance = () => {
     load()
     return () => { cancelled = true }
   }, [year, month, fetchStaff, fetchMonth])
+
+  // ── Leave requests waiting for a decision ──
+  const loadLeaveReqs = useCallback(async () => {
+    try {
+      const token = await getToken()
+      const res = await fetch(`${API_BASE}/attendance/leaves?status=pending`, { headers: { Authorization: `Bearer ${token}` } })
+      if (!res.ok) return
+      const data = await res.json()
+      setLeaveReqs(Array.isArray(data) ? data : [])
+    } catch { /* the panel just stays empty */ }
+  }, [getToken])
+  useEffect(() => { loadLeaveReqs() }, [loadLeaveReqs, year, month])
+
+  const decideLeaveReq = async (l, decision) => {
+    if (leaveBusy) return
+    let note = ''
+    if (decision === 'rejected') {
+      note = window.prompt(`Why are you rejecting ${l.staffName}'s leave for ${fmtLeaveRange(l)}?`)
+      if (note === null) return
+    } else if (!window.confirm(`Approve ${l.staffName}'s ${LEAVE_TYPE_NAMES[l.leaveType] || ''} leave for ${fmtLeaveRange(l)}${l.halfDay ? ' (half day)' : ''}?\n\nThose working days will be marked ${l.halfDay ? 'Half Day' : 'Leave'}.`)) return
+    setLeaveBusy(l._id)
+    try {
+      const token = await getToken()
+      const res = await fetch(`${API_BASE}/attendance/leaves/${l._id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ decision, note }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Could not save')
+      setLeaveReqs(list => list.filter(x => x._id !== l._id))
+      if (decision === 'approved') {
+        const monthData = await fetchMonth(year, month) // show the new Leave marks
+        setAttendance(monthData.attendance || [])
+      }
+      showToast('success', `${decision === 'approved' ? 'Approved' : 'Rejected'} ${l.staffName}'s leave`)
+    } catch (err) {
+      showToast('error', err.message || 'Something went wrong')
+      loadLeaveReqs()
+    } finally {
+      setLeaveBusy(null)
+    }
+  }
 
   // ── Shadows ──
   // While Deepak shadows Simrat on a project, both can mark that project and BOTH rows show the better
@@ -1054,6 +1105,25 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
           font: inherit; font-size: 12.5px; color: #374151; padding: 0 10px; cursor: pointer; max-width: 220px;
         }
 
+        /* Leave requests panel */
+        .lv-panel { border: 1px solid #ddd6fe; background: #faf8ff; border-radius: 16px; margin-bottom: 20px; overflow: hidden; }
+        .lv-head { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 13px 18px; border: none; background: #f5f3ff; font: inherit; font-size: 14px; color: #4c1d95; cursor: pointer; text-align: left; }
+        .lv-count { display: inline-block; margin-left: 6px; padding: 2px 9px; border-radius: 999px; background: #7c3aed; color: #fff; font-size: 12px; font-weight: 700; }
+        .lv-head-note { font-size: 12.5px; color: #7c3aed; }
+        .lv-row { display: flex; align-items: center; gap: 16px; padding: 12px 18px; border-top: 1px solid #ede9fe; flex-wrap: wrap; }
+        .lv-who { flex: 0 0 200px; min-width: 0; }
+        .lv-name { font-size: 14px; font-weight: 700; color: #0f172a; }
+        .lv-sub { font-size: 12px; color: #64748b; margin-top: 2px; }
+        .lv-what { flex: 1 1 260px; font-size: 13.5px; color: #334155; min-width: 0; }
+        .lv-reason { font-size: 12.5px; color: #64748b; font-style: italic; margin-top: 3px; overflow-wrap: anywhere; }
+        .lv-acts { display: flex; gap: 8px; }
+        .lv-ok, .lv-no { height: 34px; padding: 0 14px; border-radius: 9px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; border: 1px solid; }
+        .lv-ok { background: #16a34a; border-color: #16a34a; color: #fff; }
+        .lv-ok:hover { background: #15803d; }
+        .lv-no { background: #fff; border-color: #fecaca; color: #b91c1c; }
+        .lv-no:hover { background: #fef2f2; }
+        .lv-ok:disabled, .lv-no:disabled { opacity: 0.6; cursor: wait; }
+
         .state, .empty {
           text-align: center; padding: 56px 20px; color: #94a3b8; font-size: 14.5px;
           background: #fff; border: 1px solid #e2e8f0; border-radius: 18px;
@@ -1165,6 +1235,32 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
             </>}
           </div>
           <span className="att-kpi-pill">{MONTH_FULL[month]} {year}</span>
+        </div>
+      )}
+
+      {/* ─── Leave requests waiting for a decision ─── */}
+      {leaveReqs.length > 0 && (
+        <div className="lv-panel">
+          <button type="button" className="lv-head" onClick={() => setLeaveOpen(o => !o)} aria-expanded={leaveOpen}>
+            <span><b>Leave requests</b> <span className="lv-count">{leaveReqs.length} waiting</span></span>
+            <span className="lv-head-note">Managers can approve their team's from their own login · you can decide any of them here {leaveOpen ? '▴' : '▾'}</span>
+          </button>
+          {leaveOpen && leaveReqs.map(l => (
+            <div key={l._id} className="lv-row">
+              <div className="lv-who">
+                <div className="lv-name">{l.staffName || 'Staff'}</div>
+                <div className="lv-sub">{l.managerName ? `Manager: ${l.managerName}` : 'No manager — needs you'}</div>
+              </div>
+              <div className="lv-what">
+                <div><b>{fmtLeaveRange(l)}</b>{l.halfDay ? ' · half day' : ''} · {LEAVE_TYPE_NAMES[l.leaveType] || 'Leave'} · {l.days} day{l.days === 1 ? '' : 's'}</div>
+                {l.reason && <div className="lv-reason">“{l.reason}”</div>}
+              </div>
+              <div className="lv-acts">
+                <button type="button" className="lv-ok" onClick={() => decideLeaveReq(l, 'approved')} disabled={leaveBusy === l._id}>{leaveBusy === l._id ? '…' : 'Approve'}</button>
+                <button type="button" className="lv-no" onClick={() => decideLeaveReq(l, 'rejected')} disabled={leaveBusy === l._id}>Reject</button>
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
