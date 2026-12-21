@@ -341,13 +341,15 @@ const PT_STYLES = `
   .pt-inp:hover { border-color: #94a3b8; }
   .pt-inp:focus { border-color: #4338ca; box-shadow: 0 0 0 3px rgba(67,56,202,0.14); }
   .pt-pct-chip { display: inline-block; padding: 3px 9px; border-radius: 6px; background: #f1f5f9; color: #334155; font-size: 13px; font-weight: 500; }
-  .c-gst { color: #475569; }
-  .c-inv { color: #0f172a; }
-  .c-tds { color: #64748b; }
-  .c-rec { color: #0f172a; font-weight: 700; font-size: 14.5px; }
-  .c-ded-pos { color: #dc2626; font-weight: 600; }
-  .c-ded-zero { color: #059669; font-weight: 600; }
-  .c-muted { color: #cbd5e1; }
+  /* Written as ".pt-table td.x" so they beat the default ".pt-table td" colour */
+  .c-gst, .pt-table td.c-gst { color: #475569; }
+  .c-inv, .pt-table td.c-inv { color: #0f172a; }
+  .c-tds, .pt-table td.c-tds { color: #64748b; }
+  .c-rec, .pt-table td.c-rec { color: #0f172a; font-weight: 700; font-size: 14.5px; }
+  /* Variance / Deduction: received less than expected → red, received in full or more → green */
+  .c-ded-pos, .pt-table td.c-ded-pos, .pt-total td.c-ded-pos { color: #dc2626; font-weight: 700; }
+  .c-ded-zero, .pt-table td.c-ded-zero, .pt-total td.c-ded-zero { color: #059669; font-weight: 700; }
+  .c-muted, .pt-table td.c-muted { color: #cbd5e1; }
   .pt-total td { background: #f8fafc; font-weight: 600; border-top: 1px solid #e2e8f0; border-bottom: none; vertical-align: middle; padding-top: 18px; padding-bottom: 18px; }
   .pt-total td.pt-name { background: #f8fafc; font-size: 13px; font-weight: 700; color: #334155; letter-spacing: 0.8px; text-transform: uppercase; }
   .pt-total td.c-rec { color: #4338ca; }
@@ -1231,6 +1233,8 @@ const ProjectTable = () => {
   const downloadYearlyExcel = () => {
     if (yearlyLoading) { showToast('error', 'Attendance is still loading — try again in a moment'); return; }
     const esc = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    // Variance like on screen: received more than expected → "+13000" (kept as text so Excel shows the +)
+    const varOut = (v) => (v === null || v === undefined ? '' : v < 0 ? `="+${round2(-v)}"` : round2(v));
     const hours = yearly.unitType === 'hours';
     const lines = [[
       'Month', hours ? 'Hours Raised' : 'Days Worked', yearly.single ? `Rate (₹/${hours ? 'hr' : 'day'})` : 'Rate',
@@ -1240,10 +1244,10 @@ const ProjectTable = () => {
       const label = `${MONTH_FULL[m.month]} ${m.year}`;
       if (!m.active) { lines.push([label, '', '', '', '', '', '', '', '', '']); return; }
       lines.push([label, m.units, m.rate ?? '', m.gross, m.gst, m.net, m.tds, m.expected,
-        m.received > 0 ? m.received : '', m.variance ?? '']);
+        m.received > 0 ? m.received : '', varOut(m.variance)]);
     });
     const T = yearly.totals;
-    lines.push(['Total', T.units, T.rate ?? '', T.gross, T.gst, T.net, T.tds, T.expected, T.received, T.variance ?? '']);
+    lines.push(['Total', T.units, T.rate ?? '', T.gross, T.gst, T.net, T.tds, T.expected, T.received, varOut(T.variance)]);
     const blob = new Blob(['\ufeff' + lines.map(l => l.map(esc).join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

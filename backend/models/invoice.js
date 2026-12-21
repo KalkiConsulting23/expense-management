@@ -28,6 +28,17 @@ const itemSchema = new mongoose.Schema(
   { _id: false }
 )
 
+// One payment received against the invoice (an invoice can be paid in parts)
+const paymentSchema = new mongoose.Schema(
+  {
+    date: { type: String, required: true },          // "YYYY-MM-DD" the money came in
+    amount: { type: Number, default: 0, min: 0 },     // received, in the invoice currency
+    withheld: { type: Number, default: 0, min: 0 },   // TDS / amount withheld with this payment
+    note: { type: String, trim: true, default: '' },  // e.g. "UTR 1234", "first part"
+  },
+  { _id: true }
+)
+
 const invoiceSchema = new mongoose.Schema(
   {
     userId: { type: String, required: true, index: true },
@@ -69,9 +80,11 @@ const invoiceSchema = new mongoose.Schema(
     tdsAmount: { type: Number, default: 0 },
 
     subject: { type: String, default: '' },          // e.g. "Invoice for the month of August 2026"
-    amountPaid: { type: Number, default: 0, min: 0 },     // payment made by the customer
-    amountWithheld: { type: Number, default: 0, min: 0 }, // TDS / amount withheld by the customer
-    paidDate: { type: String, default: '' },              // "YYYY-MM-DD" the payment was received (shown in the Income Tracker)
+    // Every payment received, oldest first. The three fields below are worked out from it:
+    payments: { type: [paymentSchema], default: [] },
+    amountPaid: { type: Number, default: 0, min: 0 },     // total received so far
+    amountWithheld: { type: Number, default: 0, min: 0 }, // total TDS / amount withheld so far
+    paidDate: { type: String, default: '' },              // date of the latest payment (the settlement date once fully paid)
 
     notes: { type: String, default: '' },
     terms: { type: String, default: '' },
@@ -91,6 +104,7 @@ const invoiceSchema = new mongoose.Schema(
 invoiceSchema.index({ userId: 1, invoiceNumber: 1 }, { unique: true })
 invoiceSchema.index({ userId: 1, projectId: 1, year: 1, month: 1 })
 invoiceSchema.index({ userId: 1, series: 1, seq: -1 })
+invoiceSchema.index({ userId: 1, invoiceDate: -1, createdAt: -1 }) // the Invoices list (newest first)
 
 // "2026-11-17" → 2026 (FY 2026-27);  "2027-02-10" → 2026
 const fyStartOf = (isoDate) => {
@@ -129,8 +143,38 @@ const computeTotals = ({ items = [], gstRate = 0, supplyType = 'intra', exportUn
   return { items: clean, subtotal, cgst, sgst, igst, taxTotal, total: round2(subtotal + taxTotal), tdsAmount }
 }
 
+// ─── Payments ───
+// An invoice's payments as plain objects. Older invoices saved before part payments existed have only
+// amountPaid / paidDate: they count as one payment (marked legacy, it gets a real id when next saved).
+const paymentsOf = (inv) => {
+  const list = (inv && inv.payments) || []
+  if (list.length) {
+    return list.map(p => ({ _id: p._id, date: p.date, amount: round2(p.amount), withheld: round2(p.withheld), note: p.note || '' }))
+  }
+  const amount = round2(inv && inv.amountPaid), withheld = round2(inv && inv.amountWithheld)
+  if (!(amount > 0 || withheld > 0)) return []
+  return [{ legacy: true, date: (inv.paidDate || inv.invoiceDate), amount, withheld, note: '' }]
+}
+
+// Totals and status from the payments: fully covered → 'paid', otherwise 'issued' (part paid shows a balance)
+const settleState = (payments, total) => {
+  const list = [...(payments || [])]
+    .map(({ legacy, ...p }) => p)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+  const amountPaid = round2(list.reduce((s, p) => s + (Number(p.amount) || 0), 0))
+  const amountWithheld = round2(list.reduce((s, p) => s + (Number(p.withheld) || 0), 0))
+  const settled = Number(total) > 0 && amountPaid + amountWithheld >= Number(total) - 0.01
+  return {
+    payments: list, amountPaid, amountWithheld,
+    paidDate: list.length ? list[list.length - 1].date : '',
+    status: settled ? 'paid' : 'issued',
+  }
+}
+
 module.exports = mongoose.model('Invoice', invoiceSchema)
 module.exports.computeTotals = computeTotals
 module.exports.fyStartOf = fyStartOf
 module.exports.fyLabel = fyLabel
 module.exports.TEMPLATES = TEMPLATES
+module.exports.paymentsOf = paymentsOf
+module.exports.settleState = settleState

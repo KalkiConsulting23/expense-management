@@ -42,8 +42,8 @@ const fmtClock = (iso) => {
 const dateOnly = (d) => (d ? new Date(d).toISOString().slice(0, 10) : '')
 const ymd = (y, m, d) => `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
 
-// Width of each total column on the right (they stay fixed while the dates scroll)
-const TOTAL_COL_WIDTH = 64
+// Width of each total column on the right (the whole month fits on screen, no sideways scrolling)
+const TOTAL_COL_WIDTH = 42
 
 // Older records may still hold numbers — read them as words
 const LEGACY_STATUS = { 1: 'present', 2: 'wfh', 0.5: 'halfday', 0: 'absent', 3: 'leave' }
@@ -967,20 +967,22 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
           border-radius: 18px; border: 1px solid #e2e8f0; overflow: hidden;
           box-shadow: 0 1px 3px rgba(15,23,42,0.04); background: #fff;
         }
-        .att-scroll { overflow-x: auto; }
+        /* The whole month fits the screen: columns share the width (no sideways scrolling).
+           Only on small screens (phones) does the grid scroll, since 31 days can't fit there. */
+        .att-scroll { overflow-x: visible; }
         .att-scroll::-webkit-scrollbar { height: 8px; }
         .att-scroll::-webkit-scrollbar-track { background: #f1f5f9; }
         .att-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
-        table.att-grid { border-collapse: separate; border-spacing: 0; white-space: nowrap; min-width: 100%; }
+        table.att-grid { border-collapse: separate; border-spacing: 0; white-space: nowrap; width: 100%; table-layout: fixed; }
 
         .name-cell {
           position: sticky; left: 0; z-index: 2; background: #fff;
-          min-width: 230px; max-width: 260px; border-right: 1px solid #e2e8f0; border-bottom: 1px solid #f1f5f9;
-          padding: 12px 18px; text-align: left; vertical-align: middle;
+          width: 172px; border-right: 1px solid #e2e8f0; border-bottom: 1px solid #f1f5f9;
+          padding: 9px 10px 9px 12px; text-align: left; vertical-align: middle; overflow: hidden;
         }
-        .name-cell.head { background: #f8fafc; z-index: 4; font-size: 15px; font-weight: 700; color: #1e293b; border-bottom: 1px solid #e2e8f0; }
-        .name-main { font-size: 15px; font-weight: 700; color: #0f172a; overflow: hidden; text-overflow: ellipsis; }
-        .name-meta { font-size: 13px; color: #94a3b8; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; }
+        .name-cell.head { background: #f8fafc; z-index: 4; font-size: 14px; font-weight: 700; color: #1e293b; border-bottom: 1px solid #e2e8f0; }
+        .name-main { font-size: 13.5px; font-weight: 700; color: #0f172a; overflow: hidden; text-overflow: ellipsis; }
+        .name-meta { font-size: 11.5px; color: #94a3b8; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; }
 
         /* "Full month present" checkbox under the staff name */
         .month-toggle {
@@ -994,71 +996,71 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
         .month-toggle.disabled { cursor: not-allowed; opacity: 0.5; }
         .month-toggle input { width: 13px; height: 13px; margin: 0; accent-color: #16a34a; cursor: inherit; }
 
-        /* Compact date columns so the five totals fit on screen */
+        /* Date columns share the space left after the name and total columns */
         .day-head {
-          background: #fff; text-align: center; min-width: 46px; width: 46px;
-          padding: 10px 2px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: middle;
+          background: #fff; text-align: center; min-width: 0;
+          padding: 8px 0 6px; border-bottom: 1px solid #e2e8f0; vertical-align: middle; overflow: hidden;
         }
         .day-head.weekend { background: #f1f5f9; }
         .day-head.holiday { background: #eef2ff; box-shadow: inset 1px 0 0 #e0e7ff, inset -1px 0 0 #e0e7ff; }
         .day-head.today .day-num { background: #4f46e5; color: #fff; border-radius: 6px; padding: 1px 5px; }
-        .day-num { font-size: 13.5px; font-weight: 700; color: #1e293b; display: inline-block; }
+        .day-num { font-size: 12px; font-weight: 700; color: #1e293b; display: inline-block; }
         .day-head.weekend .day-num { color: #64748b; }
         .day-head.holiday .day-num { color: #3730a3; }
-        .day-wd  { font-size: 10.5px; font-weight: 500; color: #64748b; text-transform: uppercase; margin-top: 2px; }
+        .day-wd  { font-size: 9.5px; font-weight: 500; color: #64748b; text-transform: uppercase; margin-top: 1px; }
         .day-head.weekend .day-wd { color: #94a3b8; }
         .day-head.holiday .day-wd { color: #4f46e5; }
         .hol-btn {
-          margin-top: 3px; font-size: 10.5px; font-weight: 500; border: none; background: transparent;
-          color: #6366f1; cursor: pointer; padding: 1px 3px; border-radius: 4px; line-height: 1.2; font-family: inherit;
+          margin-top: 2px; font-size: 11px; font-weight: 600; border: none; background: transparent;
+          color: #a5b4fc; cursor: pointer; padding: 0 3px; border-radius: 4px; line-height: 1.3; font-family: inherit;
         }
         .hol-btn:hover { background: #e0e7ff; color: #4338ca; text-decoration: underline; }
         .hol-btn.on { color: #4338ca; font-weight: 700; }
 
         .att-cell {
-          text-align: center; padding: 10px 4px; min-width: 46px; width: 46px; border-bottom: 1px solid #f1f5f9;
-          font-size: 12.5px; font-weight: 700; vertical-align: middle;
+          text-align: center; padding: 7px 1px; min-width: 0; border-bottom: 1px solid #f1f5f9;
+          font-size: 11px; font-weight: 700; vertical-align: middle; overflow: hidden;
         }
         .att-cell.weekend { background: #f8fafc; color: #cbd5e1; font-weight: 400; }
         .att-cell.holiday { background: rgba(238,242,255,0.7); box-shadow: inset 1px 0 0 #e0e7ff, inset -1px 0 0 #e0e7ff; color: #a5b4fc; }
         /* Holiday cells are clickable: ★ = holiday (nobody marked), chip with a ★ corner = worked on the holiday */
-        .att-cell .box.hol-box { background: #fff; border: 1.5px dashed #a5b4fc; color: #4f46e5; position: relative; font-size: 15px; }
+        .att-cell .box.hol-box { background: #fff; border: 1.5px dashed #a5b4fc; color: #4f46e5; position: relative; font-size: 12px; }
         .att-cell .box.hol-box:hover { background: #e0e7ff; color: #4338ca; }
-        .att-cell .box.hol-box.worked { border-style: solid; font-size: 12.5px; }
+        .att-cell .box.hol-box.worked { border-style: solid; font-size: 11px; }
         .att-cell .box.hol-box.worked::after {
-          content: '★'; position: absolute; top: -8px; right: -7px; font-size: 10px; line-height: 1;
+          content: '★'; position: absolute; top: -6px; right: -5px; font-size: 8px; line-height: 1;
           color: #4338ca; background: #eef2ff; border-radius: 50%; padding: 1px;
         }
         .att-menu-hol { font-size: 12px; color: #4338ca; background: #eef2ff; border-radius: 8px; padding: 6px 9px; margin: 0 2px 4px; }
         .att-cell .box {
-          width: 34px; height: 34px; border-radius: 9px; display: inline-flex;
+          width: calc(100% - 4px); max-width: 30px; height: 28px; border-radius: 7px; display: inline-flex;
           align-items: center; justify-content: center; border: 1px solid transparent;
           font: inherit; font-weight: 700; cursor: pointer; padding: 0; transition: box-shadow 0.12s, transform 0.12s;
         }
-        .att-cell .box:hover { box-shadow: 0 0 0 3px #e0e7ff; transform: translateY(-1px); }
+        .att-cell .box:hover { box-shadow: 0 0 0 2px #c7d2fe; }
         .att-cell .box:focus { outline: none; }
-        .att-cell .box.open, .att-cell .box:focus-visible { box-shadow: 0 0 0 3px #818cf8; }
+        .att-cell .box.open, .att-cell .box:focus-visible { box-shadow: 0 0 0 2px #818cf8; }
         .att-cell.saving { opacity: 0.4; }
 
         /* Total columns, fixed on the right */
         .total-cell {
           position: sticky; z-index: 2; background: #f8fafc;
-          text-align: center; font-weight: 800; font-size: 15px; vertical-align: middle;
-          padding: 10px 4px; border-bottom: 1px solid #f1f5f9;
+          text-align: center; font-weight: 800; font-size: 13.5px; vertical-align: middle;
+          padding: 8px 2px; border-bottom: 1px solid #f1f5f9;
         }
         .total-cell.first { border-left: 1px solid #e2e8f0; box-shadow: -8px 0 12px -8px rgba(15,23,42,0.15); }
-        .total-cell.head { z-index: 4; padding: 10px 4px; border-bottom: 1px solid #e2e8f0; background: #f8fafc; }
-        .total-head-inner { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-        .total-head-name { font-size: 10.5px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.3px; }
+        .total-cell.head { z-index: 4; padding: 8px 2px; border-bottom: 1px solid #e2e8f0; background: #f8fafc; }
+        .total-head-inner { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+        .total-head-name { font-size: 8.5px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.2px; white-space: normal; line-height: 1.1; text-align: center; }
         .total-zero { color: #cbd5e1; font-weight: 600; }
 
         /* Project rows under each staff member */
         tr.proj-row td { background: #fcfcff; }
-        tr.proj-row .name-cell { background: #fcfcff; padding-left: 26px; }
-        tr.proj-row .name-main { font-size: 14.5px; font-weight: 600; color: #3730a3; display: flex; align-items: center; gap: 6px; }
+        tr.proj-row .name-cell { background: #fcfcff; padding-left: 16px; }
+        tr.proj-row .name-main { font-size: 13px; font-weight: 600; color: #3730a3; display: flex; align-items: center; gap: 6px; }
         tr.proj-row .name-main::before { content: '↳'; color: #a5b4fc; font-weight: 400; }
         tr.proj-row .name-meta { padding-left: 18px; }
-        tr.proj-row .total-cell { background: #f5f5fd; font-size: 14px; }
+        tr.proj-row .total-cell { background: #f5f5fd; font-size: 13px; }
         tr.proj-row td.att-cell.weekend { background: #f8fafc; }
         tr.has-proj > td { border-bottom-color: transparent; }
         tbody tr:hover > td.att-cell:not(.weekend):not(.holiday), tbody tr:hover > td.name-cell { background: #f8fafc; }
@@ -1066,7 +1068,7 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
         .late-note { color: #ea580c; font-weight: 600; }
 
         /* ⋯ button on project rows */
-        tr.proj-row .name-cell { padding-right: 36px; }
+        tr.proj-row .name-cell { padding-right: 32px; }
         .proj-more {
           position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
           width: 26px; height: 26px; border-radius: 7px; border: 1px solid transparent;
@@ -1162,7 +1164,12 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
           .att-nav { width: 100%; }
           .att-month-box { flex: 1; }
           .att-month-label { flex: 1; min-width: 0; }
-          .name-cell { min-width: 170px; max-width: 190px; }
+          .name-cell { width: 150px; }
+        }
+        /* Phones / narrow windows: 31 days can't fit, so the grid scrolls sideways there only */
+        @media (max-width: 900px) {
+          .att-scroll { overflow-x: auto; }
+          table.att-grid { min-width: 980px; }
         }
       `}</style>
 
@@ -1279,14 +1286,15 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
                     return (
                       <th key={day} className={`day-head${wknd ? ' weekend' : ''}${hol ? ' holiday' : ''}${isToday(day) ? ' today' : ''}`} title={isToday(day) ? 'Today' : undefined}>
                         <div className="day-num">{day}</div>
-                        <div className="day-wd">{WEEKDAY[wd]}</div>
+                        <div className="day-wd">{WEEKDAY[wd].slice(0, 2)}</div>
                         {!wknd && (
                           <button
                             className={`hol-btn${hol ? ' on' : ''}`}
                             onClick={() => handleToggleHoliday(day)}
-                            title={hol ? 'Remove holiday for all' : 'Mark holiday for all'}
+                            title={hol ? 'Holiday — click to remove it for all' : 'Mark this day as a holiday for all'}
+                            aria-label={hol ? `Remove holiday on ${day}` : `Mark ${day} as holiday`}
                           >
-                            {hol ? '★ Hol' : '+ Hol'}
+                            {hol ? '★' : '+'}
                           </button>
                         )}
                       </th>
@@ -1485,7 +1493,7 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
                                       : (meta ? `${p.projectName}: ${meta.name}${loggedAt}${byWho} — click to change` : `${p.projectName}: not marked — click to choose`)}
                                     aria-haspopup="menu"
                                     aria-expanded={Boolean(isOpen)}
-                                    style={meta ? { background: meta.bg, color: meta.color, borderColor: meta.border, fontSize: meta.label.length > 1 ? 9 : undefined } : hol ? undefined : { background: '#fff', color: '#cbd5e1', borderColor: '#e2e8f0' }}
+                                    style={meta ? { background: meta.bg, color: meta.color, borderColor: meta.border, fontSize: meta.label.length > 1 ? 8.5 : undefined } : hol ? undefined : { background: '#fff', color: '#cbd5e1', borderColor: '#e2e8f0' }}
                                   >
                                     {meta ? meta.label : hol ? '★' : ''}
                                   </button>

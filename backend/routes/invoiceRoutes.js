@@ -1,7 +1,7 @@
 const express = require('express')
 const router = express.Router()
 const Invoice = require('../models/invoice')
-const { computeTotals, fyStartOf, fyLabel, TEMPLATES } = require('../models/invoice')
+const { computeTotals, fyStartOf, fyLabel, TEMPLATES, paymentsOf, settleState } = require('../models/invoice')
 const Company = require('../models/company')
 const Customer = require('../models/customer')
 const Project = require('../models/project')
@@ -91,18 +91,21 @@ const fixSameStateIgst = async (userId) => {
   if (igstChecked.has(userId)) return
   igstChecked.add(userId)
   try {
-    const list = await Invoice.find({ userId, supplyType: 'inter' })
+    const list = await Invoice.find({ userId, supplyType: 'inter', taxMode: { $ne: 'inter' } })
+      .select('items gstRate tdsPercent seller buyer').lean()
+    const ops = []
     for (const inv of list) {
       const buyer = inv.buyer || {}
-      if (buyer.type === 'international' || inv.taxMode === 'inter') continue // export, or IGST picked on purpose
+      if (buyer.type === 'international') continue // export
       const s = stateCodeOf(inv.seller || {}), b = stateCodeOf(buyer)
       if (s && b && s !== b) continue // really another state → IGST is right
       const totals = computeTotals({ items: inv.items || [], gstRate: inv.gstRate, supplyType: 'intra', exportUnderLut: false, tdsPercent: inv.tdsPercent })
-      await Invoice.updateOne({ _id: inv._id, userId }, { $set: {
+      ops.push({ updateOne: { filter: { _id: inv._id, userId }, update: { $set: {
         supplyType: 'intra', cgst: totals.cgst, sgst: totals.sgst, igst: 0,
         taxTotal: totals.taxTotal, total: totals.total, placeOfSupply: placeOfSupplyFor(buyer),
-      } })
+      } } } })
     }
+    if (ops.length) await Invoice.bulkWrite(ops, { ordered: false })
   } catch (err) {
     igstChecked.delete(userId) // try again next time
     console.error('Could not correct IGST invoices:', err.message)
@@ -166,15 +169,14 @@ const readInvoice = async (userId, body = {}, { allowZero = false } = {}) => {
   }
 }
 
-// Fully covered by payment + amount withheld?
-const isSettled = (v) => v.total > 0 && v.amountPaid + v.amountWithheld >= v.total - 0.01
-
-// Paid in full → 'paid'. Part paid → stays 'issued' but keeps the date the money came in,
-// so the Income Tracker can show it as received. Nothing paid → no date.
-const paymentState = (values, previousPaidDate = '') => {
-  if (isSettled(values)) return { status: 'paid', paidDate: values.paidDate || previousPaidDate || todayIST() }
-  if (values.amountPaid > 0) return { status: 'issued', paidDate: values.paidDate || previousPaidDate || todayIST() }
-  return { status: 'issued', paidDate: '' }
+// ─── Payments (an invoice can be paid in parts) ───
+// A payment typed in the invoice popup when the invoice is saved becomes its first payment.
+// Later payments are added with POST /payment/:id; each one is kept with its own date.
+// Fully covered (received + withheld ≥ total) → 'paid'; part paid → stays 'issued' with a balance.
+const firstPayment = (values) => {
+  const amount = round2(values.amountPaid), withheld = round2(values.amountWithheld)
+  if (!(amount > 0 || withheld > 0)) return []
+  return [{ date: values.paidDate || todayIST(), amount, withheld, note: '' }]
 }
 
 // ─── Keep the Project Tracker's "Received" in step with the invoice ───
@@ -233,11 +235,42 @@ const addDaysIso = (iso, days) => {
   const [y, m, d] = iso.split('-').map(Number)
   return new Date(Date.UTC(y, m - 1, d + (Number(days) || 0))).toISOString().slice(0, 10)
 }
+// ─── One run's cache: each month's attendance + holidays and the staff list are loaded once ───
+// (before, they were loaded again for every project and every draft)
+const makeRunCache = (userId) => {
+  const months = new Map()
+  let staffP = null
+  return {
+    month(year, month) {
+      const k = `${year}-${month}`
+      if (!months.has(k)) {
+        months.set(k, Promise.all([
+          ProjectAttendance.find({ userId, year, month }),
+          Holiday.find({ userId, year, month }).select('day').lean().catch(() => []),
+        ]).then(([sheets, holidays]) => {
+          const byProject = new Map()
+          sheets.forEach(a => {
+            const id = String(a.projectId)
+            if (!byProject.has(id)) byProject.set(id, [])
+            byProject.get(id).push(a)
+          })
+          return { byProject, holidays: holidays || [] }
+        }))
+      }
+      return months.get(k)
+    },
+    staff() {
+      if (!staffP) staffP = Staff.find({ userId }).lean().then(list => new Map(list.map(s => [String(s._id), s])))
+      return staffP
+    },
+  }
+}
 const isWeekend = (y, m, d) => { const w = new Date(Date.UTC(y, m, d)).getUTCDay(); return w === 0 || w === 6 }
 // Invoice date for a project month: the first working day (Mon–Fri, not a company holiday) of the next month
-const firstWorkingDayAfter = async (userId, year, month) => {
+const firstWorkingDayAfter = async (userId, year, month, cache = null) => {
   const nm = (month + 1) % 12, ny = month === 11 ? year + 1 : year
-  const hol = new Set((await Holiday.find({ userId, year: ny, month: nm }).catch(() => [])).map(h => Number(h.day)))
+  const list = cache ? (await cache.month(ny, nm)).holidays : await Holiday.find({ userId, year: ny, month: nm }).catch(() => [])
+  const hol = new Set(list.map(h => Number(h.day)))
   for (let d = 1; d <= 28; d++) {
     if (!isWeekend(ny, nm, d) && !hol.has(d)) return `${ny}-${String(nm + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
   }
@@ -269,11 +302,10 @@ const workedDays = (sheet, y, m) => {
 }
 
 // Line items for one project month (same rules as the invoice popup)
-const linesForMonth = async (userId, project, year, month, sac) => {
-  const [sheetsAll, holidays] = await Promise.all([
-    ProjectAttendance.find({ userId, year, month }),
-    Holiday.find({ userId, year, month }).catch(() => []),
-  ])
+const linesForMonth = async (userId, project, year, month, sac, cache = makeRunCache(userId)) => {
+  const monthData = await cache.month(year, month)
+  const sheetsAll = monthData.byProject.get(String(project._id)) || []
+  const holidays = monthData.holidays
   // Shadows: the person covered is counted by the shadow's days; the shadow isn't billed
   const plain = sheetsAll
     .filter(a => String(a.projectId) === String(project._id))
@@ -293,8 +325,8 @@ const linesForMonth = async (userId, project, year, month, sac) => {
 
   if (rates.length) {
     const people = rates.filter(p => p.active || (daysOf.get(p.staffId) || 0) > 0)
-    const staff = await Staff.find({ _id: { $in: people.map(p => p.staffId) }, userId })
-    const labelOf = new Map(staff.map(s => [String(s._id), staffLabel(s)]))
+    const staffById = await cache.staff()
+    const labelOf = new Map(people.filter(p => staffById.has(p.staffId)).map(p => [p.staffId, staffLabel(staffById.get(p.staffId))]))
     // Rates left at 0 → share the project's monthly amount (or the tracker's amount for the month) equally
     const fallback = Number(project.expectedAmount) || Number(fx && fx.amt) || 0
     const zero = people.filter(p => !(p.rate > 0)).length
@@ -343,21 +375,42 @@ const dueMonths = (project, todayIso) => {
 
 // Sent back to the Invoices page so it can tell when the server is still running an older copy of this file
 const MONTH_END_VERSION = 3
-const autoRunning = new Set()
 // Drafts are brought up to date from attendance whenever invoices are loaded (at most every 15 seconds a user)
 const lastRefresh = new Map()
+const lastResult = new Map() // userId → { at, result } of the last /auto-raise run
 const refreshDrafts = async (userId) => {
   const now = Date.now()
   if (!userId || now - (lastRefresh.get(userId) || 0) < 15 * 1000) return
   lastRefresh.set(userId, now)
   try { await autoRaiseForUser(userId) } catch (err) { console.error('Could not update month-end drafts:', err.message) }
 }
-const autoRaiseForUser = async (userId) => {
-  if (!userId || autoRunning.has(userId)) return { created: 0, updated: 0, missingCustomer: [], skipped: [], running: true, version: MONTH_END_VERSION }
-  autoRunning.add(userId)
-  try {
+// A second call while a run is going (e.g. the list's background refresh and the page's own check)
+// waits for that run and gets its result, instead of starting the same work again
+const inFlight = new Map()
+const autoRaiseForUser = (userId) => {
+  if (!userId) return Promise.resolve({ created: 0, updated: 0, missingCustomer: [], skipped: [], version: MONTH_END_VERSION })
+  if (inFlight.has(userId)) return inFlight.get(userId)
+  const run = runAutoRaise(userId).finally(() => inFlight.delete(userId))
+  inFlight.set(userId, run)
+  return run
+}
+const runAutoRaise = async (userId) => {
+  {
     const today = todayIST()
-    const [projects, companies] = await Promise.all([Project.find({ userId }), Company.find({ userId })])
+    const cache = makeRunCache(userId)
+    const [projects, companies, allInvoices] = await Promise.all([
+      Project.find({ userId }),
+      Company.find({ userId }).select('-logo -signature').lean(),
+      // Every project-month invoice in one query (before: one query per project)
+      Invoice.find({ userId, projectId: { $ne: null }, month: { $ne: null } })
+        .select('projectId year month status autoLines invoiceNumber items gstRate supplyType exportUnderLut tdsPercent invoiceDate companyId').lean(),
+    ])
+    const invoicesByProject = new Map()
+    allInvoices.forEach(i => {
+      const id = String(i.projectId)
+      if (!invoicesByProject.has(id)) invoicesByProject.set(id, [])
+      invoicesByProject.get(id).push(i)
+    })
     const defaultCompany = companies.find(c => c.isDefault) || companies[0]
     let created = 0, updated = 0
     const missingCustomer = []
@@ -369,18 +422,18 @@ const autoRaiseForUser = async (userId) => {
       const months = dueMonths(project, today)
       if (!months.length) continue
       // Months already invoiced (any status) are left alone
-      const have = await Invoice.find({ userId, projectId: project._id, month: { $ne: null } })
+      const have = invoicesByProject.get(String(project._id)) || []
       const done = new Set(have.map(i => `${i.year}-${i.month}`))
       // Drafts not edited by hand follow the attendance sheet: recalculate them every run
       for (const d of have) {
         if (d.status !== 'draft' || d.autoLines === false || !isDraftNumber(d.invoiceNumber)) continue
         try {
-          const items = await linesForMonth(userId, project, Number(d.year), Number(d.month), (d.items && d.items[0] && d.items[0].sac) || '998311')
+          const items = await linesForMonth(userId, project, Number(d.year), Number(d.month), (d.items && d.items[0] && d.items[0].sac) || '998311', cache)
           if (!items.length) continue
           const totals = computeTotals({ items, gstRate: d.gstRate, supplyType: d.supplyType, exportUnderLut: d.exportUnderLut, tdsPercent: d.tdsPercent })
           const same = JSON.stringify(totals.items) === JSON.stringify((d.items || []).map(it => ({ description: it.description, sac: it.sac, qty: it.qty, unit: it.unit, rate: it.rate, amount: it.amount })))
           // Dated the first working day of the next month (older drafts were dated the month's last day)
-          const invoiceDate = await firstWorkingDayAfter(userId, Number(d.year), Number(d.month))
+          const invoiceDate = await firstWorkingDayAfter(userId, Number(d.year), Number(d.month), cache)
           const dated = d.invoiceDate === invoiceDate
           if (same && dated && d.autoLines === true) continue
           const co = companies.find(c => String(c._id) === String(d.companyId))
@@ -402,12 +455,12 @@ const autoRaiseForUser = async (userId) => {
       const foreign = project.projectScope === 'international' && project.amountsInForeignCurrency
       for (const { year, month } of todo) {
        try {
-        const items = await linesForMonth(userId, project, year, month, company.defaultSac || '998311')
+        const items = await linesForMonth(userId, project, year, month, company.defaultSac || '998311', cache)
         if (!items.length) {
           skip(project, year, month, 'No rate to bill — set the staff rates (or the project amount) on the project')
           continue
         }
-        const invoiceDate = await firstWorkingDayAfter(userId, year, month) // e.g. November → first working day of December
+        const invoiceDate = await firstWorkingDayAfter(userId, year, month, cache) // e.g. November → first working day of December
         const bd = (project.monthlyBreakdowns || []).find(b => b.month === CAL_MONTHS[month] && Number(b.year) === year)
         const intl = project.projectScope === 'international'
         const { error, values } = await readInvoice(userId, {
@@ -439,8 +492,6 @@ const autoRaiseForUser = async (userId) => {
      }
     }
     return { created, updated, missingCustomer, skipped, version: MONTH_END_VERSION }
-  } finally {
-    autoRunning.delete(userId)
   }
 }
 
@@ -465,10 +516,12 @@ router.get('/all', async (req, res) => {
   try {
     const { userId } = getAuth(req)
     await fixSameStateIgst(userId)
-    await refreshDrafts(userId) // month-end drafts follow the attendance marked since
+    // Drafts are brought up to date in the background (the Invoices page also calls /auto-raise),
+    // so the list comes back straight away instead of waiting for every month to be recalculated
+    refreshDrafts(userId).catch(() => {})
     const filter = { userId }
     if (isValidId(req.query.projectId)) filter.projectId = req.query.projectId
-    const invoices = await Invoice.find(filter).sort({ invoiceDate: -1, createdAt: -1 })
+    const invoices = await Invoice.find(filter).sort({ invoiceDate: -1, createdAt: -1 }).lean()
     res.json(invoices)
   } catch (err) {
     res.status(500).json({ error: err.message })
@@ -528,7 +581,7 @@ router.post('/add', async (req, res) => {
       if (await Invoice.exists({ userId, invoiceNumber: typed })) {
         return res.status(409).json({ error: `Invoice number ${typed} is already used` })
       }
-      const invoice = await Invoice.create({ userId, ...values, invoiceNumber: typed, series, seq: seqFromNumber(typed, series), ...paymentState(values) })
+      const invoice = await Invoice.create({ userId, ...values, invoiceNumber: typed, series, seq: seqFromNumber(typed, series), ...settleState(firstPayment(values), values.total) })
       await rememberOnProject(values)
       await syncProjectReceived(userId, invoice)
       return res.status(201).json(invoice)
@@ -538,7 +591,7 @@ router.post('/add', async (req, res) => {
     for (let attempt = 0; attempt < 5; attempt++) {
       const { seq, invoiceNumber } = await nextNumber(userId, series)
       try {
-        const invoice = await Invoice.create({ userId, ...values, invoiceNumber, series, seq, ...paymentState(values) })
+        const invoice = await Invoice.create({ userId, ...values, invoiceNumber, series, seq, ...settleState(firstPayment(values), values.total) })
         await rememberOnProject(values)
         await syncProjectReceived(userId, invoice)
         return res.status(201).json(invoice)
@@ -574,11 +627,16 @@ router.patch('/update/:id', async (req, res) => {
     const series = invoiceNumber === current.invoiceNumber ? current.series : seriesFor(company, values.invoiceDate)
     const seq = invoiceNumber === current.invoiceNumber ? current.seq : seqFromNumber(invoiceNumber, series)
 
+    // Payments already recorded stay as they are (they are added / removed from the Invoices page);
+    // an invoice with none yet takes the payment typed in the popup as its first one
+    const existingPayments = paymentsOf(current)
+    const pay = settleState(existingPayments.length ? existingPayments : firstPayment(values), values.total)
+    const statusPart = current.status === 'cancelled' ? { status: 'cancelled', paidDate: '' }
+      : current.status === 'draft' ? { status: 'draft', autoLines: false } // stays a draft until confirmed; edited by hand → no longer follows attendance
+      : {}
     const updated = await Invoice.findOneAndUpdate(
       { _id: current._id, userId },
-      { $set: { ...values, invoiceNumber, series, seq, ...(current.status === 'cancelled' ? { status: 'cancelled', paidDate: '' }
-        : current.status === 'draft' ? { status: 'draft', autoLines: false } // stays a draft until confirmed; edited by hand → no longer follows attendance
-        : paymentState(values, current.paidDate)) } },
+      { $set: { ...values, invoiceNumber, series, seq, ...pay, ...statusPart } },
       { returnDocument: 'after', runValidators: true }
     )
     await rememberOnProject(values)
@@ -610,20 +668,25 @@ router.patch('/status/:id', async (req, res) => {
       if (other) return res.status(409).json({ error: `This month is already invoiced again (${other.invoiceNumber})` })
     }
     if (status === 'paid') {
-      // { paidDate, amountPaid?, amountWithheld? } — the date decides the month in the Income Tracker
-      // No date sent → today (it can be changed afterwards from the Invoices page)
-      const paidDate = ISO_DATE.test(str(req.body.paidDate)) ? str(req.body.paidDate) : (current.paidDate || todayIST())
+      // Pays the rest: adds one payment for the balance still due ({ paidDate, amountPaid?, amountWithheld? }
+      // for this payment only). Part payments are added with POST /payment/:id.
+      const paidDate = ISO_DATE.test(str(req.body.paidDate)) ? str(req.body.paidDate) : todayIST()
       if (paidDate < current.invoiceDate) return res.status(400).json({ error: 'Payment date is before the invoice date' })
-      if (req.body.amountWithheld !== undefined) current.amountWithheld = Math.max(0, Number(req.body.amountWithheld) || 0)
-      current.amountPaid = req.body.amountPaid !== undefined
-        ? Math.max(0, Number(req.body.amountPaid) || 0)
-        : Math.round((current.total - current.amountWithheld) * 100) / 100   // the rest of the total
-      if (!(current.amountPaid > 0)) return res.status(400).json({ error: 'Enter the amount received' })
-      current.paidDate = paidDate
+      const payments = paymentsOf(current)
+      const soFar = payments.reduce((s, p) => s + p.amount + p.withheld, 0)
+      const balance = round2(current.total - soFar)
+      if (balance <= 0.009 && current.status !== 'cancelled') return res.status(400).json({ error: 'This invoice is already paid in full' })
+      const withheld = req.body.amountWithheld !== undefined ? round2(Math.max(0, Number(req.body.amountWithheld) || 0)) : 0
+      const amount = req.body.amountPaid !== undefined ? round2(Math.max(0, Number(req.body.amountPaid) || 0)) : round2(balance - withheld)
+      if (!(amount > 0 || withheld > 0)) return res.status(400).json({ error: 'Enter the amount received' })
+      Object.assign(current, settleState([...payments, { date: paidDate, amount, withheld, note: '' }], current.total))
+    } else if (status === 'issued') {
+      // Mark unpaid / re-open: every payment is removed
+      Object.assign(current, settleState([], current.total))
+    } else {
+      current.status = 'cancelled' // payments stay on record; nothing counts as received
+      current.paidDate = ''
     }
-    if (status === 'issued') { current.amountPaid = 0; current.amountWithheld = 0; current.paidDate = '' }
-    if (status === 'cancelled') current.paidDate = ''
-    current.status = status
     await current.save()
     await syncProjectReceived(userId, current, before)
     res.json(current)
@@ -647,7 +710,7 @@ router.post('/confirm/:id', async (req, res) => {
     const company = await Company.findOne({ _id: current.companyId, userId })
     if (!company) return res.status(400).json({ error: 'The company on this invoice no longer exists — Edit the draft' })
     const series = seriesFor(company, current.invoiceDate)
-    const state = paymentState({ total: current.total, amountPaid: Number(current.amountPaid) || 0, amountWithheld: Number(current.amountWithheld) || 0, paidDate: current.paidDate || '' }, '')
+    const state = settleState(paymentsOf(current), current.total)
 
     // A number typed on the draft is kept; otherwise the next one in the series
     if (!isDraftNumber(current.invoiceNumber)) {
@@ -674,13 +737,70 @@ router.post('/confirm/:id', async (req, res) => {
   }
 })
 
+// ─── POST /api/invoices/payment/:id — record one payment (part or full) ───
+// { date: 'YYYY-MM-DD', amount, withheld?, note? } — amounts in the invoice currency
+router.post('/payment/:id', async (req, res) => {
+  try {
+    const { userId } = getAuth(req)
+    if (!isValidId(req.params.id)) return res.status(400).json({ error: 'Invalid invoice' })
+    const current = await Invoice.findOne({ _id: req.params.id, userId })
+    if (!current) return res.status(404).json({ error: 'Invoice not found' })
+    if (current.status === 'draft') return res.status(400).json({ error: 'Confirm the draft first — then record payments' })
+    if (current.status === 'cancelled') return res.status(400).json({ error: 'This invoice is cancelled' })
+    const date = ISO_DATE.test(str(req.body.date)) ? str(req.body.date) : todayIST()
+    if (date < current.invoiceDate) return res.status(400).json({ error: 'Payment date is before the invoice date' })
+    const amount = round2(Math.max(0, Number(req.body.amount) || 0))
+    const withheld = round2(Math.max(0, Number(req.body.withheld) || 0))
+    if (!(amount > 0 || withheld > 0)) return res.status(400).json({ error: 'Enter the amount received' })
+    const before = current.toObject()
+    const payments = [...paymentsOf(current), { date, amount, withheld, note: str(req.body.note).slice(0, 200) }]
+    Object.assign(current, settleState(payments, current.total))
+    await current.save()
+    await syncProjectReceived(userId, current, before)
+    res.json(current)
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+// ─── DELETE /api/invoices/payment/:id/:paymentId — remove a payment entered by mistake ───
+// paymentId 'legacy' removes the single payment of an invoice saved before part payments existed
+router.delete('/payment/:id/:paymentId', async (req, res) => {
+  try {
+    const { userId } = getAuth(req)
+    if (!isValidId(req.params.id)) return res.status(400).json({ error: 'Invalid invoice' })
+    const current = await Invoice.findOne({ _id: req.params.id, userId })
+    if (!current) return res.status(404).json({ error: 'Invoice not found' })
+    if (current.status === 'draft' || current.status === 'cancelled') return res.status(400).json({ error: 'Payments can be changed only on issued or paid invoices' })
+    const pid = String(req.params.paymentId)
+    const list = paymentsOf(current)
+    const left = list.filter(p => (pid === 'legacy' ? !p.legacy : String(p._id) !== pid))
+    if (left.length === list.length) return res.status(404).json({ error: 'Payment not found' })
+    const before = current.toObject()
+    Object.assign(current, settleState(left, current.total))
+    await current.save()
+    await syncProjectReceived(userId, current, before)
+    res.json(current)
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
 // ─── POST /api/invoices/auto-raise — raise this user's month-end drafts now ───
 // Returns { created, missingCustomer: [{ projectId, projectName, months }] }
 router.post('/auto-raise', async (req, res) => {
   try {
     const { userId } = getAuth(req)
+    // Opened the page / came back to the tab → reuse a run from the last 30 seconds.
+    // "Raise month-end drafts" / "Check again" send ?force=1 and always run.
+    const recent = lastResult.get(userId)
+    if (req.query.force !== '1' && recent && Date.now() - recent.at < 30 * 1000) {
+      return res.json({ ...recent.result, created: 0, updated: 0 })
+    }
     lastRefresh.set(userId, Date.now())
-    res.json(await autoRaiseForUser(userId))
+    const result = await autoRaiseForUser(userId)
+    if (!result.running) lastResult.set(userId, { at: Date.now(), result })
+    res.json(result)
   } catch (err) {
     res.status(500).json({ error: err.message })
   }
