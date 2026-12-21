@@ -24,11 +24,19 @@ import { RaiseInvoiceModal } from './invoices';
 //  Each person's pay on the project (₹, set in ⋯ → Team) is worked out from
 //  the days they worked the same way as their billing rate, then:
 //    Revenue = Gross Amount (before GST) − pay to staff
+//
+//  YEARLY (month-wise summary for one project or all projects)
+//  One row per month of a financial year (Apr → Mar) or calendar year (Jan → Dec):
+//    Hours Raised (Days Worked for daily / monthly projects) · Rate · Gross · GST ·
+//    Net (gross + GST) · TDS · Expected Amount (net − TDS) · Received ·
+//    Variance (expected − received, for months with a received amount)
+//  Download saves the table as shown (opens in Excel).
 // ─────────────────────────────────────────────────────────────
 
 const CAL_MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const MONTH_FULL = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const FY_ORDER = [3,4,5,6,7,8,9,10,11,0,1,2]; // Apr → Mar
+const CAL_ORDER = [0,1,2,3,4,5,6,7,8,9,10,11]; // Jan → Dec
 const PROJECT_CACHE_KEY = 'local_project_data_cache';
 const API_BASE = import.meta.env.VITE_API_BASE;
 const GST_RATE = 0.18;
@@ -500,6 +508,15 @@ const PT_STYLES = `
   .team-sh-word { font-size: 12px; color: #6b7280; }
   .team-sh-btn { height: 34px; padding: 0 14px; border: none; border-radius: 9px; background: #6d28d9; color: #fff; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
   .team-sh-btn:disabled { opacity: 0.5; }
+
+  /* Yearly (month-wise) */
+  .pt-table th.yr-month, .pt-table td.yr-month { position: sticky; left: 0; z-index: 2; background: #fff; text-align: left; min-width: 140px; font-weight: 600; color: #0f172a; }
+  .pt-table th.yr-month { background: #f8fafc; z-index: 3; color: #64748b; }
+  .pt-table tr.pt-row:hover td.yr-month { background: #f8fafc; }
+  .pt-table tr.yr-off td { color: #cbd5e1; }
+  .pt-table tr.yr-off td.yr-month { color: #94a3b8; font-weight: 500; }
+  .pt-total td.yr-month { background: #f8fafc; font-size: 13px; font-weight: 700; color: #334155; letter-spacing: 0.8px; text-transform: uppercase; }
+  .yr-err { color: #dc2626; font-weight: 700; }
 `;
 
 // "09:00" → "9:00 AM"
@@ -594,6 +611,10 @@ const ProjectTable = () => {
   const [section, setSection] = useState('billing');
   // Project type filter for the tables: 'all' | 'monthly' | 'daily' | 'hourly'
   const [typeFilter, setTypeFilter] = useState('all');
+  // Yearly view: 'fy' (Apr → Mar) or 'cal' (Jan → Dec), the year, and the project ('all' or an id)
+  const [yearMode, setYearMode] = useState('fy');
+  const [yearlyYear, setYearlyYear] = useState(fyStartYearForDate(now.getFullYear(), now.getMonth()));
+  const [yearlyProject, setYearlyProject] = useState('all');
 
   // Cells being typed in: key `${projectId}|${month}|${year}|${field}` → text
   const [drafts, setDrafts] = useState({});
@@ -889,9 +910,15 @@ const ProjectTable = () => {
     return [{ year: Number(y), month: Number(m) }];
   }, [view]);
 
+  // Months of the Yearly view
+  const yearlyMonths = useMemo(() => (yearMode === 'fy'
+    ? FY_ORDER.map(m => ({ year: calYearInFY(m, yearlyYear), month: m }))
+    : CAL_ORDER.map(m => ({ year: yearlyYear, month: m }))), [yearMode, yearlyYear]);
+  const monthsToLoad = section === 'yearly' ? yearlyMonths : tablesToShow;
+
   // Load attendance (days worked + holidays) for every month on screen
   useEffect(() => {
-    tablesToShow.forEach(({ year, month }) => {
+    monthsToLoad.forEach(({ year, month }) => {
       const key = `${year}-${month}`;
       if (attByMonth[key]) return;
       setAttByMonth(a => ({ ...a, [key]: { status: 'loading' } }));
@@ -901,7 +928,7 @@ const ProjectTable = () => {
         .catch(() => setAttByMonth(a => ({ ...a, [key]: { status: 'error' } })));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tablesToShow]);
+  }, [monthsToLoad]);
 
   const attFor = (year, month) => {
     const a = attByMonth[`${year}-${month}`];
@@ -1145,6 +1172,88 @@ const ProjectTable = () => {
   })();
   const marginPct = (rev, billed) => (billed > 0 ? Math.round((rev / billed) * 1000) / 10 : null);
 
+  // ─── Yearly view: one row per month for one project (or all added up) ───
+  const yearlyTitle = yearMode === 'fy' ? `FY ${fyLabel(yearlyYear)}` : `Jan–Dec ${yearlyYear}`;
+  const yearlyActiveProjects = projects.filter(p => yearlyMonths.some(({ year, month }) => isMonthActive(p, month, year)));
+  const yearlySelected = yearlyProject === 'all' ? null : (projects.find(p => String(p._id) === yearlyProject) || null);
+  const yearlyList = yearlySelected ? [yearlySelected]
+    : yearlyActiveProjects.filter(p => typeFilter === 'all' || (p.projectType || 'monthly').toLowerCase() === typeFilter);
+
+  const buildYearly = (list) => {
+    const single = list.length === 1 ? list[0] : null;
+    // A single daily / monthly project counts days; hourly projects and "all projects" count hours
+    const unitType = single && (single.projectType || 'monthly').toLowerCase() !== 'hourly' ? 'days' : 'hours';
+    const months = yearlyMonths.map(({ year, month }) => {
+      const active = list.filter(p => isMonthActive(p, month, year));
+      if (active.length === 0) return { year, month, active: false };
+      const att = attFor(year, month);
+      const st = (attByMonth[`${year}-${month}`] || {}).status;
+      const m = {
+        year, month, active: true, loaded: Boolean(att), attError: st === 'error', needsRate: false,
+        units: 0, gross: 0, gst: 0, net: 0, tds: 0, expected: 0, received: 0, variance: null,
+      };
+      active.forEach(p => {
+        const r = computeRow(p, month, year, att, overridesFor(p, month, year));
+        m.units += unitType === 'hours' ? r.days * r.hoursPerDay : r.days;
+        m.gross += r.gross; m.gst += r.gst; m.net += r.invoice; m.tds += r.tds;
+        m.expected += r.toReceive; m.received += r.received;
+        if (r.deduction !== null) m.variance = (m.variance || 0) + r.deduction;
+        if (r.needsRate) m.needsRate = true;
+      });
+      ['units', 'gross', 'gst', 'net', 'tds', 'expected', 'received'].forEach(k => { m[k] = round2(m[k]); });
+      if (m.variance !== null) m.variance = round2(m.variance);
+      m.rate = single && m.units > 0 ? round2(m.gross / m.units) : null;   // effective ₹ rate
+      return m;
+    });
+    const act = months.filter(x => x.active);
+    const sum = (k) => round2(act.reduce((s, x) => s + (x[k] || 0), 0));
+    const withVar = act.filter(x => x.variance !== null);
+    const totals = {
+      units: sum('units'), gross: sum('gross'), gst: sum('gst'), net: sum('net'), tds: sum('tds'),
+      expected: sum('expected'), received: sum('received'),
+      variance: withVar.length ? round2(withVar.reduce((s, x) => s + x.variance, 0)) : null,
+    };
+    totals.rate = single && totals.units > 0 ? round2(totals.gross / totals.units) : null;
+    return { single, unitType, months, totals };
+  };
+  const yearly = buildYearly(yearlyList);
+  const yearlyLoading = yearly.months.some(m => m.active && !m.loaded);
+  const yearlyMonthsActive = yearly.months.filter(m => m.active).length;
+  const yearOptions = (() => {
+    const base = yearMode === 'fy' ? fyList : monthOptions.flatMap(o => o.months.map(x => x.year));
+    return [...new Set([...base, yearlyYear])].sort((a, b) => b - a);
+  })();
+  const fmtVar = (v) => (v === null ? '—' : v < 0 ? `+ ${fmt(-v)}` : fmt(v));
+  const varClass = (v) => (v === null ? 'c-muted' : v > 0 ? 'c-ded-pos' : 'c-ded-zero');
+  const fmtUnits = (n) => round2(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
+  // Download the Yearly table as shown on screen (opens in Excel)
+  const downloadYearlyExcel = () => {
+    if (yearlyLoading) { showToast('error', 'Attendance is still loading — try again in a moment'); return; }
+    const esc = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const hours = yearly.unitType === 'hours';
+    const lines = [[
+      'Month', hours ? 'Hours Raised' : 'Days Worked', yearly.single ? `Rate (₹/${hours ? 'hr' : 'day'})` : 'Rate',
+      'Gross', 'GST', 'Net', 'TDS', 'Expected Amount', 'Received', 'Variance',
+    ]];
+    yearly.months.forEach(m => {
+      const label = `${MONTH_FULL[m.month]} ${m.year}`;
+      if (!m.active) { lines.push([label, '', '', '', '', '', '', '', '', '']); return; }
+      lines.push([label, m.units, m.rate ?? '', m.gross, m.gst, m.net, m.tds, m.expected,
+        m.received > 0 ? m.received : '', m.variance ?? '']);
+    });
+    const T = yearly.totals;
+    lines.push(['Total', T.units, T.rate ?? '', T.gross, T.gst, T.net, T.tds, T.expected, T.received, T.variance ?? '']);
+    const blob = new Blob(['\ufeff' + lines.map(l => l.map(esc).join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Yearly_${yearlySelected ? `${yearlySelected.projectName}_` : 'All_projects_'}${yearlyTitle}`.replace(/[^a-z0-9]+/gi, '_') + '.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+  const sectionTitle = { billing: 'Monthly Billing', revenue: 'Project Revenue', yearly: 'Yearly Summary' }[section];
+
   // CSV of every row on screen
   const downloadCSV = () => {
     const esc = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
@@ -1197,15 +1306,21 @@ const ProjectTable = () => {
             <span className="dot" />
             <span>Project Tracker</span>
             <span className="sep">/</span>
-            <span className="muted">{section === 'revenue' ? 'Project Revenue' : 'Monthly Billing'}</span>
+            <span className="muted">{sectionTitle}</span>
           </div>
-          <h1 className="pt-title">{section === 'revenue' ? 'Project Revenue' : 'Monthly Billing'}</h1>
+          <h1 className="pt-title">{sectionTitle}</h1>
           <p className="pt-subtitle">{projects.length} project{projects.length !== 1 ? 's' : ''}</p>
         </div>
         <div className="pt-head-actions">
-          <button className="pt-btn" type="button" onClick={downloadCSV} disabled={tables.every(t => t.rows.length === 0)} title="Download what's on screen as CSV">
-            {Ico.dl} Download
-          </button>
+          {section === 'yearly' ? (
+            <button className="pt-btn" type="button" onClick={downloadYearlyExcel} disabled={yearlyList.length === 0 || yearlyMonthsActive === 0} title="Download this table (opens in Excel)">
+              {Ico.dl} Download Excel
+            </button>
+          ) : (
+            <button className="pt-btn" type="button" onClick={downloadCSV} disabled={tables.every(t => t.rows.length === 0)} title="Download what's on screen as CSV">
+              {Ico.dl} Download
+            </button>
+          )}
           <button className="pt-btn dark" type="button" onClick={() => navigate('/project')}>
             {Ico.plus} Add Project
           </button>
@@ -1218,7 +1333,32 @@ const ProjectTable = () => {
           <div className="pt-seg" role="tablist" aria-label="Show">
             <button type="button" role="tab" aria-selected={section === 'billing'} className={section === 'billing' ? 'on' : ''} onClick={() => setSection('billing')}>Monthly billing</button>
             <button type="button" role="tab" aria-selected={section === 'revenue'} className={section === 'revenue' ? 'on' : ''} onClick={() => setSection('revenue')}>Revenue</button>
+            <button type="button" role="tab" aria-selected={section === 'yearly'} className={section === 'yearly' ? 'on' : ''} onClick={() => setSection('yearly')}>Yearly</button>
           </div>
+          {section === 'yearly' ? (<>
+          <div className="pt-select-wrap">
+            <select className="pt-select" value={yearlySelected ? yearlyProject : 'all'} onChange={e => setYearlyProject(e.target.value)} aria-label="Project">
+              <option value="all">All projects</option>
+              {[...yearlyActiveProjects, ...(yearlySelected && !yearlyActiveProjects.includes(yearlySelected) ? [yearlySelected] : [])].map(p => (
+                <option key={p._id} value={String(p._id)}>{p.projectName}</option>
+              ))}
+            </select>
+            <span className="pt-select-caret">{Ico.down}</span>
+          </div>
+          <div className="pt-seg" role="tablist" aria-label="Year type">
+            <button type="button" role="tab" aria-selected={yearMode === 'fy'} className={yearMode === 'fy' ? 'on' : ''} onClick={() => setYearMode('fy')}>Financial year</button>
+            <button type="button" role="tab" aria-selected={yearMode === 'cal'} className={yearMode === 'cal' ? 'on' : ''} onClick={() => setYearMode('cal')}>Calendar year</button>
+          </div>
+          <div className="pt-select-wrap">
+            <select className="pt-select small" value={yearlyYear} onChange={e => setYearlyYear(Number(e.target.value))} aria-label="Year">
+              {yearOptions.map(y => <option key={y} value={y}>{yearMode === 'fy' ? `FY ${fyLabel(y)}` : y}</option>)}
+            </select>
+            <span className="pt-select-caret">{Ico.down}</span>
+          </div>
+          <span className="pt-monthbar-meta">
+            {yearlyMonthsActive} month{yearlyMonthsActive !== 1 ? 's' : ''} with work · {yearlyList.length} project{yearlyList.length !== 1 ? 's' : ''}
+          </span>
+          </>) : (<>
           <button className="pt-nav-btn" onClick={() => stepMonth(-1)} disabled={!view.startsWith('m-')} aria-label="Previous month">{Ico.left}</button>
           <div className="pt-select-wrap">
             <select className="pt-select" value={view} onChange={e => setView(e.target.value)} aria-label="Select month">
@@ -1243,8 +1383,9 @@ const ProjectTable = () => {
                 </>
               : <>{tables.length} month{tables.length !== 1 ? 's' : ''} with projects · {shownProjects.size} project{shownProjects.size !== 1 ? 's' : ''}</>}
           </span>
+          </>)}
         </div>
-        {fyList.length > 0 && (
+        {section !== 'yearly' && fyList.length > 0 && (
           <div className="pt-fy-pills">
             {fyList.map(fy => (
               <button key={fy} type="button" className={`pt-fy${fy === viewFY ? ' on' : ''}`} onClick={() => pickFY(fy)}>
@@ -1265,6 +1406,12 @@ const ProjectTable = () => {
             { label: 'Revenue',       value: revenue.revenue, cls: revenue.revenue >= 0 ? 'green' : 'rose', bar: 'rgba(52,211,153,0.55)', note: 'Billed − paid to staff' },
             { label: 'Margin',        value: null,            cls: '',      bar: 'rgba(196,181,253,0.55)', note: 'Revenue ÷ billed',
               text: marginPct(revenue.revenue, revenue.billed) === null ? '—' : `${marginPct(revenue.revenue, revenue.billed)}%` },
+          ] : section === 'yearly' ? [
+            { label: 'Gross',     value: yearly.totals.gross,    cls: '',      bar: 'rgba(129,140,248,0.45)', note: 'Before GST, all months' },
+            { label: 'Expected',  value: yearly.totals.expected, cls: 'amber', bar: 'rgba(251,191,36,0.55)',  note: 'Net − TDS' },
+            { label: 'Received',  value: yearly.totals.received, cls: 'green', bar: 'rgba(52,211,153,0.55)',  note: 'Added up for the year' },
+            { label: 'Variance',  value: null,                   cls: 'rose',  bar: 'rgba(251,113,133,0.55)', note: 'Expected − received (months paid)',
+              text: fmtVar(yearly.totals.variance) },
           ] : [
             { label: 'Total Invoiced', value: overall.invoice,   cls: '',      bar: 'rgba(129,140,248,0.45)', note: `${invoicesBilled} invoice${invoicesBilled !== 1 ? 's' : ''} billed` },
             { label: 'To Receive',     value: overall.toReceive, cls: 'amber', bar: 'rgba(251,191,36,0.55)',  note: 'Gross + GST − TDS' },
@@ -1279,8 +1426,10 @@ const ProjectTable = () => {
           ))}
         </div>
         <div className="pt-kpi-pills">
-          <span className="pt-kpi-pill green"><span className="pulse" />{shownProjects.size} Active Project{shownProjects.size !== 1 ? 's' : ''}</span>
-          <span className="pt-kpi-pill">FY {fyLabel(viewFY)} • {kpiPeriod}</span>
+          {(() => { const n = section === 'yearly' ? yearlyList.length : shownProjects.size; return (
+            <span className="pt-kpi-pill green"><span className="pulse" />{n} Active Project{n !== 1 ? 's' : ''}</span>
+          ); })()}
+          <span className="pt-kpi-pill">{section === 'yearly' ? `${yearlyTitle} • MONTH-WISE` : `FY ${fyLabel(viewFY)} • ${kpiPeriod}`}</span>
         </div>
       </div>
 
@@ -1576,7 +1725,107 @@ const ProjectTable = () => {
         </div>
       )}
 
-      {section === 'billing' ? (
+      {/* ─── Yearly (month-wise) ─── */}
+      {section === 'yearly' && (
+        <div className="pt-card">
+          <div className="pt-card-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span className="pt-period-pill">{Ico.cal} {yearlySelected ? yearlySelected.projectName : 'All projects'} • {yearlyTitle}</span>
+              <span className="pt-card-sub">
+                {yearlySelected ? `${(yearlySelected.projectType || 'monthly').toLowerCase()} project` : `${yearlyList.length} project${yearlyList.length !== 1 ? 's' : ''} added up`}
+                {yearlyLoading && ' · Loading attendance…'}
+              </span>
+            </div>
+            {!yearlySelected && (
+              <div className="pt-select-wrap">
+                <select className="pt-select small" value={typeFilter} onChange={e => setTypeFilter(e.target.value)} aria-label="Filter by project type">
+                  <option value="all">All Projects</option>
+                  <option value="monthly">Monthly only</option>
+                  <option value="daily">Daily only</option>
+                  <option value="hourly">Hourly only</option>
+                </select>
+                <span className="pt-select-caret">{Ico.down}</span>
+              </div>
+            )}
+          </div>
+          {yearlyList.length === 0 ? (
+            <div className="pt-empty">
+              {projects.length === 0 ? 'No projects yet. Add your first project to see it here.'
+                : `No ${typeFilter === 'all' ? '' : `${typeFilter} `}projects running in ${yearlyTitle}.`}
+            </div>
+          ) : (
+          <div className="pt-scroll">
+            <table className="pt-table">
+              <thead>
+                <tr>
+                  <th className="yr-month">Month</th>
+                  <th title="From the Attendance Tracker">{yearly.unitType === 'hours' ? 'Hours Raised' : 'Days Worked'}</th>
+                  <th title="Gross ÷ hours (or days)">{yearly.single ? `Rate (₹/${yearly.unitType === 'hours' ? 'hr' : 'day'})` : 'Rate'}</th>
+                  <th title="Before GST">Gross</th>
+                  <th title="18% of gross">GST</th>
+                  <th title="Gross + GST">Net</th>
+                  <th title="Gross × TDS %">TDS</th>
+                  <th className="brand" title="Net − TDS">Expected Amount</th>
+                  <th className="center" title={yearlySelected ? 'Enter the amount received' : 'Added up across projects'}>Received</th>
+                  <th className="center" title="Expected − received">Variance</th>
+                </tr>
+              </thead>
+              <tbody>
+                {yearly.months.map(m => {
+                  const label = `${MONTH_FULL[m.month]} ${m.year}`;
+                  if (!m.active) return (
+                    <tr key={`${m.year}-${m.month}`} className="pt-row yr-off" title="Project not running this month">
+                      <td className="yr-month">{label}</td>
+                      {Array.from({ length: 9 }).map((_, i) => <td key={i} className={i >= 7 ? 'center' : ''}>—</td>)}
+                    </tr>
+                  );
+                  const dash = <span className="c-muted">—</span>;
+                  const wait = m.loaded ? null : '…';
+                  const saving = yearlySelected && savingRow === `${yearlySelected._id}|${m.month}|${m.year}`;
+                  return (
+                    <tr key={`${m.year}-${m.month}`} className={`pt-row${saving ? ' saving' : ''}`}>
+                      <td className="yr-month">{label}{m.attError && <span className="yr-err" title="Couldn't load attendance"> !</span>}</td>
+                      <td>{wait ?? fmtUnits(m.units)}</td>
+                      <td>{wait ?? (m.rate === null ? dash : fmt(m.rate))}</td>
+                      <td className="pt-gross">{wait ?? (m.needsRate ? <span style={{ color: '#d97706' }}>Set rate</span> : fmt(m.gross))}</td>
+                      <td className="c-gst">{wait ?? fmt(m.gst)}</td>
+                      <td className="c-inv">{wait ?? fmt(m.net)}</td>
+                      <td className="c-tds">{wait ?? (m.tds ? `− ${fmt(m.tds)}` : dash)}</td>
+                      <td className="c-rec">{wait ?? fmt(m.expected)}</td>
+                      <td className="center">
+                        {yearlySelected
+                          ? cellInput(yearlySelected, m.month, m.year, 'paid', m.received || '', { wide: true, placeholder: '0', label: `Received ${label}` })
+                          : (m.received > 0 ? fmt(m.received) : dash)}
+                      </td>
+                      <td className={`center ${varClass(m.variance)}`} title={m.variance !== null && m.variance < 0 ? 'Received more than expected' : undefined}>{fmtVar(m.variance)}</td>
+                    </tr>
+                  );
+                })}
+                <tr className="pt-total">
+                  <td className="yr-month">Total</td>
+                  <td>{fmtUnits(yearly.totals.units)}</td>
+                  <td>{yearly.totals.rate === null ? '—' : fmt(yearly.totals.rate)}</td>
+                  <td className="pt-gross">{fmt(yearly.totals.gross)}</td>
+                  <td className="c-gst">{fmt(yearly.totals.gst)}</td>
+                  <td className="c-inv">{fmt(yearly.totals.net)}</td>
+                  <td className="c-tds">{yearly.totals.tds ? `− ${fmt(yearly.totals.tds)}` : '—'}</td>
+                  <td className="c-rec">{fmt(yearly.totals.expected)}</td>
+                  <td className="center"><span className="pt-rec-chip">{fmt(yearly.totals.received)}</span></td>
+                  <td className={`center ${varClass(yearly.totals.variance)}`}>{fmtVar(yearly.totals.variance)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          )}
+        </div>
+      )}
+
+      {section === 'yearly' ? (
+        <p className="pt-legend">
+          One row per month · Hours = days worked (Attendance Tracker) × {HOURS_PER_DAY}h for hourly projects and when all projects are added up; daily / monthly projects show days ·
+          Rate = gross ÷ hours (or days) · Net = gross + GST · Expected = net − TDS · Variance = expected − received (only months with a received amount)
+        </p>
+      ) : section === 'billing' ? (
         <p className="pt-legend">
           Days = project attendance (Present / Late = 1, Half Day = ½) · Gross is added up person by person from each staff member's rate:
           monthly = rate × days ÷ working days · daily = rate × days · hourly = rate × {HOURS_PER_DAY}h × days ·

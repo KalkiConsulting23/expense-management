@@ -1170,11 +1170,6 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
         <div>
           <div className="att-eyebrow">Attendance / {MONTH_FULL[month]} {year}</div>
           <h2 className="att-title">Staff Attendance</h2>
-          <p className="att-sub">
-            Click a day to choose Present, Absent, WFH, Leave or Half Day · tick <b style={{ color: '#16a34a' }}>Full month present</b> to mark every working day at once · <b>—</b> weekend · <b style={{ color: '#4338ca' }}>★</b> holiday (click "+ Hol" on a date; click a ★ cell to mark someone who worked that holiday)
- · <b style={{ color: '#b45309' }}>⏱</b> let someone mark their last week or this month
-            {projects.length > 0 && <> · <b style={{ color: '#4338ca' }}>↳</b> project rows (<b style={{ color: '#ea580c' }}>LT</b> = late · <b>⋯</b> to fill the month or remove someone from a project)</>}
-          </p>
         </div>
 
         <div className="att-nav">
