@@ -290,11 +290,20 @@ const daysObject = (days) => {
   if (days instanceof Map) return Object.fromEntries(days)
   return typeof days.toObject === 'function' ? days.toObject() : days
 }
-const workedDays = (sheet, y, m) => {
+// When a person is billed on a project: staffRates[].from / .to → "YYYY-MM-DD" ('' = open).
+// Someone added on 1 July is billed only from July; someone taken off isn't billed after they left.
+const isoOf = (v) => { if (!v) return ''; const x = new Date(v); return isNaN(x) ? '' : x.toISOString().slice(0, 10) }
+const ymdOf = (y, m0, d) => `${y}-${String(m0 + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+const inSpanDay = (span, key) => (!span.from || key >= span.from) && (!span.to || key <= span.to)
+const spanTouchesMonth = (span, y, m0) =>
+  (!span.from || span.from <= ymdOf(y, m0, new Date(Date.UTC(y, m0 + 1, 0)).getUTCDate())) && (!span.to || span.to >= ymdOf(y, m0, 1))
+
+const workedDays = (sheet, y, m, span = null) => {
   let n = 0
   const plainDays = sheet.days && !(sheet.days instanceof Map) && typeof sheet.days.toObject !== 'function'
   Object.entries(plainDays ? sheet.days : daysObject(sheet.days)).forEach(([d, v]) => {
     if (isWeekend(y, m, Number(d))) return
+    if (span && !inSpanDay(span, ymdOf(y, m, Number(d)))) return
     const st = typeof v === 'string' ? v : v && v.status
     n += WORKED[st] || 0
   })
@@ -316,15 +325,21 @@ const linesForMonth = async (userId, project, year, month, sac, cache = makeRunC
   const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate()
   let working = 0
   for (let d = 1; d <= last; d++) if (!isWeekend(year, month, d) && !hol.has(d)) working++
-  const daysOf = new Map(sheets.map(a => [String(a.staffId), round2(workedDays(a, year, month))]))
-  const anyMarked = [...daysOf.values()].some(d => d > 0)
   const type = String(project.projectType || 'monthly').toLowerCase()
   const fx = (project.monthlyBreakdowns || []).find(b => b.month === CAL_MONTHS[month] && Number(b.year) === year)
-  const rates = (project.staffRates || []).map(r => ({ staffId: String(r.staffId), rate: Number(r.rate) || 0, active: r.active !== false }))
+  const rates = (project.staffRates || []).map(r => ({
+    staffId: String(r.staffId), rate: Number(r.rate) || 0, active: r.active !== false,
+    span: { from: isoOf(r.from), to: isoOf(r.to) },
+  }))
+  const spanById = new Map(rates.map(r => [r.staffId, r.span]))
+  // Days each person worked, counting only the days they're billed for
+  const daysOf = new Map(sheets.map(a => [String(a.staffId), round2(workedDays(a, year, month, spanById.get(String(a.staffId)) || null))]))
+  const anyMarked = [...daysOf.values()].some(d => d > 0)
   const lines = []
 
   if (rates.length) {
-    const people = rates.filter(p => p.active || (daysOf.get(p.staffId) || 0) > 0)
+    // The team on the project this month (not someone who joins later or already left) + anyone with billable days
+    const people = rates.filter(p => (p.active && spanTouchesMonth(p.span, year, month)) || (daysOf.get(p.staffId) || 0) > 0)
     const staffById = await cache.staff()
     const labelOf = new Map(people.filter(p => staffById.has(p.staffId)).map(p => [p.staffId, staffLabel(staffById.get(p.staffId))]))
     // Rates left at 0 → share the project's monthly amount (or the tracker's amount for the month) equally

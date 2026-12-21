@@ -80,6 +80,32 @@ const readCustomer = async (userId, body) => {
 // ─── Staff rates ───
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
+// ─── International projects paid in ₹ ───
+// receiveInInr (true / false) and inrPay [{ from: "YYYY-MM", amount }] — each ₹ amount applies from
+// its month until the next change. One amount per month (the last one sent wins), oldest first.
+// Returns { error } or { values } with only the fields that were sent.
+const YEAR_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+const readInrPay = (body) => {
+  const values = {};
+  if (body.receiveInInr !== undefined) values.receiveInInr = Boolean(body.receiveInInr);
+  if (body.inrPay !== undefined) {
+    if (!Array.isArray(body.inrPay)) return { error: 'inrPay must be a list.' };
+    const byMonth = new Map();
+    for (const e of body.inrPay) {
+      const from = String((e && e.from) || '').slice(0, 7);
+      if (!YEAR_MONTH.test(from)) return { error: 'Each pay change needs a month (YYYY-MM).' };
+      const amount = Number(e.amount);
+      if (!Number.isFinite(amount) || amount <= 0) return { error: 'Pay received must be more than 0.' };
+      byMonth.set(from, round2(amount));
+    }
+    values.inrPay = [...byMonth.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([from, amount]) => ({ from, amount }));
+  }
+  if (values.receiveInInr && values.inrPay && values.inrPay.length === 0) {
+    return { error: 'Enter the pay you receive in ₹.' };
+  }
+  return { values };
+};
+
 // Body staffRates [{ staffId, rate, cost? }] → valid, unique staff of this admin with a rate ≥ 0.
 // cost = what you pay them on this project (₹, same unit as the rate). Left out → their saved cost is kept.
 // Returns { error } or { values: [{ staffId, rate, cost? }] } in the order they were picked.
@@ -94,6 +120,13 @@ const readStaffRates = async (userId, list) => {
     const rate = raw === '' || raw === null || raw === undefined ? 0 : Number(raw);
     if (!Number.isFinite(rate) || rate < 0) return { error: 'Staff rates must be 0 or more.' };
     const entry = { staffId: id, rate: round2(rate) };
+    // Billed from (optional): "YYYY-MM-DD", or '' / null = since the project started
+    if (item.from !== undefined) {
+      if (item.from === '' || item.from === null) entry.from = null;
+      else if (/^\d{4}-\d{2}-\d{2}$/.test(String(item.from)) && dayStart(item.from)) entry.from = dayStart(item.from);
+      else return { error: 'Enter a valid "billed from" date for each staff member.' };
+      entry.fromSent = true;
+    }
     if (item.cost !== undefined) {
       const cost = item.cost === '' || item.cost === null ? 0 : Number(item.cost);
       if (!Number.isFinite(cost) || cost < 0) return { error: 'Staff pay must be 0 or more.' };
@@ -109,17 +142,34 @@ const readStaffRates = async (userId, list) => {
 // The list sent is the whole current team. Anyone on the old list who isn't sent
 // stays as inactive with their rate (and pay) kept, so months they already worked bill correctly.
 // A person sent without a cost keeps the pay saved for them before.
-const mergeStaffRates = (existing, incoming) => {
+// Billed from: a date sent wins; otherwise someone already on the list keeps theirs, and someone new
+// joining a project that has already started is billed from today (a new project: from its start).
+// A date on or before the project's start is saved as null (= from the start).
+// Someone taken off is billed up to yesterday (to), so later months never bill them.
+const mergeStaffRates = (existing, incoming, opts = {}) => {
   const sent = new Set(incoming.map(r => r.staffId));
-  const savedCost = new Map((existing || []).map(r => [String(r.staffId), Number(r.cost) || 0]));
-  const merged = incoming.map(r => ({
-    staffId: r.staffId, rate: r.rate,
-    cost: r.cost !== undefined ? r.cost : (savedCost.get(r.staffId) || 0),
-    active: true,
-  }));
+  const saved = new Map((existing || []).map(r => [String(r.staffId), r]));
+  const start = dayStart(opts.startDate);
+  const today = todayIST();
+  const fromStart = (d) => (d && start && d <= start ? null : d || null);
+  const merged = incoming.map(r => {
+    const old = saved.get(r.staffId);
+    const from = r.fromSent ? r.from
+      : old ? (old.from || null)
+      : opts.isNew || !start || today <= start ? null : today;
+    return {
+      staffId: r.staffId, rate: r.rate,
+      cost: r.cost !== undefined ? r.cost : (old ? Number(old.cost) || 0 : 0),
+      active: true,
+      from: fromStart(dayStart(from)),
+      to: null,
+    };
+  });
   (existing || []).forEach(r => {
     const id = String(r.staffId);
-    if (!sent.has(id)) merged.push({ staffId: id, rate: Number(r.rate) || 0, cost: Number(r.cost) || 0, active: false });
+    if (sent.has(id)) return;
+    const to = r.to ? dayStart(r.to) : r.active !== false ? new Date(today.getTime() - DAY) : null;
+    merged.push({ staffId: id, rate: Number(r.rate) || 0, cost: Number(r.cost) || 0, active: false, from: r.from ? dayStart(r.from) : null, to });
   });
   return merged;
 };
@@ -139,16 +189,19 @@ const teamTotals = (rates, projectType) => {
 // Plain copy of a project's saved rates
 const savedRates = (project) => (project.staffRates || []).map(r => ({
   staffId: String(r.staffId), rate: Number(r.rate) || 0, cost: Number(r.cost) || 0, active: r.active !== false,
+  from: r.from || null, to: r.to || null,
 }));
 
 // Work out the new team from a request body (staffRates, or the older assignedStaff list).
 // Returns { error }, or { rates, assignedStaff } when the team was sent, or {} when it wasn't.
 const readTeam = async (userId, body, current) => {
   const before = current ? savedRates(current) : [];
+  // Project start (a new start date sent in the same request wins)
+  const opts = { isNew: !current, startDate: body.startDate || (current && current.startDate) };
   if (body.staffRates !== undefined) {
     const sr = await readStaffRates(userId, body.staffRates);
     if (sr.error) return { error: sr.error };
-    const rates = mergeStaffRates(before, sr.values);
+    const rates = mergeStaffRates(before, sr.values, opts);
     return { rates, assignedStaff: activeStaffIds(rates) };
   }
   if (body.assignedStaff !== undefined) {
@@ -156,7 +209,7 @@ const readTeam = async (userId, body, current) => {
     if (before.length === 0) return { rates: null, assignedStaff: ids }; // older project without rates
     // Keep each person's saved rate; anyone new starts at 0
     const rateOf = new Map(before.map(r => [r.staffId, r.rate]));
-    const rates = mergeStaffRates(before, ids.map(id => ({ staffId: id, rate: rateOf.get(id) || 0 })));
+    const rates = mergeStaffRates(before, ids.map(id => ({ staffId: id, rate: rateOf.get(id) || 0 })), opts);
     return { rates, assignedStaff: ids };
   }
   return {};
@@ -244,6 +297,10 @@ router.post('/add', async (req, res) => {
     if (team.error) return res.status(400).json({ message: team.error });
     const tax = readTaxFields(req.body);
     if (tax.error) return res.status(400).json({ message: tax.error });
+    const inr = readInrPay(req.body);
+    if (inr.error) return res.status(400).json({ message: inr.error });
+    // Paid in ₹ only for international projects
+    if ((projectScope || 'domestic') !== 'international') { delete inr.values.receiveInInr; delete inr.values.inrPay; }
 
     const teamSent = await readTeam(userId, req.body, null);
     if (teamSent.error) return res.status(400).json({ message: teamSent.error });
@@ -274,6 +331,7 @@ router.post('/add', async (req, res) => {
         : 30,
       ...team.values,
       ...tax.values,
+      ...inr.values,
       assignedStaff: staffIds,
       ...rateFields,
       // Customer to invoice (pre-selected when raising an invoice for this project)
@@ -382,6 +440,11 @@ const updateProject = async (req, res) => {
     if (tax.error) return res.status(400).json({ message: tax.error });
     Object.assign(setFields, tax.values);
 
+    // Paid in ₹ (international projects)
+    const inr = readInrPay(body);
+    if (inr.error) return res.status(400).json({ message: inr.error });
+    Object.assign(setFields, inr.values);
+
     // Login time / late window / staff (same rules as the team popup)
     const team = readTeamFields(body);
     if (team.error) return res.status(400).json({ message: team.error });
@@ -453,7 +516,7 @@ router.patch('/team/:id', async (req, res) => {
     const team = readTeamFields(req.body);
     if (team.error) return res.status(400).json({ message: team.error });
 
-    const current = await Project.findOne({ _id: id, userId }).select('loginTime projectType staffRates assignedStaff shadows');
+    const current = await Project.findOne({ _id: id, userId }).select('loginTime projectType staffRates assignedStaff shadows startDate');
     if (!current) return res.status(404).json({ message: "Project not found." });
 
     const setFields = { ...team.values };
@@ -499,6 +562,38 @@ router.patch('/team/:id', async (req, res) => {
   }
 });
 
+// ─── PAY RECEIVED IN ₹ (international projects) ───
+// Body: { receiveInInr: true | false, inrPay: [{ from: "YYYY-MM", amount }] } — inrPay is the whole list.
+// Each amount applies from its month until the next change; earlier months keep their amount.
+router.patch('/inr-pay/:id', async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const { id } = req.params;
+    if (!isValidId(id)) return res.status(400).json({ message: "Invalid project ID." });
+    const inr = readInrPay(req.body || {});
+    if (inr.error) return res.status(400).json({ message: inr.error });
+    if (Object.keys(inr.values).length === 0) return res.status(400).json({ message: "Nothing to update." });
+
+    const current = await Project.findOne({ _id: id, userId }).select('projectScope receiveInInr inrPay');
+    if (!current) return res.status(404).json({ message: "Project not found." });
+    if (current.projectScope !== 'international') {
+      return res.status(400).json({ message: "Only international projects can be set as paid in ₹." });
+    }
+    const on = inr.values.receiveInInr !== undefined ? inr.values.receiveInInr : current.receiveInInr;
+    const pay = inr.values.inrPay || current.inrPay || [];
+    if (on && pay.length === 0) return res.status(400).json({ message: "Enter the pay you receive in ₹." });
+
+    const updated = await Project.findOneAndUpdate(
+      { _id: id, userId },
+      { $set: inr.values },
+      { new: true, runValidators: true }
+    );
+    res.status(200).json(updated);
+  } catch (err) {
+    res.status(500).json({ message: "Failed saving the pay received in ₹.", error: err.message });
+  }
+});
+
 // ─── REMOVE ONE PERSON FROM A PROJECT ───
 // Body: { staffId, fromYear, fromMonth }  (month 0 = Jan)
 // Takes them off the team (their rate is kept for months already worked) and deletes
@@ -525,7 +620,11 @@ router.patch('/remove-staff/:id', async (req, res) => {
     };
     const rates = savedRates(project);
     if (rates.length > 0) {
-      setFields.staffRates = rates.map(r => (r.staffId === sid ? { ...r, active: false } : r));
+      // Billed up to the day before that month
+      const lastDay = new Date(Date.UTC(fromYear, fromMonth, 1) - DAY);
+      setFields.staffRates = rates.map(r => (r.staffId === sid
+        ? { ...r, active: false, to: r.to && new Date(r.to) < lastDay ? r.to : lastDay }
+        : r));
       Object.assign(setFields, teamTotals(setFields.staffRates, project.projectType));
     }
     // Shadows they were in (as the shadow or the person covered) end the day before that month

@@ -1368,11 +1368,19 @@ const workingDaysIn = (year, month, holidays) => {
   return n
 }
 
-// Days one person worked on the project this month
-const daysWorked = (sheet, year, month) => {
+// When a person is billed on a project: staffRates[].from / .to → "YYYY-MM-DD" ('' = open)
+// Someone added on 1 July is billed only from July; someone taken off isn't billed after they left.
+const isoOf = (v) => { if (!v) return ''; const x = new Date(v); return isNaN(x) ? '' : x.toISOString().slice(0, 10) }
+const ymdOf = (y, m0, d) => `${y}-${String(m0 + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+const spanOf = (r) => ({ from: isoOf(r && r.from), to: isoOf(r && r.to) })
+const inSpanDay = (span, key) => (!span.from || key >= span.from) && (!span.to || key <= span.to)
+
+// Days one person worked on the project this month (only days inside span, when given)
+const daysWorked = (sheet, year, month, span = null) => {
   let n = 0
   Object.entries((sheet && sheet.days) || {}).forEach(([d, v]) => {
     if (isWeekendDay(year, month, Number(d))) return
+    if (span && !inSpanDay(span, ymdOf(year, month, Number(d)))) return
     const st = typeof v === 'string' ? v : v && v.status
     n += WORKED_VALUE[st] || 0
   })
@@ -1401,7 +1409,8 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
   const labelOf = (s) => [fullName(s), designationOf(s)].filter(Boolean).join(' — ')
   const nameOf = new Map((Array.isArray(staffList) ? staffList : []).map(s => [String(s._id), labelOf(s)]))
   const sheets = (monthData.projectAttendance || []).filter(a => String(a.projectId) === String(project._id))
-  const daysOf = new Map(sheets.map(a => [String(a.staffId), daysWorked(a, year, month)]))
+  const spanById = new Map(rates.map(p => [String(p.staffId), spanOf(p)]))
+  const daysOf = new Map(sheets.map(a => [String(a.staffId), daysWorked(a, year, month, spanById.get(String(a.staffId)) || null)]))
 
   const r = row || {}
   const type = (project.projectType || 'monthly').toLowerCase()
@@ -1409,11 +1418,24 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
   const hoursPerDay = r.hoursPerDay || 8
   const anyMarked = [...daysOf.values()].some(d => d > 0)
 
-  // Active team, plus anyone taken off the project who still worked days this month
-  const people = rates.filter(p => p.active !== false || (daysOf.get(String(p.staffId)) || 0) > 0)
+  // Working days in the month a person is billed for (all of them, unless they joined / left in it)
+  const holSet = new Set((monthData.holidays || []).map(h => Number(h.day)))
+  const lastDay = new Date(year, month + 1, 0).getDate()
+  const workingIn = (span) => {
+    let n = 0
+    for (let d = 1; d <= lastDay; d++) if (!isWeekendDay(year, month, d) && !holSet.has(d) && inSpanDay(span, ymdOf(year, month, d))) n++
+    return n
+  }
+
+  // Active team on the project this month (not someone who joins later or already left),
+  // plus anyone taken off who still worked days this month
+  const people = rates.filter(p => (p.active !== false && workingIn(spanById.get(String(p.staffId))) > 0)
+    || (daysOf.get(String(p.staffId)) || 0) > 0)
   const lines = []
   people.forEach(p => {
     const id = String(p.staffId)
+    const span = spanById.get(id)
+    const partOfMonth = workingIn(span) < working
     const rate = round2(p.rate)
     const days = round2(daysOf.get(id) || 0)
     const description = nameOf.get(id) || 'Staff'
@@ -1426,7 +1448,11 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
     } else {
       // Monthly: worked every working day (or nothing marked yet) → 1 Month at the full rate.
       // Part of the month → the days worked as the quantity, at the month's rate ÷ working days.
-      if (r.fullMonth || !anyMarked || !(working > 0) || days >= working) {
+      if (!anyMarked && partOfMonth && working > 0) {
+        // Nothing marked yet and they joined / left during the month → only their working days
+        const share = workingIn(span)
+        if (share > 0) lines.push({ description, sac, qty: share, unit: 'Days', rate: round2(rate / working) })
+      } else if (r.fullMonth || !anyMarked || !(working > 0) || days >= working) {
         if (p.active === false && days <= 0) return
         lines.push({ description, sac, qty: 1, unit: 'Month', rate })
       } else if (days > 0) {

@@ -31,6 +31,11 @@ import { RaiseInvoiceModal } from './invoices';
 //    Net (gross + GST) · TDS · Expected Amount (net − TDS) · Received ·
 //    Variance (expected − received, for months with a received amount)
 //  Download saves the table as shown (opens in Excel).
+//
+//  INTERNATIONAL PROJECTS PAID IN ₹ (receiveInInr)
+//  The ₹ amount you receive is billed as it is (monthly → that month's pay; daily / hourly →
+//  ₹ rate × days worked). It is also shown in the project's currency (÷ the month's rate).
+//  ⋯ → "Pay received in ₹" keeps the changes: each amount applies from its month until the next one.
 // ─────────────────────────────────────────────────────────────
 
 const CAL_MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -80,6 +85,26 @@ function isMonthActive(project, monthIndex, year) {
 }
 
 const isDomestic = (p) => (p.projectScope || 'domestic') === 'domestic';
+
+// ─── Pay received in ₹ (international projects) ───
+// "2026-06" for June 2026 (month 0 = Jan) · "Jun 2026" for "2026-06"
+const ymKey = (year, monthIndex) => `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+const ymLabel = (ym) => { const [y, m] = String(ym || '').split('-').map(Number); return y && m ? `${CAL_MONTHS[m - 1]} ${y}` : ''; };
+const ymPrev = (ym) => { const [y, m] = ym.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
+const inrPayList = (p) => (p.inrPay || [])
+  .filter(e => e && e.from && Number(e.amount) > 0)
+  .map(e => ({ from: String(e.from).slice(0, 7), amount: Number(e.amount) }))
+  .sort((a, b) => (a.from < b.from ? -1 : 1));
+const isInrPaid = (p) => !isDomestic(p) && Boolean(p.receiveInInr) && inrPayList(p).length > 0;
+// The ₹ pay in effect in a month: the latest change on or before it (before the first change → the first amount)
+const inrPayFor = (p, monthIndex, year) => {
+  const list = inrPayList(p);
+  if (!list.length) return null;
+  const key = ymKey(year, monthIndex);
+  let hit = list[0];
+  list.forEach(e => { if (e.from <= key) hit = e; });
+  return hit;
+};
 const findBreakdown = (p, monthIndex, year) =>
   (p.monthlyBreakdowns || []).find(b => b.month === CAL_MONTHS[monthIndex] && Number(b.year) === Number(year));
 
@@ -99,6 +124,19 @@ function workingDaysIn(year, monthIndex, holidaySet) {
   return n;
 }
 
+// ─── When each person is billed on a project ───
+// staffRates[].from / .to (see models/project.js): someone added on 1 July is billed only from July.
+// Returns { from, to } as "YYYY-MM-DD" ('' = open: since the start / still on it)
+const memberSpan = (p, staffId) => {
+  const r = ((p && p.staffRates) || []).find(x => String(x.staffId) === String(staffId));
+  const day = (v) => { if (!v) return ''; const x = new Date(v); return isNaN(x) ? '' : x.toISOString().slice(0, 10); };
+  return { from: r ? day(r.from) : '', to: r ? day(r.to) : '' };
+};
+const ymdKey = (y, m0, d) => `${y}-${String(m0 + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+const inSpan = (span, key) => (!span.from || key >= span.from) && (!span.to || key <= span.to);
+const spanTouchesMonth = (span, y, m0) =>
+  (!span.from || span.from <= ymdKey(y, m0, new Date(y, m0 + 1, 0).getDate())) && (!span.to || span.to >= ymdKey(y, m0, 1));
+
 // /attendance/month response →
 //   { workingDays, byProject: { projectId: { days, staff:Set, byStaff: { staffId: days } } } }
 function summariseAttendance(data, year, monthIndex) {
@@ -109,7 +147,10 @@ function summariseAttendance(data, year, monthIndex) {
     if (sheet.shadowFor) return;
     const pid = String(sheet.projectId);
     const sid = String(sheet.staffId);
-    const entry = byProject[pid] || (byProject[pid] = { days: 0, staff: new Set(), byStaff: {} });
+    const entry = byProject[pid] || (byProject[pid] = { days: 0, staff: new Set(), byStaff: {}, daysOf: {} });
+    // Each day's value too, so days before someone joined (or after they left) can be left out
+    const dm = entry.daysOf[sid] || (entry.daysOf[sid] = {});
+    Object.entries(sheet.days || {}).forEach(([d, v]) => { dm[d] = (dm[d] || 0) + (DAY_VALUE[v && v.status] || 0); });
     let personDays = 0;
     Object.values(sheet.days || {}).forEach(v => { personDays += DAY_VALUE[v && v.status] || 0; });
     entry.days += personDays;
@@ -147,12 +188,20 @@ function computeRow(p, monthIndex, year, att, over = {}) {
     // Everyone's own rate × their own days (people taken off the project keep their rate for past months)
     const rateOf = new Map(rateList.map(r => [String(r.staffId), Number(r.rate) || 0]));
     const costOf = new Map(rateList.map(r => [String(r.staffId), Number(r.cost) || 0])); // pay, in ₹
+    // Days each person worked this month, counting only days they're billed for (from … to)
+    const daysIn = (id) => {
+      const span = memberSpan(p, id);
+      const dm = (stats.daysOf || {})[id];
+      if (!dm) return span.from || span.to ? 0 : (stats.byStaff || {})[id] || 0;
+      return Object.entries(dm).reduce((t, [d, v]) => (inSpan(span, ymdKey(year, monthIndex, Number(d))) ? t + v : t), 0);
+    };
+    // The team on the project this month (not someone who joins later / left before), plus anyone with billable days
     const ids = new Set([
-      ...rateList.filter(r => r.active !== false).map(r => String(r.staffId)),
-      ...Object.keys(stats.byStaff || {}).filter(id => (stats.byStaff[id] || 0) > 0 && rateOf.has(id)),
+      ...rateList.filter(r => r.active !== false && spanTouchesMonth(memberSpan(p, r.staffId), year, monthIndex)).map(r => String(r.staffId)),
+      ...Object.keys(stats.byStaff || {}).filter(id => rateOf.has(id) && daysIn(id) > 0),
     ]);
     staffLines = [...ids].map(id => {
-      const d = round2((stats.byStaff || {})[id] || 0);
+      const d = round2(daysIn(id));
       const r = rateOf.get(id) || 0;
       const per = (unit) => (type === 'monthly'
         ? (workingDays > 0 ? unit * d / workingDays : 0)
@@ -161,7 +210,7 @@ function computeRow(p, monthIndex, year, att, over = {}) {
       return { staffId: id, days: d, rate: r, amount: round2(per(r)), cost: c, costAmount: round2(per(c)) };
     });
     gross = staffLines.reduce((s, l) => s + l.amount, 0);
-    rate = round2(rateList.filter(r => r.active !== false).reduce((s, r) => s + (Number(r.rate) || 0), 0));
+    rate = round2(rateList.filter(r => ids.has(String(r.staffId))).reduce((s, r) => s + (Number(r.rate) || 0), 0));
   } else if (type === 'monthly') {
     const expected = Number(p.expectedAmount) || 0;
     if (staffCount === 0) {
@@ -178,11 +227,25 @@ function computeRow(p, monthIndex, year, att, over = {}) {
     gross = rate * days * hoursPerDay;
   }
 
+  // Paid in ₹: the ₹ pay in effect this month is the gross (monthly = fixed, daily / hourly × days worked)
+  const inrMode = isInrPaid(p);
+  const payEntry = inrMode ? inrPayFor(p, monthIndex, year) : null;
+  if (inrMode) {
+    const pay = payEntry.amount;
+    gross = type === 'monthly' ? pay : type === 'daily' ? pay * days : pay * hoursPerDay * days;
+  }
+
   // International: gross so far is in the project's currency → turn it into ₹ with this month's rate
-  const grossForeign = foreign ? gross : null;
-  const fxRate = foreign ? numOr(over.fxRate, numOr(bd.fxRate, numOr(p.defaultFxRate, 0))) : 1;
-  const needsRate = foreign && !(fxRate > 0);
-  if (foreign) gross = needsRate ? 0 : gross * fxRate;
+  // (paid in ₹: the gross is already ₹ → shown in the project's currency ÷ the rate)
+  const fxRate = foreign || inrMode ? numOr(over.fxRate, numOr(bd.fxRate, numOr(p.defaultFxRate, 0))) : 1;
+  let grossForeign = null, needsRate = false;
+  if (inrMode) {
+    grossForeign = fxRate > 0 ? gross / fxRate : null;
+  } else if (foreign) {
+    grossForeign = gross;
+    needsRate = !(fxRate > 0);
+    gross = needsRate ? 0 : gross * fxRate;
+  }
 
   const gstOn = Boolean(p.gstApplicable);                 // domestic and international
   const tdsPercent = Number(p.tdsPercent) || 0;           // set on the project, not per month
@@ -197,7 +260,8 @@ function computeRow(p, monthIndex, year, att, over = {}) {
 
   return {
     type, domestic, gstOn, rate, days, hoursPerDay, tdsPercent,
-    foreign, currency, fxRate, needsRate, grossForeign: grossForeign === null ? null : round2(grossForeign),
+    foreign: foreign || inrMode, currency, fxRate, needsRate, grossForeign: grossForeign === null ? null : round2(grossForeign),
+    inrMode, inrPay: payEntry ? payEntry.amount : null, inrPayFrom: payEntry ? payEntry.from : null,
     loaded, staffCount, workingDays, fullMonth, staffLines,
     gross: round2(gross), gst: round2(gst), invoice: round2(invoice),
     tds: round2(tds), toReceive: round2(toReceive), received: round2(received),
@@ -474,6 +538,7 @@ const PT_STYLES = `
   .team-rate-input > span { white-space: nowrap; }
   .team-rate-input.pay { background: #f0fdf4; border-color: #bbf7d0; color: #15803d; }
   @media (max-width: 520px) { .team-rate-name { flex-basis: 100%; } .team-rate-input { flex: 1; } .team-rate-input input { width: 100%; min-width: 0; } .team-rate-input .unit { display: none; } }
+  .team-rate-input.from input { width: 122px; text-align: left; font-size: 12.5px; }
   .team-rate-input.pay:focus-within { border-color: #16a34a; box-shadow: 0 0 0 3px rgba(22,163,74,0.12); }
   .team-rate-margin { display: flex; justify-content: space-between; padding: 0 12px 9px; background: #f8fafc; font-size: 12.5px; color: #64748b; }
   .team-rate-margin b { font-variant-numeric: tabular-nums; }
@@ -643,11 +708,15 @@ const ProjectTable = () => {
   const [teamSelected, setTeamSelected] = useState([]);
   const [teamRates, setTeamRates] = useState({}); // staffId → rate text
   const [teamCosts, setTeamCosts] = useState({}); // staffId → pay text (₹, what you pay them on this project)
+  const [teamFrom, setTeamFrom] = useState({});   // staffId → billed from "YYYY-MM-DD" ('' = since the project started)
   const [teamSearch, setTeamSearch] = useState('');
   const [teamSaving, setTeamSaving] = useState(false);
   const [teamError, setTeamError] = useState('');
   const [teamShadows, setTeamShadows] = useState([]);          // [{ staffId, forStaffId, from: 'YYYY-MM-DD' }]
   const [shadowPick, setShadowPick] = useState({ staffId: '', forStaffId: '', from: '' });
+  // ─── PAY RECEIVED IN ₹ popup (international projects) ───
+  // { p, on, list: [{ from: 'YYYY-MM', amount }], from, amount, saving, error }
+  const [payEdit, setPayEdit] = useState(null);
 
   const showToast = (type, msg) => {
     setToast({ type, msg });
@@ -744,7 +813,7 @@ const ProjectTable = () => {
     setMenu({
       p, month, year, r,
       x: Math.max(8, Math.min(box.right - width, window.innerWidth - width - 8)),
-      y: box.bottom + 6 + 150 > window.innerHeight ? box.top - 6 - 132 : box.bottom + 6,
+      y: box.bottom + 6 + 190 > window.innerHeight ? box.top - 6 - 172 : box.bottom + 6,
     });
   };
 
@@ -779,6 +848,7 @@ const ProjectTable = () => {
     setTeamSelected((project.assignedStaff || []).map(String));
     setTeamRates(initialStaffRates(project));
     setTeamCosts(initialStaffCosts(project));
+    setTeamFrom(Object.fromEntries((project.staffRates || []).filter(r => r.active !== false).map(r => [String(r.staffId), isoDay(r.from)])));
     const sh = runningShadows(project);
     setTeamShadows(sh);
     // Shadows aren't billed team members — keep them out of the rates list
@@ -800,6 +870,12 @@ const ProjectTable = () => {
   const toggleTeamStaff = (id) => {
     const removing = teamSelected.includes(id);
     setTeamSelected(sel => (removing ? sel.filter(x => x !== id) : [...sel, id]));
+    // Someone added to a project that has already started is billed from today (change the date if needed)
+    if (!removing && teamProject) {
+      const start = isoDay(teamProject.startDate);
+      const wasOn = (teamProject.staffRates || []).some(r => String(r.staffId) === id && r.active !== false);
+      if (!wasOn) setTeamFrom(f => ({ ...f, [id]: start && todayISO() > start ? todayISO() : '' }));
+    }
     setTeamShadows(list => list.filter(x => (removing ? x.forStaffId !== id : x.staffId !== id)));
   };
 
@@ -807,6 +883,15 @@ const ProjectTable = () => {
     if (!teamProject) return;
     if (teamSelected.length > 0 && !teamLoginTime) {
       setTeamError('Set a login time before assigning staff.');
+      return;
+    }
+    const startIso = isoDay(teamProject.startDate), endIso = isoDay(teamProject.endDate);
+    if (teamSelected.some(id => teamFrom[id] && endIso && teamFrom[id] > endIso)) {
+      setTeamError('A "billed from" date is after the project ends.');
+      return;
+    }
+    if (startIso && teamSelected.some(id => teamFrom[id] && teamFrom[id] < startIso)) {
+      setTeamError('A "billed from" date is before the project starts — leave it empty to bill from the start.');
       return;
     }
     if (teamSelected.some(id => !(Number(teamRates[id]) > 0))) {
@@ -826,7 +911,7 @@ const ProjectTable = () => {
         body: JSON.stringify({
           loginTime: teamLoginTime,
           lateWindowMinutes: teamLateWindow === '' ? 30 : Number(teamLateWindow) || 0,
-          staffRates: teamSelected.map(id => ({ staffId: id, rate: Number(teamRates[id]) || 0, cost: Number(teamCosts[id]) || 0 })),
+          staffRates: teamSelected.map(id => ({ staffId: id, rate: Number(teamRates[id]) || 0, cost: Number(teamCosts[id]) || 0, from: teamFrom[id] || null })),
           shadows: teamShadows.filter(x => teamSelected.includes(x.forStaffId) && !teamSelected.includes(x.staffId)),
         }),
       });
@@ -859,6 +944,45 @@ const ProjectTable = () => {
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [teamProject, teamSaving]);
+
+  // ─── PAY RECEIVED IN ₹ ───
+  // Opened from ⋯ or "Change from …" on a row: starts on that month with the pay in effect then
+  const openPay = (p, month = null, year = null) => {
+    const list = inrPayList(p);
+    const start = p.startDate ? isoDay(p.startDate).slice(0, 7) : ymKey(now.getFullYear(), now.getMonth());
+    const from = month !== null && year !== null ? ymKey(year, month) : (list.length ? ymKey(now.getFullYear(), now.getMonth()) : start);
+    const cur = month !== null && year !== null ? inrPayFor(p, month, year) : null;
+    setPayEdit({ p, on: Boolean(p.receiveInInr) || list.length === 0, list, from, amount: cur ? String(cur.amount) : '', saving: false, error: '' });
+  };
+  const addPayChange = () => {
+    const x = payEdit;
+    const amount = Number(x.amount);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(x.from)) { setPayEdit({ ...x, error: 'Pick the month the pay starts from' }); return; }
+    if (!(amount > 0)) { setPayEdit({ ...x, error: 'Enter the pay received in ₹' }); return; }
+    const list = [...x.list.filter(e => e.from !== x.from), { from: x.from, amount: round2(amount) }].sort((a, b) => (a.from < b.from ? -1 : 1));
+    setPayEdit({ ...x, list, amount: '', error: '' });
+  };
+  const savePay = async () => {
+    const x = payEdit;
+    if (x.on && x.list.length === 0) { setPayEdit({ ...x, error: 'Add the pay you receive in ₹ (month + amount), then Save' }); return; }
+    setPayEdit({ ...x, saving: true, error: '' });
+    try {
+      const res = await fetch(`${API_BASE}/project/inr-pay/${x.p._id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ receiveInInr: x.on, inrPay: x.list }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(res.status === 404 && !data.message ? 'The server does not have this yet — replace routes/projectRoutes.js and models/project.js and restart it' : data.message || 'Could not save');
+      setProjects(prev => saveProjects(prev.map(pr => (pr._id === x.p._id
+        ? { ...pr, receiveInInr: data.receiveInInr ?? x.on, inrPay: data.inrPay || x.list } : pr))));
+      syncedRef.current = new Set(); // months on screen are saved again with the new amounts
+      setPayEdit(null);
+      showToast('success', x.on ? `${x.p.projectName}: pay received in ₹ saved` : `${x.p.projectName}: billed in ${x.p.currency || 'its currency'} again`);
+    } catch (err) {
+      setPayEdit(cur => cur && { ...cur, saving: false, error: err.message });
+    }
+  };
 
   // ─── DELETE HANDLER ───
   const confirmDelete = async () => {
@@ -1158,7 +1282,9 @@ const ProjectTable = () => {
       (r.staffLines || []).forEach(l => {
         const x = e.people.get(l.staffId) || { staffId: l.staffId, days: 0, billed: 0, cost: 0, pay: l.cost };
         x.days += l.days;
-        x.billed += r.foreign ? l.amount * (r.fxRate || 0) : l.amount;
+        const lineSum = (r.staffLines || []).reduce((s2, y) => s2 + y.amount, 0);
+        x.billed += r.inrMode ? (lineSum > 0 ? r.gross * l.amount / lineSum : r.gross / (r.staffLines.length || 1))
+          : r.foreign ? l.amount * (r.fxRate || 0) : l.amount;
         x.cost += l.costAmount;
         e.people.set(l.staffId, x);
         if (!(l.cost > 0)) e.missingPay = true;
@@ -1499,7 +1625,7 @@ const ProjectTable = () => {
                               <div className="pt-proj-line">
                                 <span className="pt-proj-name" title={p.projectName}>{p.projectName}</span>
                                 <span className="pt-type">{r.type}</span>
-                                {!r.domestic && <span className="pt-type intl">Intl{r.foreign ? ` · ${r.currency}` : ''}</span>}
+                                {!r.domestic && <span className="pt-type intl">Intl{r.foreign ? ` · ${r.currency}` : ''}{r.inrMode ? ' · paid in ₹' : ''}</span>}
                               </div>
                               {(inv || (p.assignedStaff || []).length > 0) && (
                                 <div className="pt-badges">
@@ -1544,7 +1670,18 @@ const ProjectTable = () => {
                         <div style={{ fontWeight: 600 }}>
                           {!r.loaded ? '…' : r.needsRate ? <span style={{ color: '#d97706' }}>Set rate →</span> : fmt(r.gross)}
                         </div>
-                        {r.loaded && r.staffLines ? (
+                        {r.loaded && r.inrMode ? (
+                          <span className="pt-gross-sub" title="Pay received in ₹ — set in ⋯ → Pay received in ₹">
+                            {r.type === 'monthly'
+                              ? `${fmt(r.inrPay)}/month received in ₹`
+                              : `${r.days}d${r.type === 'hourly' ? ` × ${r.hoursPerDay}h` : ''} × ${fmt(r.inrPay)} (₹ ${r.type === 'hourly' ? 'hourly' : 'daily'} rate)`}
+                            {' · since '}{ymLabel(r.inrPayFrom)}
+                            {r.grossForeign !== null && <> ≈ <b style={{ color: '#475569' }}>{fmtCur(r.grossForeign, r.currency)}</b></>}
+                            <button type="button" className="rv-set" style={{ display: 'block', marginLeft: 'auto' }} onClick={() => openPay(p, t.month, t.year)}>
+                              Change pay from {CAL_MONTHS[t.month]} {t.year} →
+                            </button>
+                          </span>
+                        ) : r.loaded && r.staffLines ? (
                           <span className="pt-gross-sub pt-staff-lines" title="Each person's rate × the days they worked (from the Attendance Tracker)">
                             {r.staffLines.length === 0 ? 'No staff assigned' : r.staffLines.map(l => {
                               const money = (n) => (r.foreign ? fmtCur(n, r.currency) : fmt(n));
@@ -1584,7 +1721,7 @@ const ProjectTable = () => {
                         </span>
                         )}
                         {r.foreign && (
-                          <span className="pt-gross-edit" title={`Exchange rate for ${MONTH_FULL[t.month]} ${t.year}`}>
+                          <span className="pt-gross-edit" title={r.inrMode ? `Rate used to show the ₹ pay in ${r.currency} for ${MONTH_FULL[t.month]} ${t.year}` : `Exchange rate for ${MONTH_FULL[t.month]} ${t.year}`}>
                             × ₹{cellInput(p, t.month, t.year, 'fxRate', r.fxRate > 0 ? r.fxRate : '', { placeholder: 'rate', label: `₹ per 1 ${r.currency}` })} / {r.currency}
                           </span>
                         )}
@@ -1857,6 +1994,11 @@ const ProjectTable = () => {
             <button role="menuitem" className="pt-menu-item" onClick={() => { const m = menu; setMenu(null); openTeam(m.p); }}>
               <span>👥</span>Team &amp; login time
             </button>
+            {!isDomestic(menu.p) && (
+              <button role="menuitem" className="pt-menu-item" onClick={() => { const m = menu; setMenu(null); openPay(m.p, m.month, m.year); }}>
+                <span>₹</span>Pay received in ₹
+              </button>
+            )}
             <button role="menuitem" className="pt-menu-item" onClick={() => { setMenu(null); navigate('/invoices'); }}>
               <span>📄</span>All invoices
             </button>
@@ -1955,6 +2097,18 @@ const ProjectTable = () => {
                               aria-label={`Pay for ${staffName(s)}`}
                             />
                             <span className="unit">{rateUnit(teamProject)}</span>
+                          </span>
+                          <span className="team-rate-input from" title="Billed from this date (empty = since the project started). Invoices and the tracker leave out the days before it.">
+                            <span>From</span>
+                            <input
+                              type="date"
+                              min={isoDay(teamProject.startDate) || undefined}
+                              max={isoDay(teamProject.endDate) || undefined}
+                              value={teamFrom[id] || ''}
+                              onChange={e => setTeamFrom(f => ({ ...f, [id]: e.target.value }))}
+                              disabled={teamSaving}
+                              aria-label={`Billed from, ${staffName(s)}`}
+                            />
                           </span>
                           <button type="button" className="team-rate-x" aria-label={`Remove ${staffName(s)}`} onClick={() => toggleTeamStaff(id)} disabled={teamSaving}>×</button>
                         </div>
@@ -2063,6 +2217,101 @@ const ProjectTable = () => {
                   style={{ padding: '9px 18px', background: '#18181b', border: 'none', borderRadius: 10, fontSize: 12, cursor: teamSaving ? 'not-allowed' : 'pointer', fontWeight: 500, color: '#fff', fontFamily: "'Inter', sans-serif", opacity: teamSaving ? 0.6 : 1 }}
                 >
                   {teamSaving ? 'Saving…' : 'Save Team'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ─── PAY RECEIVED IN ₹ (⋯) ─── */}
+      {payEdit && (() => {
+        const x = payEdit;
+        const pp = x.p;
+        const cur = pp.currency || 'USD';
+        const unit = rateUnit(pp);
+        const word = { '/hr': 'Hourly rate', '/day': 'Daily rate' }[unit] || 'Monthly pay';
+        // Rate for a month: that month's rate in the tracker, else the project's starting rate
+        const fxFor = (ym) => {
+          const [y, m] = ym.split('-').map(Number);
+          return Number((findBreakdown(pp, m - 1, y) || {}).fxRate) || Number(pp.defaultFxRate) || 0;
+        };
+        const inCur = (amount, ym) => { const fx = fxFor(ym); return fx > 0 ? fmtCur(amount / fx, cur) : null; };
+        const typed = Number(x.amount) || 0;
+        return (
+          <div className="proj-modal-overlay" onClick={() => !x.saving && setPayEdit(null)}>
+            <div className="team-modal-box" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" style={{ width: 560 }}>
+              <div className="team-modal-head">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <ProjectAvatar name={pp.projectName || '?'} />
+                  <div>
+                    <div style={{ fontSize: 15, fontWeight: 600, color: '#18181b' }}>{pp.projectName} · Pay received in ₹</div>
+                    <div style={{ fontSize: 11.5, color: '#6b7280', marginTop: 2 }}>International · {cur} · {word.toLowerCase()} you receive in ₹, before GST</div>
+                  </div>
+                </div>
+              </div>
+              <div className="team-modal-body">
+                <label className="team-item" style={{ border: '1px solid #e2e8f0', borderRadius: 12, marginBottom: 14 }}>
+                  <input type="checkbox" checked={x.on} onChange={e => setPayEdit({ ...x, on: e.target.checked, error: '' })} disabled={x.saving} />
+                  <div>
+                    <div style={{ fontWeight: 600 }}>The client pays me in ₹</div>
+                    <div className="meta">Bill the ₹ amounts below (shown in {cur} too). Untick to bill from the {cur} staff rates again.</div>
+                  </div>
+                </label>
+
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#4b5563', marginBottom: 8 }}>{word} by month</div>
+                {x.list.length === 0 ? (
+                  <div style={{ fontSize: 12.5, color: '#9ca3af', marginBottom: 12 }}>No amount yet — add the ₹ you receive and the month it starts below.</div>
+                ) : (
+                  <div className="team-rates">
+                    {x.list.map((e, i) => {
+                      const next = x.list[i + 1];
+                      const conv = inCur(e.amount, e.from);
+                      return (
+                        <div key={e.from} className="team-rate-row">
+                          <span className="team-rate-name">
+                            <b>{ymLabel(e.from)}</b>{next ? ` – ${ymLabel(ymPrev(next.from))}` : ' onward'}
+                          </span>
+                          <span style={{ fontSize: 13.5, fontWeight: 700, color: '#0f172a' }}>{fmt(e.amount)}{unit}</span>
+                          <span style={{ fontSize: 12, color: '#64748b', minWidth: 90, textAlign: 'right' }}>{conv ? `≈ ${conv}` : 'set a rate'}</span>
+                          <button type="button" className="team-rate-x" aria-label={`Remove ${ymLabel(e.from)}`} title="Remove this change"
+                            onClick={() => setPayEdit({ ...x, list: x.list.filter(y => y.from !== e.from) })} disabled={x.saving}>×</button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="team-sh" style={{ background: '#f8fafc', borderColor: '#e2e8f0' }}>
+                  <div className="team-sh-title" style={{ color: '#3730a3' }}>Set or change the pay</div>
+                  <div className="team-sh-help">From the month you pick it stays until the next change — earlier months keep their amount.
+                    E.g. ₹1,00,000 from April, then ₹1,50,000 from June → April–May ₹1,00,000, June onward ₹1,50,000.</div>
+                  <div className="team-sh-add">
+                    <input type="month" value={x.from} onChange={e => setPayEdit({ ...x, from: e.target.value, error: '' })} disabled={x.saving} aria-label="From month" style={{ flex: '0 0 150px' }} />
+                    <span className="team-sh-word">₹</span>
+                    <input type="number" min="0" step="any" placeholder={word === 'Monthly pay' ? 'e.g. 100000' : 'e.g. 5000'} value={x.amount}
+                      onChange={e => setPayEdit({ ...x, amount: e.target.value, error: '' })} onKeyDown={e => { if (e.key === 'Enter') addPayChange(); }}
+                      disabled={x.saving} aria-label="Pay received in ₹" style={{ flex: '1 1 120px' }} />
+                    <button type="button" className="team-sh-btn" style={{ background: '#4338ca' }} onClick={addPayChange} disabled={x.saving}>
+                      {x.list.some(e => e.from === x.from) ? 'Update' : 'Add'}
+                    </button>
+                  </div>
+                  {typed > 0 && /^\d{4}-\d{2}$/.test(x.from) && (
+                    <div style={{ fontSize: 12, color: '#64748b', marginTop: 8 }}>
+                      {fmt(typed)}{unit} from {ymLabel(x.from)}{inCur(typed, x.from) ? ` ≈ ${inCur(typed, x.from)} at ₹${fxFor(x.from)} / ${cur}` : ` — set the ${cur} rate for this month in the tracker to see it in ${cur}`}
+                    </div>
+                  )}
+                </div>
+                {x.error && <div className="team-err">{x.error}</div>}
+              </div>
+              <div className="team-modal-foot">
+                <button onClick={() => setPayEdit(null)} disabled={x.saving}
+                  style={{ padding: '9px 16px', background: '#fff', border: '1px solid #ececec', borderRadius: 10, fontSize: 12, cursor: 'pointer', fontWeight: 500, color: '#4b5563', fontFamily: "'Inter', sans-serif" }}>
+                  Cancel
+                </button>
+                <button onClick={savePay} disabled={x.saving}
+                  style={{ padding: '9px 18px', background: '#18181b', border: 'none', borderRadius: 10, fontSize: 12, cursor: x.saving ? 'not-allowed' : 'pointer', fontWeight: 500, color: '#fff', fontFamily: "'Inter', sans-serif", opacity: x.saving ? 0.6 : 1 }}>
+                  {x.saving ? 'Saving…' : 'Save'}
                 </button>
               </div>
             </div>

@@ -56,6 +56,11 @@ const BLANK_FORM = {
   staffRates: {},
   // Customer to invoice for this project (optional)
   customerId: "",
+  // International projects paid in ₹: the fixed ₹ amount received (per month / day / hour).
+  // It is shown in the project's currency with the exchange rate; later changes are made
+  // month by month in the Project Tracker (⋯ → Pay received in ₹).
+  receiveInInr: false,
+  inrAmount: "",
 };
 
 // "09:00" → "9:00 AM"
@@ -110,9 +115,15 @@ const AddProject = () => {
   };
 
   const isIntl = formData.projectScope === "international";
+  // International project paid in ₹ → you enter the ₹ amount you receive
+  const inrMode = isIntl && formData.receiveInInr;
+  const inrAmt = Number(formData.inrAmount) || 0;
+  const fxNum = Number(formData.defaultFxRate) || 0;
+  // The ₹ amount in the project's currency (e.g. ₹1,00,000 ÷ 83.5 = $1,197.60)
+  const inrInForeign = inrMode && fxNum > 0 ? Math.round((inrAmt / fxNum) * 100) / 100 : 0;
 
-  // Project amount = total of the assigned staff's rates
-  const teamTotal = Math.round(
+  // Project amount = total of the assigned staff's rates (paid in ₹ → the ₹ amount in the project's currency)
+  const teamTotal = inrMode ? inrInForeign : Math.round(
     formData.assignedStaff.reduce((s, id) => s + (Number(formData.staffRates[id]) || 0), 0) * 100
   ) / 100;
 
@@ -193,6 +204,8 @@ const AddProject = () => {
       gstApplicable: scope !== "international",
       tdsPercent: "",
       defaultFxRate: "",
+      receiveInInr: false,
+      inrAmount: "",
       expectedAmount: "",
       defaultHourlyRate: "",
       defaultDailyRate: "",
@@ -237,8 +250,15 @@ const AddProject = () => {
         (Number(formData.lateWindowMinutes) < 0 || Number(formData.lateWindowMinutes) > 240)) {
       e.lateWindowMinutes = "Enter 0 to 240 minutes";
     }
-    // The project amount comes from the staff rates
-    if (formData.projectType) {
+    if (inrMode) {
+      // Paid in ₹: the ₹ amount is the project amount; the rate shows it in the project's currency
+      if (!(inrAmt > 0)) e.inrAmount = "Enter the amount you receive in ₹";
+      if (!(fxNum > 0)) e.defaultFxRate = `Enter the rate to show your ₹ pay in ${formData.currency}`;
+      if (formData.projectType && formData.assignedStaff.length === 0) {
+        e.assignedStaff = "Add at least one staff member — their attendance is tracked on this project";
+      }
+    } else if (formData.projectType) {
+      // The project amount comes from the staff rates
       if (formData.assignedStaff.length === 0) {
         e.assignedStaff = "Add at least one staff member — the project amount comes from their rates";
       } else if (formData.assignedStaff.some((id) => !(Number(formData.staffRates[id]) > 0))) {
@@ -260,9 +280,13 @@ const AddProject = () => {
     //   domestic → in ₹ · international → in the project's currency (e.g. USD).
     // For international projects the exchange rate is set for each month in the Project Tracker.
     // The project amount is the total of the team's rates (the server works it out the same way)
+    // Paid in ₹: each person's rate is their share of the ₹ amount in the project's currency
+    // (so the totals match); the ₹ amount itself is saved in inrPay and used for billing
+    const inrShare = inrMode && formData.assignedStaff.length
+      ? Math.max(0.01, Math.round((inrInForeign / formData.assignedStaff.length) * 100) / 100) : 0;
     const staffRatesList = formData.assignedStaff.map((id) => ({
       staffId: id,
-      rate: Number(formData.staffRates[id]) || 0,
+      rate: inrMode ? inrShare : Number(formData.staffRates[id]) || 0,
     }));
     const finalAmount = formData.projectType === "monthly" ? teamTotal : 0;
     const hourlyRateVal = formData.projectType === "hourly" ? teamTotal : 0;
@@ -292,6 +316,9 @@ const AddProject = () => {
       staffRates:        staffRatesList,
       // Customer to invoice (empty = choose it when raising the invoice)
       customerId:        formData.customerId || null,
+      // Paid in ₹: the amount received, from the start month (change it later month by month)
+      receiveInInr:      inrMode,
+      inrPay:            inrMode ? [{ from: formData.startDate.slice(0, 7), amount: inrAmt }] : [],
     };
 
     setLoading(true);
@@ -349,7 +376,7 @@ const AddProject = () => {
   // ─── GST & TDS (domestic and international) ───
   // The rate / amount entered is BEFORE GST. International amounts are turned into ₹ with the month's rate.
   //   Invoice = amount + 18% GST    ·   TDS = amount × TDS%    ·   To be received = Invoice − TDS
-  const taxBase = (Number(baseVal) || 0) * (isIntl ? startRate : 1);
+  const taxBase = inrMode ? inrAmt : (Number(baseVal) || 0) * (isIntl ? startRate : 1);
   const taxGst = formData.gstApplicable ? taxBase * GST_RATE : 0;
   const taxTds = taxBase * (Number(formData.tdsPercent) || 0) / 100;
   const taxInvoice = taxBase + taxGst;
@@ -396,7 +423,7 @@ const AddProject = () => {
         <ErrorLine msg={errors.tdsPercent} />
       </div>
 
-      {isIntl && Number(baseVal) > 0 && !(startRate > 0) && (formData.gstApplicable || Number(formData.tdsPercent) > 0) && (
+      {isIntl && !inrMode && Number(baseVal) > 0 && !(startRate > 0) && (formData.gstApplicable || Number(formData.tdsPercent) > 0) && (
         <div className="ap-hint"><InfoIcon /><span>GST and TDS are worked out in ₹ once you set the month's exchange rate.</span></div>
       )}
       {taxBase > 0 && (formData.gstApplicable || Number(formData.tdsPercent) > 0) && (
@@ -404,7 +431,8 @@ const AddProject = () => {
           <InfoIcon />
           <span>
             For <strong>₹{fmt(taxBase)}{unit}</strong>
-            {isIntl && <> ({sym}{fmt(Number(baseVal))} × ₹{fmt(startRate)})</>}:
+            {isIntl && !inrMode && <> ({sym}{fmt(Number(baseVal))} × ₹{fmt(startRate)})</>}
+            {inrMode && inrInForeign > 0 && <> (≈ {sym}{fmt(inrInForeign)})</>}:
             {formData.gstApplicable && <> + GST ₹{fmt(taxGst)}</>}
             {" "}= Invoice <strong>₹{fmt(taxInvoice)}</strong>
             {Number(formData.tdsPercent) > 0 && <> · − TDS {formData.tdsPercent}% ₹{fmt(taxTds)}</>}
@@ -423,7 +451,7 @@ const AddProject = () => {
   const teamBlock = (
     <div className="ap-field">
       <div className="ap-label">
-        Team &amp; {rateWord} Rates ({formData.currency}, before GST) <span className="ap-required">*</span>
+        {inrMode ? <>Team <span className="ap-muted">(attendance is tracked; billing uses the ₹ amount above)</span></> : <>Team &amp; {rateWord} Rates ({formData.currency}, before GST)</>} <span className="ap-required">*</span>
       </div>
 
       {formData.assignedStaff.length > 0 && (
@@ -439,7 +467,7 @@ const AddProject = () => {
                     <div className="ap-staff-meta">{[s.employeeId, s.designation].filter(Boolean).join(" · ")}</div>
                   )}
                 </div>
-                <div className="ap-prefix-wrap ap-rate-input">
+                {!inrMode && <div className="ap-prefix-wrap ap-rate-input">
                   <span className="ap-prefix">{sym}</span>
                   <input
                     className={`ap-input has-prefix${missing ? " err" : ""}`}
@@ -453,18 +481,18 @@ const AddProject = () => {
                     style={{ paddingRight: 54 }}
                   />
                   <span className="ap-suffix">{unit.replace(" / ", "/")}</span>
-                </div>
+                </div>}
                 <button type="button" className="ap-rate-remove" aria-label={`Remove ${staffName(s)}`} onClick={() => toggleStaff(id)}>×</button>
               </div>
             );
           })}
-          <div className="ap-rate-total">
+          {!inrMode && <div className="ap-rate-total">
             <span>
               {formData.projectType === "monthly" ? "Expected amount" : `Team ${rateWord.toLowerCase()} rate`}
               {" "}({formData.assignedStaff.length} staff)
             </span>
             <strong>{sym}{fmt(teamTotal)}{unit}</strong>
-          </div>
+          </div>}
         </div>
       )}
       {errors.staffRates && <div className="ap-err">⚠ {errors.staffRates}</div>}
@@ -501,12 +529,21 @@ const AddProject = () => {
         })}
       </div>
 
+      {inrMode ? (
+        <div className="ap-cycle-hint">
+          {formData.projectType === "monthly"
+            ? <>Each month is billed at the ₹ monthly pay above (not split by attendance).</>
+            : <>Each month: the ₹ {rateWord.toLowerCase()} rate above × the days worked{formData.projectType === "hourly" ? " × 8 hours" : ""}.</>}
+          {" "}Days worked come from the Attendance Tracker.
+        </div>
+      ) : (
       <div className="ap-cycle-hint">
         {formData.projectType === "monthly" && <>Each month: every person's rate × the days they worked ÷ working days, added up. Full attendance = the expected amount.</>}
         {formData.projectType === "daily" && <>Each month: every person's daily rate × the days they worked, added up.</>}
         {formData.projectType === "hourly" && <>Each month: every person's hourly rate × 8 hours × the days they worked, added up.</>}
         {" "}Days worked come from the Attendance Tracker.
       </div>
+      )}
     </div>
   );
 
@@ -531,9 +568,51 @@ const AddProject = () => {
         </div>
       </div>
 
+      <div className="ap-field">
+        <div className="ap-label" id="recv-label">Payment Received In <span className="ap-required">*</span></div>
+        <div className="ap-opts two" role="radiogroup" aria-labelledby="recv-label">
+          {[
+            { v: false, t: `${formData.currency} (${sym})`, s: "Rates in the project's currency × the month's rate" },
+            { v: true, t: "INR (₹)", s: "You enter the ₹ amount you receive" },
+          ].map((o) => (
+            <label key={String(o.v)} className={`ap-opt ap-type${formData.receiveInInr === o.v ? " active" : ""}`} style={{ alignItems: "flex-start", textAlign: "left" }}>
+              <input type="radio" name="receiveInInr" checked={formData.receiveInInr === o.v}
+                onChange={() => { setFormData((p) => ({ ...p, receiveInInr: o.v })); setErrors((p) => ({ ...p, inrAmount: undefined, staffRates: undefined, assignedStaff: undefined })); }} />
+              <span className="ap-type-t">{o.t}</span>
+              <span className="ap-type-s">{o.s}</span>
+            </label>
+          ))}
+        </div>
+      </div>
+
+      {inrMode && (
+        <div className="ap-field" style={{ maxWidth: 320 }}>
+          <label className="ap-label" htmlFor="inr-amount">
+            {rateWord} Pay Received <span className="ap-muted">(₹, before GST)</span> <span className="ap-required">*</span>
+          </label>
+          <div className="ap-affix">
+            <span className="ap-prefix">₹</span>
+            <input
+              id="inr-amount"
+              className={`ap-input has-prefix${errors.inrAmount ? " err" : ""}`}
+              name="inrAmount"
+              type="number"
+              min="0"
+              step="any"
+              value={formData.inrAmount}
+              onChange={handleChange}
+              placeholder={formData.projectType === "monthly" ? "e.g. 100000" : "e.g. 5000"}
+              style={{ paddingRight: 60 }}
+            />
+            <span className="ap-suffix">{unit.replace(" / ", "/")}</span>
+          </div>
+          <ErrorLine msg={errors.inrAmount} />
+        </div>
+      )}
+
       <div className="ap-field" style={{ maxWidth: 260 }}>
         <label className="ap-label" htmlFor="fx-rate">
-          Exchange Rate <span className="ap-muted">(₹ for 1 {formData.currency})</span>
+          Exchange Rate <span className="ap-muted">(₹ for 1 {formData.currency}){inrMode ? " *" : ""}</span>
         </label>
         <div className="ap-affix">
           <span className="ap-prefix">₹</span>
@@ -551,6 +630,18 @@ const AddProject = () => {
         </div>
         <ErrorLine msg={errors.defaultFxRate} />
       </div>
+      {inrMode ? (
+        <div className="ap-hint">
+          <InfoIcon />
+          <span>
+            {inrAmt > 0 && fxNum > 0
+              ? <>₹{fmt(inrAmt)}{unit} ÷ ₹{fmt(fxNum)} = <strong>{sym}{fmt(inrInForeign)}</strong>{unit} in {formData.currency}. </>
+              : <>Enter the ₹ amount and the rate to see it in {formData.currency}. </>}
+            This amount applies from the start month. If it changes later (e.g. ₹1,20,000 from June),
+            change it in the Project Tracker → ⋯ → <strong>Pay received in ₹</strong> — earlier months keep the old amount.
+          </span>
+        </div>
+      ) : (
       <div className="ap-hint">
         <InfoIcon />
         <span>
@@ -560,6 +651,7 @@ const AddProject = () => {
           )}
         </span>
       </div>
+      )}
     </div>
   );
 

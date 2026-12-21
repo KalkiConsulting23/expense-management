@@ -34,8 +34,22 @@ const money = (n, p) => (isForeign(p)
   ? (CUR_SYMBOL[p.currency] || `${p.currency} `) + (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-US')
   : fmt(n))
 
+// International projects paid in ₹: the ₹ pay in effect this month (latest change on or before it)
+const inrPayNow = (p) => {
+  if ((p.projectScope || 'domestic') !== 'international' || !p.receiveInInr) return null
+  const list = (p.inrPay || []).filter(e => e && e.from && Number(e.amount) > 0).sort((a, b) => (a.from < b.from ? -1 : 1))
+  if (!list.length) return null
+  const d = new Date()
+  const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+  let hit = list[0]
+  list.forEach(e => { if (e.from <= key) hit = e })
+  return hit
+}
+
 function billingText(p) {
   const type = (p.projectType || 'monthly').toLowerCase()
+  const inr = inrPayNow(p)
+  if (inr) return `${fmt(inr.amount)} / ${type === 'hourly' ? 'hr' : type === 'daily' ? 'day' : 'month'} · paid in ₹`
   if (type === 'hourly') return `${money(p.defaultHourlyRate, p)} / hr`
   if (type === 'daily') return `${money(p.defaultDailyRate, p)} / day`
   return `${money(p.expectedAmount, p)} / month`
@@ -133,9 +147,16 @@ const projectToForm = (p) => ({
   tdsPercent: numStr(p.tdsPercent ?? 0),
   amountsInForeignCurrency: Boolean(p.amountsInForeignCurrency),
   defaultFxRate: p.defaultFxRate ? numStr(p.defaultFxRate) : '',
+  // International projects paid in ₹: the ₹ pay by month (each amount applies from its month until the next change)
+  receiveInInr: Boolean(p.receiveInInr),
+  inrPay: (p.inrPay || []).filter(e => e && e.from && Number(e.amount) > 0)
+    .map(e => ({ from: String(e.from).slice(0, 7), amount: Math.round(Number(e.amount) * 100) / 100 }))
+    .sort((a, b) => (a.from < b.from ? -1 : 1)),
   // Billed team only — shadows stay on the project but are managed in the Project Tracker's Team popup
   assignedStaff: (p.assignedStaff || []).map(String).filter(id => !runningShadowIds(p).has(id)),
   staffRates: initialStaffRates(p),
+  // Billed from, per person ("YYYY-MM-DD", '' = since the project started)
+  staffFrom: Object.fromEntries((p.staffRates || []).filter(r => r.active !== false).map(r => [String(r.staffId), toInputDate(r.from)])),
 })
 
 const NUMBER_FIELDS = ['daysCycle', 'expectedAmount', 'defaultHourlyRate', 'defaultDailyRate', 'lateWindowMinutes', 'tdsPercent']
@@ -143,11 +164,22 @@ const NUMBER_FIELDS = ['daysCycle', 'expectedAmount', 'defaultHourlyRate', 'defa
 const OPTIONAL_NUMBER_FIELDS = ['defaultFxRate']
 const sameValue = (a, b) => (a !== null && typeof a === 'object' ? JSON.stringify(a) === JSON.stringify(b) : (a ?? '') === (b ?? ''))
 // Changing any of these sends the whole team with its rates
-const TEAM_KEYS = ['assignedStaff', 'staffRates', 'projectType']
+const TEAM_KEYS = ['assignedStaff', 'staffRates', 'staffFrom', 'projectType']
+const todayIso = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
+
+// "2026-06" → "Jun 2026" · the month before "2026-06" → "2026-05"
+const ymLabel = (ym) => { const [y, m] = String(ym || '').split('-').map(Number); return y && m ? `${MONTHS[m - 1]} ${y}` : '' }
+const ymPrev = (ym) => { const [y, m] = ym.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}` }
 
 const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved }) => {
   const initial = useMemo(() => projectToForm(project), [project])
   const [form, setForm] = useState(initial)
+  // "Add a pay change" inputs (not saved until added to the list)
+  const [payFrom, setPayFrom] = useState(() => {
+    const d = new Date()
+    return (project.inrPay || []).length ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` : toInputDate(project.startDate).slice(0, 7)
+  })
+  const [payAmount, setPayAmount] = useState('')
   const [errors, setErrors] = useState({})
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
@@ -196,15 +228,28 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
     return () => { cancelled = true }
   }, [staffFromParent])
 
+  // International project paid in ₹: billed from the ₹ pay by month, not the staff rates
+  const inrMode = form.projectScope === 'international' && form.receiveInInr
+  const latestPay = form.inrPay.length ? form.inrPay[form.inrPay.length - 1].amount : 0
+  const addPayChange = () => {
+    const amount = Number(payAmount)
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(payFrom)) { setErrors(e => ({ ...e, inrPay: 'Pick the month the pay starts from' })); return }
+    if (!(amount > 0)) { setErrors(e => ({ ...e, inrPay: 'Enter the pay received in ₹' })); return }
+    set('inrPay', [...form.inrPay.filter(x => x.from !== payFrom), { from: payFrom, amount: Math.round(amount * 100) / 100 }]
+      .sort((a, b) => (a.from < b.from ? -1 : 1)))
+    setPayAmount('')
+  }
+  const removePayChange = (from) => set('inrPay', form.inrPay.filter(x => x.from !== from))
+
   // Projects with staff are billed from each person's rate; the amount is their total
   const staffMode = form.assignedStaff.length > 0
   const teamTotal = Math.round(form.assignedStaff.reduce((t, id) => t + (Number(form.staffRates[id]) || 0), 0) * 100) / 100
 
   const changedKeys = Object.keys(form).filter(k => {
-    if (k === 'staffRates') {
-      // only the rates of people on the team count
+    if (k === 'staffRates' || k === 'staffFrom') {
+      // only the rates / dates of people on the team count
       const pick = (o) => form.assignedStaff.map(id => o[id] ?? '')
-      return JSON.stringify(pick(form.staffRates)) !== JSON.stringify(pick(initial.staffRates))
+      return JSON.stringify(pick(form[k])) !== JSON.stringify(pick(initial[k]))
     }
     return !sameValue(form[k], initial[k])
   })
@@ -237,14 +282,24 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
       currency: scope === 'international' ? (f.currency !== 'INR' ? f.currency : 'USD') : 'INR',
       // Domestic amounts are always in ₹
       amountsInForeignCurrency: scope === 'international' ? f.amountsInForeignCurrency : false,
+      receiveInInr: scope === 'international' ? f.receiveInInr : false,
     }))
   }
 
   const toggleStaff = (id) => {
-    setForm(f => ({
-      ...f,
-      assignedStaff: f.assignedStaff.includes(id) ? f.assignedStaff.filter(x => x !== id) : [...f.assignedStaff, id],
-    }))
+    setForm(f => {
+      const adding = !f.assignedStaff.includes(id)
+      // Someone new on a project that has already started is billed from today (change the date if needed)
+      const wasOn = (project.staffRates || []).some(r => String(r.staffId) === id && r.active !== false)
+      const staffFrom = adding && !wasOn
+        ? { ...f.staffFrom, [id]: f.startDate && todayIso() > f.startDate ? todayIso() : '' }
+        : f.staffFrom
+      return {
+        ...f,
+        staffFrom,
+        assignedStaff: adding ? [...f.assignedStaff, id] : f.assignedStaff.filter(x => x !== id),
+      }
+    })
     setErrors(e => ({ ...e, loginTime: undefined, staffRates: undefined }))
   }
 
@@ -260,15 +315,22 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
     if (!form.endDate) e.endDate = 'End date is required'
     if (form.startDate && form.endDate && form.endDate < form.startDate) e.endDate = 'End date must be after start date'
     if (!form.daysCycle || Number(form.daysCycle) <= 0) e.daysCycle = 'Enter a valid days cycle'
-    if (staffMode) {
+    if (inrMode) {
+      // Paid in ₹: the ₹ pay is the amount; staff rates aren't needed
+      if (form.inrPay.length === 0) e.inrPay = 'Add the pay you receive in ₹ (month + amount)'
+      if (!(Number(form.defaultFxRate) > 0)) e.defaultFxRate = `Enter the rate to show your ₹ pay in ${form.currency}`
+    } else if (staffMode) {
       if (form.assignedStaff.some(id => !(Number(form.staffRates[id]) > 0))) e.staffRates = 'Enter a rate above 0 for every staff member'
     } else {
       if (form.projectType === 'monthly' && !(Number(form.expectedAmount) > 0)) e.expectedAmount = 'Expected amount is required'
       if (form.projectType === 'hourly' && !(Number(form.defaultHourlyRate) > 0)) e.defaultHourlyRate = 'Hourly rate is required'
       if (form.projectType === 'daily' && !(Number(form.defaultDailyRate) > 0)) e.defaultDailyRate = 'Daily rate is required'
     }
+    if (form.assignedStaff.some(id => form.staffFrom[id] && ((form.startDate && form.staffFrom[id] < form.startDate) || (form.endDate && form.staffFrom[id] > form.endDate)))) {
+      e.staffRates = 'Each "billed from" date must be within the project dates (leave it empty to bill from the start)'
+    }
     if (form.assignedStaff.length > 0 && !form.loginTime) e.loginTime = 'Set a login time for the assigned staff'
-    if (form.projectScope === 'international' && form.amountsInForeignCurrency &&
+    if (!inrMode && form.projectScope === 'international' && form.amountsInForeignCurrency &&
         form.defaultFxRate !== '' && !(Number(form.defaultFxRate) > 0)) e.defaultFxRate = 'Enter a rate above 0'
     const tdsN = Number(form.tdsPercent)
     if (form.tdsPercent !== '' && (!Number.isFinite(tdsN) || tdsN < 0 || tdsN > 100)) e.tdsPercent = 'Enter 0 to 100%'
@@ -286,7 +348,7 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
     // Send only what changed
     const payload = {}
     changedKeys.forEach(k => {
-      if (k === 'staffRates' || k === 'assignedStaff') return // sent together below
+      if (k === 'staffRates' || k === 'assignedStaff' || k === 'staffFrom') return // sent together below
       const v = form[k]
       if (k === 'customerId') { payload.customerId = v || null; return }
       if (OPTIONAL_NUMBER_FIELDS.includes(k)) payload[k] = v === '' ? null : Number(v)
@@ -295,8 +357,16 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
       else payload[k] = v
     })
     if (changedKeys.some(k => TEAM_KEYS.includes(k)) && (staffMode || (project.staffRates || []).length > 0 || changedKeys.includes('assignedStaff'))) {
-      payload.staffRates = form.assignedStaff.map(id => ({ staffId: id, rate: Number(form.staffRates[id]) || 0 }))
+      // Paid in ₹: each person's rate is their share of the latest ₹ pay in the project's currency (billing uses the ₹ pay)
+      const fxN = Number(form.defaultFxRate) || 0
+      const share = inrMode && fxN > 0 && form.assignedStaff.length
+        ? Math.max(0.01, Math.round((latestPay / fxN / form.assignedStaff.length) * 100) / 100) : 0
+      payload.staffRates = form.assignedStaff.map(id => ({
+        staffId: id, rate: inrMode ? share : Number(form.staffRates[id]) || 0, from: form.staffFrom[id] || null,
+      }))
     }
+    // Turned on "paid in ₹" → amounts are kept in the project's currency for this project
+    if (inrMode && !project.amountsInForeignCurrency) payload.amountsInForeignCurrency = true
 
     setSaving(true)
     setSaveError('')
@@ -322,11 +392,11 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
   const amountField = form.projectType === 'monthly' ? 'expectedAmount'
     : form.projectType === 'hourly' ? 'defaultHourlyRate' : 'defaultDailyRate'
   // Currency the amount is entered in
-  const foreignForm = form.projectScope === 'international' && form.amountsInForeignCurrency
+  const foreignForm = form.projectScope === 'international' && (form.amountsInForeignCurrency || form.receiveInInr)
   const amtCur = foreignForm ? form.currency : '₹'
   const amtSym = foreignForm ? (CUR_SYMBOL[form.currency] || `${form.currency} `).trim() : '₹'
   // Amount used for the GST / TDS preview: the team total, or the typed amount for projects without staff
-  const billAmount = staffMode ? teamTotal : (Number(form[amountField]) || 0)
+  const billAmount = inrMode ? latestPay : staffMode ? teamTotal : (Number(form[amountField]) || 0)
   const amountLabel = form.projectType === 'monthly' ? 'Expected Amount / month'
     : form.projectType === 'hourly' ? 'Default Hourly Rate' : 'Default Daily Rate'
 
@@ -394,6 +464,8 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
         .epm-rate-input.err { border-color: #dc2626; background: #fef2f2; }
         .epm-rate-input input { width: 80px; border: none; outline: none; padding: 6px 0; font: inherit; font-size: 12.5px; color: #18181b; text-align: right; background: transparent; }
         .epm-rate-input .unit { font-size: 11px; }
+        .epm-rate-input.from input { width: 118px; text-align: left; }
+        @media (max-width: 560px) { .epm-rate-row { flex-wrap: wrap; } .epm-rate-name { flex-basis: 100%; } }
         .epm-rate-x { border: none; background: transparent; color: #9ca3af; cursor: pointer; font-size: 16px; line-height: 1; padding: 2px 4px; border-radius: 6px; }
         .epm-rate-x:hover { color: #dc2626; background: #fef2f2; }
         .epm-item { display: flex; align-items: center; gap: 10px; padding: 8px 12px; cursor: pointer; border-bottom: 1px solid #f4f4f5; font-size: 12.5px; color: #18181b; }
@@ -504,6 +576,60 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
             </div>
             {form.projectScope === 'international' && (
               <div className="epm-field wide">
+                <label>Payment received in</label>
+                <div className="epm-pills">
+                  {[[false, `${form.currency} (rates in ${form.currency})`], [true, 'INR (₹ — the amount I receive)']].map(([v, l]) => (
+                    <button key={String(v)} type="button" disabled={saving}
+                      className={`epm-pill${form.receiveInInr === v ? ' active' : ''}${form.receiveInInr === v && changedKeys.includes('receiveInInr') ? ' changed' : ''}`}
+                      onClick={() => { set('receiveInInr', v); setErrors(e => ({ ...e, inrPay: undefined, staffRates: undefined })) }}>{l}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {inrMode && (
+              <div className="epm-field wide">
+                <label>{form.projectType === 'hourly' ? 'Hourly rate' : form.projectType === 'daily' ? 'Daily rate' : 'Monthly pay'} received (₹, before GST) by month <span className="epm-req">*</span></label>
+                {form.inrPay.length > 0 && (
+                  <div className={`epm-rates${changedKeys.includes('inrPay') ? ' changed' : ''}`}>
+                    {form.inrPay.map((e, i) => {
+                      const next = form.inrPay[i + 1]
+                      const fxN = Number(form.defaultFxRate) || 0
+                      return (
+                        <div key={e.from} className="epm-rate-row">
+                          <span className="epm-rate-name"><b>{ymLabel(e.from)}</b>{next ? ` – ${ymLabel(ymPrev(next.from))}` : ' onward'}</span>
+                          <span style={{ fontSize: 13, fontWeight: 700, color: '#0f172a' }}>{fmt(e.amount)}{rateUnit}</span>
+                          <span className="epm-meta" style={{ minWidth: 90, textAlign: 'right' }}>
+                            {fxN > 0 ? `≈ ${amtSym}${(Math.round((e.amount / fxN) * 100) / 100).toLocaleString('en-US')}` : 'set a rate'}
+                          </span>
+                          <button type="button" className="epm-rate-x" aria-label={`Remove ${ymLabel(e.from)}`} onClick={() => removePayChange(e.from)} disabled={saving}>×</button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <input type="month" className="epm-input" style={{ flex: '0 0 170px' }} value={payFrom}
+                    onChange={e => { setPayFrom(e.target.value); setErrors(x => ({ ...x, inrPay: undefined })) }} disabled={saving} aria-label="Pay from month" />
+                  <div className="epm-prefix" style={{ flex: '1 1 150px' }}>
+                    <span>₹</span>
+                    <input type="number" min="0" step="any" className="epm-input" placeholder={form.projectType === 'monthly' ? 'e.g. 100000' : 'e.g. 5000'}
+                      value={payAmount} onChange={e => { setPayAmount(e.target.value); setErrors(x => ({ ...x, inrPay: undefined })) }}
+                      onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addPayChange() } }} disabled={saving} aria-label="Pay received in ₹" />
+                  </div>
+                  <button type="button" className="epm-btn ghost" onClick={addPayChange} disabled={saving}>
+                    {form.inrPay.some(x => x.from === payFrom) ? 'Update' : 'Add'}
+                  </button>
+                </div>
+                {errors.inrPay && <div className="epm-err">{errors.inrPay}</div>}
+                <div className="epm-hint">
+                  Each amount applies from its month until the next change — earlier months keep their amount.
+                  E.g. ₹1,00,000 from April and ₹1,50,000 from June → April–May ₹1,00,000, June onward ₹1,50,000.
+                  {Number(payAmount) > 0 && Number(form.defaultFxRate) > 0 && <> Now: {fmt(Number(payAmount))} ÷ ₹{form.defaultFxRate} ≈ <b>{amtSym}{(Math.round((Number(payAmount) / Number(form.defaultFxRate)) * 100) / 100).toLocaleString('en-US')}</b>.</>}
+                </div>
+              </div>
+            )}
+            {form.projectScope === 'international' && !inrMode && (
+              <div className="epm-field wide">
                 <label>Amounts are in</label>
                 <div className="epm-pills">
                   {[[true, `${form.currency} (rate set each month)`], [false, '₹ (already converted)']].map(([v, l]) => (
@@ -514,7 +640,7 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
                 </div>
               </div>
             )}
-            {staffMode ? (
+            {inrMode ? null : staffMode ? (
               <div className="epm-field">
                 <label>{amountLabel} ({amtCur}, before GST)</label>
                 <div className="epm-total-box">
@@ -534,7 +660,7 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
             )}
             {foreignForm && (
               <div className="epm-field">
-                <label htmlFor="epm-fx">Starting exchange rate (₹ for 1 {form.currency})</label>
+                <label htmlFor="epm-fx">{inrMode ? <>Exchange rate (₹ for 1 {form.currency}) <span className="epm-req">*</span></> : <>Starting exchange rate (₹ for 1 {form.currency})</>}</label>
                 <input id="epm-fx" type="number" min="0" step="any" placeholder="e.g. 83.50" className={cls('defaultFxRate')} value={form.defaultFxRate} onChange={e => set('defaultFxRate', e.target.value)} disabled={saving} />
                 {errors.defaultFxRate && <div className="epm-err">{errors.defaultFxRate}</div>}
               </div>
@@ -556,8 +682,8 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
             </div>
           </div>
           {billAmount > 0 && (form.gstApplicable || Number(form.tdsPercent) > 0) && (() => {
-            const fx = foreignForm ? Number(form.defaultFxRate) || 0 : 1
-            if (foreignForm && !fx) {
+            const fx = inrMode ? 1 : foreignForm ? Number(form.defaultFxRate) || 0 : 1
+            if (foreignForm && !inrMode && !fx) {
               return <div className="epm-note">GST and TDS are worked out in ₹ using each month's exchange rate in the Project Tracker.</div>
             }
             const b = billAmount * fx
@@ -566,13 +692,15 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
             const r = (n) => '₹' + (Math.round(n * 100) / 100).toLocaleString('en-IN')
             return (
               <div className="epm-note">
-                For {r(b)}{foreignForm && <> ({amtSym}{billAmount} × ₹{fx})</>}: {form.gstApplicable && <>+ GST {r(g)} </>}= Invoice <b>{r(b + g)}</b>
+                For {r(b)}{inrMode && <> (latest ₹ pay)</>}{foreignForm && !inrMode && <> ({amtSym}{billAmount} × ₹{fx})</>}: {form.gstApplicable && <>+ GST {r(g)} </>}= Invoice <b>{r(b + g)}</b>
                 {t > 0 && <> · − TDS {form.tdsPercent}% {r(t)}</>} → To be received <b>{r(b + g - t)}</b>
               </div>
             )
           })()}
           <div className="epm-note">
-            {foreignForm
+            {inrMode
+              ? <>Billed in ₹ from the pay above; it is shown in {form.currency} with the exchange rate (each month's rate can be changed in the Project Tracker).</>
+              : foreignForm
               ? <>Amounts are in {form.currency}; each month's exchange rate is set in the Project Tracker (the starting rate fills new months).</>
               : <>Amounts are saved in ₹{form.projectScope === 'international' ? ' (converted when the project was added)' : ''}.</>}
             {' '}Months you've already configured or marked as received in the Project Tracker keep their saved values.
@@ -603,7 +731,8 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
           )}
 
           <div className="epm-field" style={{ marginTop: 12 }}>
-            <label>Assigned Staff &amp; Rates ({form.assignedStaff.length}) · {amtSym} {rateUnit}, before GST</label>
+            <label>{inrMode ? <>Assigned Staff ({form.assignedStaff.length}) · attendance only — billing uses the ₹ pay</> : <>Assigned Staff &amp; Rates ({form.assignedStaff.length}) · {amtSym} {rateUnit}, before GST</>}</label>
+            {form.assignedStaff.length > 0 && <div className="epm-hint" style={{ marginTop: 0, marginBottom: 8 }}>“From” = the date each person is billed from. Someone added on 1 Jul is invoiced only from July; empty = since the project started.</div>}
             {form.assignedStaff.length > 0 && (
               <div className={`epm-rates${changedKeys.includes('staffRates') || changedKeys.includes('assignedStaff') ? ' changed' : ''}`}>
                 {form.assignedStaff.map(id => {
@@ -612,7 +741,7 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
                   return (
                     <div key={id} className="epm-rate-row">
                       <span className="epm-rate-name">{staffName(s)}</span>
-                      <span className={`epm-rate-input${missing ? ' err' : ''}`}>
+                      {!inrMode && <span className={`epm-rate-input${missing ? ' err' : ''}`}>
                         <span>{amtSym}</span>
                         <input
                           type="number" min="0" step="any" placeholder="0"
@@ -622,6 +751,18 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
                           aria-label={`Rate for ${staffName(s)}`}
                         />
                         <span className="unit">{rateUnit}</span>
+                      </span>}
+                      <span className="epm-rate-input from" title="Billed from this date (empty = since the project started). Days before it are not invoiced.">
+                        <span>From</span>
+                        <input
+                          type="date"
+                          min={form.startDate || undefined}
+                          max={form.endDate || undefined}
+                          value={form.staffFrom[id] || ''}
+                          onChange={e => { const v = e.target.value; setForm(f => ({ ...f, staffFrom: { ...f.staffFrom, [id]: v } })); if (errors.staffRates) setErrors(x => ({ ...x, staffRates: undefined })) }}
+                          disabled={saving}
+                          aria-label={`Billed from, ${staffName(s)}`}
+                        />
                       </span>
                       <button type="button" className="epm-rate-x" aria-label={`Remove ${staffName(s)}`} onClick={() => toggleStaff(id)} disabled={saving}>×</button>
                     </div>

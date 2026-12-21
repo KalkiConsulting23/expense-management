@@ -22,6 +22,19 @@ const projectSchema = new mongoose.Schema({
   defaultFxRate:     { type: Number, min: 0 },   // ₹ per 1 unit of currency, pre-fills new months
   projectScope:      { type: String, enum: ['domestic', 'international'], default: 'domestic' },
 
+  // ─── International projects paid in ₹ ───
+  // receiveInInr = the client's payment arrives in ₹. You enter the ₹ amount you receive
+  // (per month / day / hour, before GST); it is billed in ₹ and shown in the project's currency
+  // with the exchange rate. inrPay keeps every change: each amount applies from its month
+  // ("YYYY-MM") until the next change, e.g. [{ from: '2026-04', amount: 100000 }, { from: '2026-06', amount: 150000 }]
+  // → Apr–May ₹1,00,000, June onward ₹1,50,000.
+  receiveInInr: { type: Boolean, default: false },
+  inrPay: [{
+    _id: false,
+    from:   { type: String, required: true },          // "YYYY-MM"
+    amount: { type: Number, default: 0, min: 0 },      // ₹
+  }],
+
   // Billing period length in days (e.g. 30 = bill every 30 days).
   daysCycle: { type: Number, default: 30 },
 
@@ -73,6 +86,10 @@ const projectSchema = new mongoose.Schema({
     rate:    { type: Number, default: 0, min: 0 },
     cost:    { type: Number, default: 0, min: 0 },
     active:  { type: Boolean, default: true },
+    // Billed from / to (UTC midnight). from = null → since the project started; to = null → still on it.
+    // Someone added on 1 July is billed only from July (days before `from` are never billed).
+    from:    { type: Date, default: null },
+    to:      { type: Date, default: null },
   }],
   // ─── Shadows ───
   // Someone who works on a project on behalf of a billed team member, e.g. Indra shadows Deepak on BV.

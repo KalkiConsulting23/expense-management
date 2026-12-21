@@ -41,6 +41,18 @@ const fmtClock = (iso) => {
 // Project dates are calendar dates saved at UTC midnight → "YYYY-MM-DD"
 const dateOnly = (d) => (d ? new Date(d).toISOString().slice(0, 10) : '')
 const ymd = (y, m, d) => `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+// The dates a person works on a project: the project's dates narrowed to their billed from / to
+// (staffRates[].from / .to) — someone added on 1 July has no project days before July.
+const memberRange = (p, staffId) => {
+  const r = (p.staffRates || []).find(x => String(x.staffId) === String(staffId))
+  let start = dateOnly(p.startDate)
+  let end = dateOnly(p.endDate)
+  const from = r && r.from ? dateOnly(r.from) : ''
+  const to = r && r.to ? dateOnly(r.to) : ''
+  if (from && (!start || from > start)) start = from
+  if (to && (!end || to < end)) end = to
+  return { start, end, joined: from }
+}
 
 // Width of each total column on the right (the whole month fits on screen, no sideways scrolling)
 const TOTAL_COL_WIDTH = 42
@@ -167,7 +179,13 @@ const Attendance = () => {
   const projectsByStaff = useMemo(() => {
     const out = {}
     projects.forEach(p => {
-      const ids = new Set((p.assignedStaff || []).map(String))
+      // Assigned staff, unless they join after this month or left before it
+      const first = ymd(year, month, 1)
+      const last = ymd(year, month, new Date(year, month + 1, 0).getDate())
+      const ids = new Set((p.assignedStaff || []).map(String).filter(id => {
+        const r = memberRange(p, id)
+        return (!r.start || r.start <= last) && (!r.end || r.end >= first)
+      }))
       projectAtt.forEach(rec => {
         if (String(rec.projectId) === String(p._id) && Object.keys(rec.days || {}).length) ids.add(String(rec.staffId))
       })
@@ -175,7 +193,7 @@ const Attendance = () => {
     })
     Object.values(out).forEach(list => list.sort((a, b) => String(a.loginTime || '99').localeCompare(String(b.loginTime || '99'))))
     return out
-  }, [projects, projectAtt])
+  }, [projects, projectAtt, year, month])
 
   const holidaySet = useMemo(() => {
     const s = new Set()
@@ -195,13 +213,13 @@ const Attendance = () => {
     const officeFull = workingDays.length > 0 && workingDays.every(d => days[String(d)] === 'present')
     if (!officeFull) return false
     return (projectsByStaff[String(staffId)] || []).every(p =>
-      projectWorkingDays(p).length === 0 || isProjectFullMonth(staffId, p))
+      projectWorkingDays(p, staffId).length === 0 || isProjectFullMonth(staffId, p))
   }
 
   // Working days for a project row = office working days that fall inside the project's dates
-  const projectWorkingDays = (p) => {
-    const start = dateOnly(p.startDate)
-    const end = dateOnly(p.endDate)
+  // (and inside the person's billed from / to, when staffId is given)
+  const projectWorkingDays = (p, staffId) => {
+    const { start, end } = staffId !== undefined ? memberRange(p, staffId) : { start: dateOnly(p.startDate), end: dateOnly(p.endDate) }
     return workingDays.filter(d => {
       const dstr = ymd(year, month, d)
       return (!start || dstr >= start) && (!end || dstr <= end)
@@ -211,7 +229,7 @@ const Attendance = () => {
   // True when every project working day is Present or Late (a late login still counts as attended)
   const isProjectFullMonth = (staffId, p) => {
     const days = projMap[`${staffId}_${p._id}`] || {}
-    const wd = projectWorkingDays(p)
+    const wd = projectWorkingDays(p, staffId)
     return wd.length > 0 && wd.every(d => ['present', 'late'].includes(days[String(d)]?.status))
   }
 
@@ -495,7 +513,7 @@ const Attendance = () => {
     const projectJobs = staffProjects.map(p => {
       const pdays = projMap[`${staffId}_${p._id}`] || {}
       const statusOf = (d) => pdays[String(d)]?.status
-      const pDays = projectWorkingDays(p)
+      const pDays = projectWorkingDays(p, staffId)
       const targets = checked
         ? pDays.filter(d => !['present', 'late'].includes(statusOf(d)))
         : pDays.filter(d => statusOf(d) === 'present')
@@ -644,7 +662,7 @@ const Attendance = () => {
     const name = s ? `${s.firstName} ${s.lastName}` : 'this staff member'
     const monthName = `${MONTH_FULL[month]} ${year}`
     const statusOf = (d) => days[String(d)]?.status
-    const pDays = projectWorkingDays(project)
+    const pDays = projectWorkingDays(project, staffId)
 
     let targets
     let next
@@ -1423,8 +1441,7 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
                       {staffProjects.map(p => {
                         const pdays = projMap[`${s._id}_${p._id}`] || {}
                         const pc = projectCountsFor(s._id, p._id)
-                        const start = dateOnly(p.startDate)
-                        const end = dateOnly(p.endDate)
+                        const { start, end, joined } = memberRange(p, s._id)
                         const presentTotal = pc.present + pc.late
                         const totals = { present: presentTotal, absent: pc.absent, wfh: null, leave: pc.leave, halfday: pc.halfday }
                         const isPBulk = bulkSaving === `${s._id}_${p._id}` || bulkSaving === s._id
@@ -1467,7 +1484,7 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
                               const dstr = ymd(year, month, day)
                               const entry = pdays[String(day)]
                               if (((start && dstr < start) || (end && dstr > end)) && !entry) {
-                                return <td key={day} className="att-cell outside" title="Project not running on this day">·</td>
+                                return <td key={day} className="att-cell outside" title={joined && dstr < start ? `On this project from ${start}` : 'Not on this project on this day'}>·</td>
                               }
                               const meta = entry ? PROJECT_META[entry.status] : null
                               const isOpen = menu && String(menu.projectId) === String(p._id) && menu.staffId === s._id && menu.day === day
@@ -1644,7 +1661,7 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
         const bp = projects.find(p => String(p._id) === String(menu.projectId))
         if (!bp) return null
         const bs = staff.find(x => x._id === menu.staffId)
-        const pDays = projectWorkingDays(bp)
+        const pDays = projectWorkingDays(bp, menu.staffId)
         const bdays = projMap[`${menu.staffId}_${bp._id}`] || {}
         const full = isProjectFullMonth(menu.staffId, bp)
         const presentCount = pDays.filter(d => bdays[String(d)]?.status === 'present').length
