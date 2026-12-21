@@ -427,6 +427,19 @@ const paymentsOf = (inv) => {
 }
 const paidSoFar = (inv) => round2((Number(inv.amountPaid) || 0) + (Number(inv.amountWithheld) || 0))
 const balanceOf = (inv) => (inv.status === 'cancelled' ? 0 : round2(Math.max(0, (Number(inv.total) || 0) - paidSoFar(inv))))
+// TDS the client still has to deduct on this invoice: its TDS % of the subtotal, less TDS already
+// withheld on earlier payments, never more than the balance (used to fill in Record payment)
+const tdsDue = (inv) => {
+  const full = Number(inv.tdsAmount) > 0 ? Number(inv.tdsAmount) : (Number(inv.subtotal) || 0) * (Number(inv.tdsPercent) || 0) / 100
+  const left = round2(Math.max(0, full - (Number(inv.amountWithheld) || 0)))
+  return round2(Math.min(left, balanceOf(inv)))
+}
+// What Record payment opens with: the TDS still due, and the rest of the balance as the amount received
+const paymentDefaults = (inv) => {
+  const bal = balanceOf(inv)
+  const withheld = tdsDue(inv)
+  return { amount: bal > 0 ? round2(bal - withheld) : '', withheld }
+}
 const isPartlyPaid = (inv) => inv.status === 'issued' && paidSoFar(inv) > 0.009 && balanceOf(inv) > 0.009
 
 // ─── Early / late payment ───
@@ -2193,9 +2206,10 @@ const Invoices = () => {
   // Record payment: one payment at a time (part or full), each with its own date
   const [paying, setPaying] = useState(null) // { invoice, date, amount, withheld, note, error, removing }
   const [rowDates, setRowDates] = useState({}) // invoice id → "Received on" date typed in the row
+  // TDS is filled in from the invoice's TDS % (change it if the client deducted a different amount)
   const openPaid = (inv) => setPaying({
     invoice: inv, date: rowDates[inv._id] || todayISO(), error: '', removing: null, note: '',
-    amount: balanceOf(inv) > 0 ? balanceOf(inv) : '', withheld: 0,
+    ...paymentDefaults(inv),
   })
   const recordPayment = async () => {
     const p = paying
@@ -2227,7 +2241,7 @@ const Invoices = () => {
       if (!res.ok) throw new Error(data.error || 'Could not remove the payment')
       replace(data)
       forgetProjectCache()
-      setPaying(cur => cur && { ...cur, invoice: data, removing: null, error: '', amount: balanceOf(data) > 0 ? balanceOf(data) : '' })
+      setPaying(cur => cur && { ...cur, invoice: data, removing: null, error: '', ...paymentDefaults(data) })
       showToast('success', 'Payment removed')
     } catch (err) { setPaying(cur => cur && { ...cur, error: err.message, removing: null }) } finally { setBusy('') }
   }
@@ -2761,7 +2775,7 @@ const Invoices = () => {
         const list = paymentsOf(inv)
         const bal = balanceOf(inv)
         const after = round2(bal - (Number(paying.amount) || 0) - (Number(paying.withheld) || 0))
-        const tdsLeft = round2(Math.max(0, (Number(inv.tdsAmount) || 0) - (Number(inv.amountWithheld) || 0)))
+        const tdsLeft = tdsDue(inv)
         const tm = paymentTiming(inv)
         const canAdd = inv.status === 'issued'
         return (
@@ -2805,8 +2819,8 @@ const Invoices = () => {
                   <div className="iv-section">
                     <span>Add a payment</span>
                     <span style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-                      <button type="button" className="iv-link" onClick={() => setPaying({ ...paying, amount: bal, withheld: 0, error: '' })}>Full balance</button>
-                      {tdsLeft > 0 && tdsLeft < bal && <button type="button" className="iv-link" onClick={() => setPaying({ ...paying, amount: round2(bal - tdsLeft), withheld: tdsLeft, error: '' })}>Balance, TDS {inv.tdsPercent}% withheld</button>}
+                      {tdsLeft > 0 && <button type="button" className="iv-link" onClick={() => setPaying({ ...paying, amount: round2(bal - tdsLeft), withheld: tdsLeft, error: '' })}>Balance with TDS {inv.tdsPercent}%</button>}
+                      <button type="button" className="iv-link" onClick={() => setPaying({ ...paying, amount: bal, withheld: 0, error: '' })}>Full balance, no TDS</button>
                     </span>
                   </div>
                   <div className="iv-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
@@ -2821,6 +2835,7 @@ const Invoices = () => {
                     <div className="iv-field">
                       <label>TDS withheld ({cur})</label>
                       <input type="number" min="0" step="any" className="iv-input" value={paying.withheld} onChange={e => setPaying({ ...paying, withheld: e.target.value, error: '' })} aria-label="TDS withheld" />
+                      {tdsLeft > 0 && <span className="iv-hint">Filled in: {inv.tdsPercent}% TDS still to be deducted ({money(tdsLeft, cur)}) — change it if the client deducted a different amount</span>}
                     </div>
                     <div className="iv-field">
                       <label>Note</label>
