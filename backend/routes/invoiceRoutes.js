@@ -185,10 +185,15 @@ const firstPayment = (values) => {
 // so amounts typed in the Project Tracker for months without a paid invoice are left alone.
 const CAL_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100
+// ₹ actually received: each payment's ₹ amount when it was entered in ₹, otherwise amount × the invoice rate
 const receivedInr = (inv) => {
   if (!inv || inv.status === 'cancelled' || inv.status === 'draft') return 0
-  const amt = Number(inv.amountPaid) || 0
-  return round2(inv.currency && inv.currency !== 'INR' ? amt * (Number(inv.fxRate) || 0) : amt)
+  if (!inv.currency || inv.currency === 'INR') return round2(Number(inv.amountPaid) || 0)
+  const list = paymentsOf(inv)
+  if (!list.length) return round2((Number(inv.amountPaid) || 0) * (Number(inv.fxRate) || 0))
+  return round2(list.reduce((s, p) => s + (p.amountInr !== null && p.amountInr !== undefined
+    ? Number(p.amountInr) || 0
+    : (Number(p.amount) || 0) * (Number(p.fxRate) || Number(inv.fxRate) || 0)), 0))
 }
 const syncProjectReceived = async (userId, inv, before = null) => {
   try {
@@ -298,6 +303,17 @@ const inSpanDay = (span, key) => (!span.from || key >= span.from) && (!span.to |
 const spanTouchesMonth = (span, y, m0) =>
   (!span.from || span.from <= ymdOf(y, m0, new Date(Date.UTC(y, m0 + 1, 0)).getUTCDate())) && (!span.to || span.to >= ymdOf(y, m0, 1))
 
+// A person's rate in a month: staffRates[].rates [{ from: 'YYYY-MM' ('' = since the start), rate }]
+// → the latest change on or before that month (no history = their one rate). E.g. Nov $100, Dec onward $200.
+const rateFor = (r, year, m0) => {
+  const list = ((r && r.rates) || []).filter(e => e && e.rate !== undefined && e.rate !== null)
+  if (!list.length) return Number(r && r.rate) || 0
+  const key = `${year}-${String(m0 + 1).padStart(2, '0')}`
+  let hit = null
+  ;[...list].sort((a, b) => (String(a.from || '') < String(b.from || '') ? -1 : 1)).forEach(e => { if (String(e.from || '') <= key) hit = e })
+  return Number((hit || list[0]).rate) || 0
+}
+
 const workedDays = (sheet, y, m, span = null) => {
   let n = 0
   const plainDays = sheet.days && !(sheet.days instanceof Map) && typeof sheet.days.toObject !== 'function'
@@ -328,7 +344,7 @@ const linesForMonth = async (userId, project, year, month, sac, cache = makeRunC
   const type = String(project.projectType || 'monthly').toLowerCase()
   const fx = (project.monthlyBreakdowns || []).find(b => b.month === CAL_MONTHS[month] && Number(b.year) === year)
   const rates = (project.staffRates || []).map(r => ({
-    staffId: String(r.staffId), rate: Number(r.rate) || 0, active: r.active !== false,
+    staffId: String(r.staffId), rate: rateFor(r, year, month), active: r.active !== false, // rate for this month
     span: { from: isoOf(r.from), to: isoOf(r.to) },
   }))
   const spanById = new Map(rates.map(r => [r.staffId, r.span]))
@@ -344,6 +360,7 @@ const linesForMonth = async (userId, project, year, month, sac, cache = makeRunC
     const labelOf = new Map(people.filter(p => staffById.has(p.staffId)).map(p => [p.staffId, staffLabel(staffById.get(p.staffId))]))
     // Rates left at 0 → share the project's monthly amount (or the tracker's amount for the month) equally
     const fallback = Number(project.expectedAmount) || Number(fx && fx.amt) || 0
+    const fullPayDays = type === 'monthly' && Number(project.fullPayDays) > 0 ? Number(project.fullPayDays) : 0
     const zero = people.filter(p => !(p.rate > 0)).length
     if (type === 'monthly' && zero && fallback > 0) people.forEach(p => { if (!(p.rate > 0)) p.rate = round2(fallback / people.length) })
     people.forEach(p => {
@@ -352,6 +369,11 @@ const linesForMonth = async (userId, project, year, month, sac, cache = makeRunC
       // Billed only for the days marked in attendance: nothing marked → 0 Days (₹0)
       if (type === 'daily') lines.push({ description, sac, qty: days, unit: 'Days', rate: round2(p.rate) })
       else if (type === 'hourly') lines.push({ description, sac, qty: round2(days * 8), unit: 'Hours', rate: round2(p.rate) })
+      else if (fullPayDays) {
+        // Exceptional: fullPayDays or more → full month; fewer → days × rate ÷ fullPayDays
+        if (days >= fullPayDays) lines.push({ description, sac, qty: 1, unit: 'Month', rate: round2(p.rate) })
+        else lines.push({ description, sac, qty: days, unit: 'Days', rate: round2(p.rate / fullPayDays) })
+      }
       else if (working > 0 && days >= working) lines.push({ description, sac, qty: 1, unit: 'Month', rate: round2(p.rate) })
       else lines.push({ description, sac, qty: days, unit: 'Days', rate: round2(working > 0 ? p.rate / working : 0) })
     })
@@ -364,8 +386,10 @@ const linesForMonth = async (userId, project, year, month, sac, cache = makeRunC
     else if (type === 'hourly') lines.push({ description, sac, qty: round2(personDays * 8), unit: 'Hours', rate: round2(Number(fx && fx.hourlyRate) || project.defaultHourlyRate || 0) })
     else {
       const expected = Number(project.expectedAmount) || Number(fx && fx.amt) || 0
-      const possible = working * Math.max(1, staffIds.size)
-      if (working > 0 && personDays >= possible) lines.push({ description, sac, qty: 1, unit: 'Month', rate: round2(expected) })
+      // Exceptional: fullPayDays per person = a full month
+      const per = Number(project.fullPayDays) > 0 ? Number(project.fullPayDays) : working
+      const possible = per * Math.max(1, staffIds.size)
+      if (per > 0 && personDays >= possible) lines.push({ description, sac, qty: 1, unit: 'Month', rate: round2(expected) })
       else lines.push({ description, sac, qty: personDays, unit: 'Days', rate: round2(possible > 0 ? expected / possible : 0) })
     }
   }
@@ -445,15 +469,19 @@ const runAutoRaise = async (userId) => {
         try {
           const items = await linesForMonth(userId, project, Number(d.year), Number(d.month), (d.items && d.items[0] && d.items[0].sac) || '998311', cache)
           if (!items.length) continue
-          const totals = computeTotals({ items, gstRate: d.gstRate, supplyType: d.supplyType, exportUnderLut: d.exportUnderLut, tdsPercent: d.tdsPercent })
-          const same = JSON.stringify(totals.items) === JSON.stringify((d.items || []).map(it => ({ description: it.description, sac: it.sac, qty: it.qty, unit: it.unit, rate: it.rate, amount: it.amount })))
+          // International projects: drafts lose any GST / TDS they were raised with
+          const intlDraft = project.projectScope === 'international'
+          const taxFix = intlDraft && (Number(d.gstRate) > 0 || Number(d.tdsPercent) > 0)
+          const gstRate = intlDraft ? 0 : d.gstRate, tdsPercent = intlDraft ? 0 : d.tdsPercent
+          const totals = computeTotals({ items, gstRate, supplyType: d.supplyType, exportUnderLut: d.exportUnderLut, tdsPercent })
+          const same = !taxFix && JSON.stringify(totals.items) === JSON.stringify((d.items || []).map(it => ({ description: it.description, sac: it.sac, qty: it.qty, unit: it.unit, rate: it.rate, amount: it.amount })))
           // Dated the first working day of the next month (older drafts were dated the month's last day)
           const invoiceDate = await firstWorkingDayAfter(userId, Number(d.year), Number(d.month), cache)
           const dated = d.invoiceDate === invoiceDate
           if (same && dated && d.autoLines === true) continue
           const co = companies.find(c => String(c._id) === String(d.companyId))
           const dates = dated ? {} : { invoiceDate, dueDate: addDaysIso(invoiceDate, (co && co.paymentTermsDays) ?? 15) }
-          await Invoice.updateOne({ _id: d._id, userId, status: 'draft' }, { $set: { ...totals, ...dates, autoLines: true } })
+          await Invoice.updateOne({ _id: d._id, userId, status: 'draft' }, { $set: { ...totals, ...dates, autoLines: true, ...(intlDraft ? { gstRate: 0, tdsPercent: 0 } : {}) } })
           updated++
         } catch (err) {
           skip(project, Number(d.year), Number(d.month), `Could not update the draft from attendance: ${err.message}`)
@@ -483,7 +511,8 @@ const runAutoRaise = async (userId) => {
           invoiceDate, dueDate: addDaysIso(invoiceDate, company.paymentTermsDays ?? 15),
           currency: foreign ? (project.currency || 'USD') : 'INR',
           fxRate: foreign ? (Number(bd && bd.fxRate) || Number(project.defaultFxRate) || 0) : 1,
-          gstRate: project.gstApplicable ? 18 : 0, taxMode: 'intra', tdsPercent: Number(project.tdsPercent) || 0,
+          // International projects: no GST, no TDS
+          gstRate: project.gstApplicable && !intl ? 18 : 0, taxMode: 'intra', tdsPercent: intl ? 0 : Number(project.tdsPercent) || 0,
           items, subject: `Invoice for the month of ${MONTH_FULL[month]} ${year}`,
           notes: company.notes || '', terms: (intl ? (company.termsInternational || company.terms) : company.terms) || '',
           template: company.invoiceTemplate || 'gst',
@@ -764,11 +793,23 @@ router.post('/payment/:id', async (req, res) => {
     if (current.status === 'cancelled') return res.status(400).json({ error: 'This invoice is cancelled' })
     const date = ISO_DATE.test(str(req.body.date)) ? str(req.body.date) : todayIST()
     if (date < current.invoiceDate) return res.status(400).json({ error: 'Payment date is before the invoice date' })
-    const amount = round2(Math.max(0, Number(req.body.amount) || 0))
+    let amount = round2(Math.max(0, Number(req.body.amount) || 0))
     const withheld = round2(Math.max(0, Number(req.body.withheld) || 0))
+    // Invoice in another currency, money received in ₹: the amount settled = ₹ received ÷ the rate
+    const extra = {}
+    const foreign = current.currency && current.currency !== 'INR'
+    if (foreign && req.body.amountInr !== undefined && req.body.amountInr !== null && req.body.amountInr !== '') {
+      const inr = Number(req.body.amountInr)
+      const rate = Number(req.body.fxRate) > 0 ? Number(req.body.fxRate) : Number(current.fxRate) || 0
+      if (!Number.isFinite(inr) || inr < 0) return res.status(400).json({ error: 'Enter the amount received in ₹' })
+      if (!(rate > 0)) return res.status(400).json({ error: `Enter the rate (₹ for 1 ${current.currency})` })
+      extra.amountInr = round2(inr)
+      extra.fxRate = Math.round(rate * 10000) / 10000
+      amount = round2(inr / rate)
+    }
     if (!(amount > 0 || withheld > 0)) return res.status(400).json({ error: 'Enter the amount received' })
     const before = current.toObject()
-    const payments = [...paymentsOf(current), { date, amount, withheld, note: str(req.body.note).slice(0, 200) }]
+    const payments = [...paymentsOf(current), { date, amount, withheld, note: str(req.body.note).slice(0, 200), ...extra }]
     Object.assign(current, settleState(payments, current.total))
     await current.save()
     await syncProjectReceived(userId, current, before)

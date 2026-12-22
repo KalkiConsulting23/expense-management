@@ -42,6 +42,10 @@ const BLANK_FORM = {
   startDate: "", endDate: "", expectedAmount: "",
   defaultHourlyRate: "", defaultDailyRate: "",
   daysCycle: "30",
+  // Monthly billing rule: "standard" = rate × days worked ÷ working days ·
+  // "exceptional" = fullPayDays days or more → the full rate, fewer → rate × days ÷ fullPayDays
+  billingRule: "standard",
+  fullPayDays: "20",
   // Tax: amount entered is before GST
   gstApplicable: true,
   tdsPercent: "",
@@ -116,7 +120,9 @@ const AddProject = () => {
 
   const isIntl = formData.projectScope === "international";
   // International project paid in ₹ → you enter the ₹ amount you receive
-  const inrMode = isIntl && formData.receiveInInr;
+  // Payments received in ₹ are entered when you record a payment on the invoice (Invoices → Record payment),
+  // so a project only needs the staff rates and dates
+  const inrMode = false;
   const inrAmt = Number(formData.inrAmount) || 0;
   const fxNum = Number(formData.defaultFxRate) || 0;
   // The ₹ amount in the project's currency (e.g. ₹1,00,000 ÷ 83.5 = $1,197.60)
@@ -228,6 +234,10 @@ const AddProject = () => {
     const e = {};
     if (!formData.projectName.trim()) e.projectName = "Project name is required";
     if (!formData.projectType)        e.projectType  = "Select a billing type";
+    if (formData.projectType === "monthly" && formData.billingRule === "exceptional") {
+      const n = Number(formData.fullPayDays);
+      if (!Number.isInteger(n) || n < 1 || n > 31) e.fullPayDays = "Enter the days for full pay (1–31)";
+    }
     if (!formData.startDate)          e.startDate    = "Start date is required";
     if (!formData.endDate)            e.endDate      = "End date is required";
     if (formData.startDate && formData.endDate && formData.endDate < formData.startDate) {
@@ -239,7 +249,7 @@ const AddProject = () => {
     if (isIntl && formData.defaultFxRate !== "" && !(Number(formData.defaultFxRate) > 0)) {
       e.defaultFxRate = "Enter a rate above 0";
     }
-    if (formData.tdsPercent !== "" &&
+    if (!isIntl && formData.tdsPercent !== "" &&
         (Number(formData.tdsPercent) < 0 || Number(formData.tdsPercent) > 100)) {
       e.tdsPercent = "Enter 0 to 100%";
     }
@@ -303,9 +313,12 @@ const AddProject = () => {
       startDate:         formData.startDate,
       endDate:           formData.endDate,
       daysCycle:         Number(formData.daysCycle),
+      // Exceptional monthly project: days that count as a full month (0 = normal monthly)
+      fullPayDays:       formData.projectType === "monthly" && formData.billingRule === "exceptional" ? Number(formData.fullPayDays) : 0,
       // Tax (domestic and international)
-      gstApplicable:     formData.gstApplicable,
-      tdsPercent:        Number(formData.tdsPercent) || 0,
+      // International projects: no GST and no TDS
+      gstApplicable:     isIntl ? false : formData.gstApplicable,
+      tdsPercent:        isIntl ? 0 : Number(formData.tdsPercent) || 0,
       // International: amounts are in the project's currency; starting monthly rate
       amountsInForeignCurrency: isIntl,
       defaultFxRate:     isIntl && formData.defaultFxRate !== "" ? Number(formData.defaultFxRate) : null,
@@ -538,7 +551,11 @@ const AddProject = () => {
         </div>
       ) : (
       <div className="ap-cycle-hint">
-        {formData.projectType === "monthly" && <>Each month: every person's rate × the days they worked ÷ working days, added up. Full attendance = the expected amount.</>}
+        {formData.projectType === "monthly" && formData.billingRule === "exceptional" && (() => {
+          const n = Number(formData.fullPayDays) || 20;
+          return <>Exceptional: each person gets their full monthly rate for {n} days or more; fewer days → rate × days ÷ {n} (e.g. ₹20,000: {n}+ days = ₹20,000 · {n - 2} days = ₹{Math.round(20000 * (n - 2) / n).toLocaleString("en-IN")}).</>;
+        })()}
+        {formData.projectType === "monthly" && formData.billingRule !== "exceptional" && <>Each month: every person's rate × the days they worked ÷ working days, added up. Full attendance = the expected amount.</>}
         {formData.projectType === "daily" && <>Each month: every person's daily rate × the days they worked, added up.</>}
         {formData.projectType === "hourly" && <>Each month: every person's hourly rate × 8 hours × the days they worked, added up.</>}
         {" "}Days worked come from the Attendance Tracker.
@@ -568,51 +585,9 @@ const AddProject = () => {
         </div>
       </div>
 
-      <div className="ap-field">
-        <div className="ap-label" id="recv-label">Payment Received In <span className="ap-required">*</span></div>
-        <div className="ap-opts two" role="radiogroup" aria-labelledby="recv-label">
-          {[
-            { v: false, t: `${formData.currency} (${sym})`, s: "Rates in the project's currency × the month's rate" },
-            { v: true, t: "INR (₹)", s: "You enter the ₹ amount you receive" },
-          ].map((o) => (
-            <label key={String(o.v)} className={`ap-opt ap-type${formData.receiveInInr === o.v ? " active" : ""}`} style={{ alignItems: "flex-start", textAlign: "left" }}>
-              <input type="radio" name="receiveInInr" checked={formData.receiveInInr === o.v}
-                onChange={() => { setFormData((p) => ({ ...p, receiveInInr: o.v })); setErrors((p) => ({ ...p, inrAmount: undefined, staffRates: undefined, assignedStaff: undefined })); }} />
-              <span className="ap-type-t">{o.t}</span>
-              <span className="ap-type-s">{o.s}</span>
-            </label>
-          ))}
-        </div>
-      </div>
-
-      {inrMode && (
-        <div className="ap-field" style={{ maxWidth: 320 }}>
-          <label className="ap-label" htmlFor="inr-amount">
-            {rateWord} Pay Received <span className="ap-muted">(₹, before GST)</span> <span className="ap-required">*</span>
-          </label>
-          <div className="ap-affix">
-            <span className="ap-prefix">₹</span>
-            <input
-              id="inr-amount"
-              className={`ap-input has-prefix${errors.inrAmount ? " err" : ""}`}
-              name="inrAmount"
-              type="number"
-              min="0"
-              step="any"
-              value={formData.inrAmount}
-              onChange={handleChange}
-              placeholder={formData.projectType === "monthly" ? "e.g. 100000" : "e.g. 5000"}
-              style={{ paddingRight: 60 }}
-            />
-            <span className="ap-suffix">{unit.replace(" / ", "/")}</span>
-          </div>
-          <ErrorLine msg={errors.inrAmount} />
-        </div>
-      )}
-
       <div className="ap-field" style={{ maxWidth: 260 }}>
         <label className="ap-label" htmlFor="fx-rate">
-          Exchange Rate <span className="ap-muted">(₹ for 1 {formData.currency}){inrMode ? " *" : ""}</span>
+          Exchange Rate <span className="ap-muted">(₹ for 1 {formData.currency})</span>
         </label>
         <div className="ap-affix">
           <span className="ap-prefix">₹</span>
@@ -630,28 +605,16 @@ const AddProject = () => {
         </div>
         <ErrorLine msg={errors.defaultFxRate} />
       </div>
-      {inrMode ? (
-        <div className="ap-hint">
-          <InfoIcon />
-          <span>
-            {inrAmt > 0 && fxNum > 0
-              ? <>₹{fmt(inrAmt)}{unit} ÷ ₹{fmt(fxNum)} = <strong>{sym}{fmt(inrInForeign)}</strong>{unit} in {formData.currency}. </>
-              : <>Enter the ₹ amount and the rate to see it in {formData.currency}. </>}
-            This amount applies from the start month. If it changes later (e.g. ₹1,20,000 from June),
-            change it in the Project Tracker → ⋯ → <strong>Pay received in ₹</strong> — earlier months keep the old amount.
-          </span>
-        </div>
-      ) : (
       <div className="ap-hint">
         <InfoIcon />
         <span>
           Starting rate for each month — you can change the rate for every month in the Project Tracker.
+          When the client pays, record it on the invoice in ₹ (Invoices → Record payment) — the invoice stays in {formData.currency}.
           {Number(baseVal) > 0 && startRate > 0 && (
             <> Now: {sym}{fmt(Number(baseVal))}{unit} × ₹{fmt(startRate)} = <strong>₹{fmt(Number(baseVal) * startRate)}</strong>{unit}</>
           )}
         </span>
       </div>
-      )}
     </div>
   );
 
@@ -808,6 +771,10 @@ const AddProject = () => {
         .ap-scope { align-items: center; justify-content: space-between; gap: 10px; padding: 14px; }
         .ap-scope-l { display: flex; align-items: center; gap: 12px; font-size: 14px; font-weight: 600; color: var(--s-700); }
         .ap-opt.active .ap-scope-l { color: var(--s-900); }
+        .ap-rule-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        @media (max-width: 560px) { .ap-rule-grid { grid-template-columns: 1fr; } }
+        .ap-rule { flex-direction: column; align-items: flex-start; gap: 6px; padding: 13px 14px; text-align: left; }
+        .ap-rule-text { font-size: 12px; color: var(--s-500); line-height: 1.45; padding-left: 28px; }
         .ap-radio { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--s-300); background: #fff; flex-shrink: 0; position: relative; transition: border-color .15s; }
         .ap-opt.active .ap-radio { border-color: var(--brand-600); }
         .ap-opt.active .ap-radio::after { content: ''; position: absolute; inset: 3px; border-radius: 50%; background: var(--brand-600); }
@@ -1090,9 +1057,42 @@ const AddProject = () => {
             {formData.projectType === "monthly" && (
               <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
                 <div className="ap-section-label">Monthly Base Settings</div>
+                <div className="ap-field">
+                  <div className="ap-label" id="rule-label">Project Category</div>
+                  <div className="ap-rule-grid" role="radiogroup" aria-labelledby="rule-label">
+                    {[
+                      { value: "standard", title: "Standard", text: "Rate × days worked ÷ working days in the month" },
+                      { value: "exceptional", title: "Exceptional", text: "Full rate after a set number of days; fewer days are paid per day" },
+                    ].map(o => (
+                      <button key={o.value} type="button" role="radio" aria-checked={formData.billingRule === o.value}
+                        className={`ap-opt ap-rule${formData.billingRule === o.value ? " active" : ""}`}
+                        onClick={() => { setFormData(f => ({ ...f, billingRule: o.value })); setErrors(x => ({ ...x, fullPayDays: undefined })); }}>
+                        <span className="ap-scope-l"><span className="ap-radio" />{o.title}</span>
+                        <span className="ap-rule-text">{o.text}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {formData.billingRule === "exceptional" && (
+                  <div className="ap-field" style={{ maxWidth: 320 }}>
+                    <label className="ap-label" htmlFor="full-pay-days">Days for Full Pay <span className="ap-required">*</span></label>
+                    <input id="full-pay-days" type="number" min="1" max="31" step="1"
+                      className={`ap-input${errors.fullPayDays ? " err" : ""}`}
+                      value={formData.fullPayDays}
+                      onChange={e => { const v = e.target.value; setFormData(f => ({ ...f, fullPayDays: v })); setErrors(x => ({ ...x, fullPayDays: undefined })); }}
+                      placeholder="20" />
+                    {errors.fullPayDays && <div className="ap-err">⚠ {errors.fullPayDays}</div>}
+                    <div className="ap-cycle-hint">
+                      {(() => {
+                        const n = Number(formData.fullPayDays) > 0 ? Number(formData.fullPayDays) : 20;
+                        return <>{n} days or more = full monthly rate (more days don't add extra). Fewer than {n} → rate × days ÷ {n}. E.g. ₹20,000/month: {n}, {n + 1} or {n + 2} days → ₹20,000 · {Math.max(1, n - 2)} days → ₹{Math.round(20000 * Math.max(1, n - 2) / n).toLocaleString("en-IN")}.</>;
+                      })()}
+                    </div>
+                  </div>
+                )}
                 {isIntl && currencyPicker}
                 {teamBlock}
-                {taxBlock}
+                {!isIntl && taxBlock}
               </div>
             )}
 
@@ -1103,7 +1103,7 @@ const AddProject = () => {
                 </div>
                 {isIntl && currencyPicker}
                 {teamBlock}
-                {taxBlock}
+                {!isIntl && taxBlock}
               </div>
             )}
 

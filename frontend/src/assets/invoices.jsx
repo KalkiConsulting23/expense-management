@@ -198,7 +198,7 @@ const ModernTemplate = ({ invoice, logo, signature, pageHeight = 1123 }) => {
   const accent = /^#[0-9a-fA-F]{6}$/.test(s.accentColor || '') && s.accentColor.toLowerCase() !== '#ffffff' ? s.accentColor : '#18181b'
   const cur = invoice.currency || 'INR'
   const isExport = invoice.supplyType === 'export'
-  const title = isExport ? 'EXPORT INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE'
+  const title = isExport ? 'EXPORT INVOICE' : noGstInvoice(invoice) ? 'INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE'
   const halfRate = round2((invoice.gstRate || 0) / 2)
   const addr = (a = {}) => [a.line1, a.line2, [a.city, a.state].filter(Boolean).join(', ') + (a.pincode ? ` - ${a.pincode}` : ''), a.country && a.country !== 'India' ? a.country : ''].filter(x => x && x.trim())
   const cell = { padding: '9px 10px', borderBottom: '1px solid #ececec', fontSize: 12, verticalAlign: 'top' }
@@ -297,18 +297,15 @@ const ModernTemplate = ({ invoice, logo, signature, pageHeight = 1123 }) => {
         <div style={{ flex: 1, fontSize: 11.5, color: '#3f3f46', paddingTop: 6 }}>
           <div style={label}>Amount in words</div>
           <div style={{ fontWeight: 600, lineHeight: 1.5 }}>{amountInWords(invoice.total, cur)}</div>
-          {cur !== 'INR' && invoice.fxRate > 0 && (
-            <div style={{ marginTop: 8, color: '#71717a' }}>≈ {money(invoice.total * invoice.fxRate, 'INR')} at ₹{invoice.fxRate} per {cur}</div>
-          )}
         </div>
         <div style={{ width: 290 }}>
           {row('Subtotal', money(invoice.subtotal, cur))}
-          {invoice.supplyType === 'intra' && invoice.gstRate > 0 && <>
+          {!noGstInvoice(invoice) && invoice.supplyType === 'intra' && invoice.gstRate > 0 && <>
             {row(`CGST @ ${halfRate}%`, money(invoice.cgst, cur))}
             {row(`SGST @ ${halfRate}%`, money(invoice.sgst, cur))}
           </>}
-          {invoice.supplyType !== 'intra' && invoice.igst > 0 && row(`IGST @ ${invoice.gstRate}%`, money(invoice.igst, cur))}
-          {isExport && invoice.exportUnderLut && row('IGST (LUT)', money(0, cur))}
+          {!noGstInvoice(invoice) && invoice.supplyType !== 'intra' && invoice.igst > 0 && row(`IGST @ ${invoice.gstRate}%`, money(invoice.igst, cur))}
+          {noGstInvoice(invoice) && row('IGST @ 0%', money(0, cur))}
           {row('Total', money(invoice.total, cur), true)}
           {paidSoFar(invoice) > 0 && invoice.status !== 'cancelled' && <>
             {row('Payment received', `(-) ${money(paidSoFar(invoice), cur)}`)}
@@ -382,7 +379,10 @@ const invoiceView = (invoice) => {
   const halfRate = round2((invoice.gstRate || 0) / 2)
   const addr = (a = {}) => [a.line1, a.line2, [a.city, a.state].filter(Boolean).join(', ') + (a.pincode ? ` - ${a.pincode}` : ''), a.country && a.country !== 'India' ? a.country : ''].filter(x => x && x.trim())
   const taxRows = []
-  if (invoice.supplyType === 'intra' && invoice.gstRate > 0) {
+  const noTax = noGstInvoice(invoice)
+  if (noTax) {
+    taxRows.push(['IGST @ 0%', 0]) // international: IGST at 0%, no CGST / SGST
+  } else if (invoice.supplyType === 'intra' && invoice.gstRate > 0) {
     taxRows.push([`CGST @ ${halfRate}%`, invoice.cgst], [`SGST @ ${halfRate}%`, invoice.sgst])
   } else if (invoice.supplyType !== 'intra' && invoice.igst > 0) {
     taxRows.push([`IGST @ ${invoice.gstRate}%`, invoice.igst])
@@ -397,8 +397,8 @@ const invoiceView = (invoice) => {
     return { ...it, title, details: rest.join('\n') }
   })
   return {
-    s, b, accent, cur, isExport, taxRows, due, period, items, addr,
-    title: isExport ? 'EXPORT INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE',
+    s, b, accent, cur, isExport, taxRows, due, period, items, addr, noTax,
+    title: isExport ? 'EXPORT INVOICE' : noTax ? 'INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE',
     contact: [s.email, fmtPhone(s.phone), s.website].filter(Boolean).join(' · '),
     terms: paymentTermsOf(invoice),
   }
@@ -413,6 +413,9 @@ const forgetProjectCache = () => { try { sessionStorage.removeItem(PROJECT_CACHE
 // Unpaid and past its due date
 const isOverdue = (inv) => inv.status === 'issued' && Boolean(inv.dueDate) && inv.dueDate < todayISO()
 const isIntlInvoice = (inv) => inv.international === true || inv.supplyType === 'export'
+// International invoices (international project, export, or billed in another currency) print
+// IGST @ 0% (no CGST / SGST), no exchange rate and no ₹ conversion — only the invoice currency
+const noGstInvoice = (inv) => Boolean(inv) && (isIntlInvoice(inv) || Boolean(inv.currency && inv.currency !== 'INR'))
 // ARN: its own field; older companies kept it in the LUT field
 const arnOf = (s = {}) => s.arn || s.lutNumber || ''
 
@@ -420,7 +423,12 @@ const arnOf = (s = {}) => s.arn || s.lutNumber || ''
 // Older invoices saved before part payments have only amountPaid / paidDate → one payment (legacy)
 const paymentsOf = (inv) => {
   const list = (inv && inv.payments) || []
-  if (list.length) return list.map(p => ({ _id: p._id, date: p.date, amount: round2(p.amount), withheld: round2(p.withheld), note: p.note || '' }))
+  if (list.length) return list.map(p => ({
+    _id: p._id, date: p.date, amount: round2(p.amount), withheld: round2(p.withheld), note: p.note || '',
+    // Foreign-currency invoices paid in ₹: the ₹ received and the rate (amount = ₹ ÷ rate)
+    amountInr: p.amountInr === null || p.amountInr === undefined ? null : round2(p.amountInr),
+    fxRate: p.fxRate === null || p.fxRate === undefined ? null : Number(p.fxRate),
+  }))
   const amount = round2(inv && inv.amountPaid), withheld = round2(inv && inv.amountWithheld)
   if (!(amount > 0 || withheld > 0)) return []
   return [{ legacy: true, date: inv.paidDate || inv.invoiceDate, amount, withheld, note: '' }]
@@ -440,6 +448,10 @@ const paymentDefaults = (inv) => {
   const withheld = tdsDue(inv)
   return { amount: bal > 0 ? round2(bal - withheld) : '', withheld }
 }
+// " (₹31,000 @ ₹62)" after a payment entered in ₹ on a foreign-currency invoice
+const inrNote = (pm) => (pm && pm.amountInr !== null && pm.amountInr !== undefined
+  ? ` (₹${round2(pm.amountInr).toLocaleString('en-IN')}${pm.fxRate ? ` @ ₹${pm.fxRate}` : ''})` : '')
+const isForeignInvoice = (inv) => Boolean(inv && inv.currency && inv.currency !== 'INR')
 const isPartlyPaid = (inv) => inv.status === 'issued' && paidSoFar(inv) > 0.009 && balanceOf(inv) > 0.009
 
 // ─── Early / late payment ───
@@ -529,7 +541,7 @@ const ClassicTemplate = ({ invoice, logo, signature, pageHeight }) => {
           </div>
         </div>
         <div style={{ textAlign: 'right' }}>
-          <div style={{ fontSize: 31, letterSpacing: 0.5, color: '#111' }}>{v.isExport ? 'EXPORT INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE'}</div>
+          <div style={{ fontSize: 31, letterSpacing: 0.5, color: '#111' }}>{v.isExport ? 'EXPORT INVOICE' : v.noTax ? 'INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE'}</div>
         </div>
       </div>
 
@@ -544,7 +556,7 @@ const ClassicTemplate = ({ invoice, logo, signature, pageHeight }) => {
         </div>
         <div style={{ flex: 1, padding: '8px 8px' }}>
           {infoRow('Period', v.period)}
-          {infoRow('Currency', v.cur !== 'INR' ? `${v.cur}${invoice.fxRate > 0 ? ` (₹${invoice.fxRate})` : ''}` : '')}
+          {infoRow('Currency', v.cur !== 'INR' ? v.cur : '')}
           {infoRow('PAN', s.pan)}
           {v.isExport && infoRow('LUT', invoice.exportUnderLut ? (s.lutNumber || 'Export under LUT') : '')}
         </div>
@@ -612,7 +624,6 @@ const ClassicTemplate = ({ invoice, logo, signature, pageHeight }) => {
           {sumRow('Total', money(invoice.total, cur), true)}
           {paidSoFar(invoice) > 0 && invoice.status !== 'cancelled' && <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 18, padding: '4px 8px', fontSize: 11, color: '#2563eb' }}><span>Payment Made</span><span style={{ width: 120, textAlign: 'right' }}>(-){money(paidSoFar(invoice), cur)}</span></div>}
           {sumRow('Balance Due', money(v.due, cur), true)}
-          {cur !== 'INR' && invoice.fxRate > 0 && <div style={{ textAlign: 'right', padding: '2px 8px', fontSize: 10, color: muted }}>≈ {money(invoice.total * invoice.fxRate, 'INR')}</div>}
         </div>
       </div>
 
@@ -669,7 +680,7 @@ const BoxedTemplate = ({ invoice, logo, signature, pageHeight }) => {
             </div>
           </div>
           <div style={{ fontSize: v.isExport ? 34 : 44, color: accent, letterSpacing: 1, textAlign: 'right', lineHeight: 1.05 }}>
-            {v.isExport ? <>EXPORT<br />INVOICE</> : s.gstin ? <>TAX INVOICE</> : 'INVOICE'}
+            {v.isExport ? <>EXPORT<br />INVOICE</> : !v.noTax && s.gstin ? <>TAX INVOICE</> : 'INVOICE'}
           </div>
         </div>
 
@@ -684,8 +695,7 @@ const BoxedTemplate = ({ invoice, logo, signature, pageHeight }) => {
           <div style={{ flex: 1, padding: '8px 12px' }}>
             {infoRow('Place of Supply', invoice.placeOfSupply)}
             {infoRow('Period', v.period)}
-            {v.cur !== 'INR' && infoRow('Exchange rate', invoice.fxRate > 0 ? `₹${invoice.fxRate} / ${v.cur}` : '')}
-            {v.isExport && infoRow('LUT', invoice.exportUnderLut ? (s.lutNumber || 'Under LUT') : 'With IGST')}
+            {v.isExport && infoRow('LUT', invoice.exportUnderLut ? (s.lutNumber || 'Under LUT') : '')}
           </div>
         </div>
 
@@ -707,6 +717,7 @@ const BoxedTemplate = ({ invoice, logo, signature, pageHeight }) => {
             <div style={{ padding: '8px 12px 10px', fontSize: 11, color: '#374151', lineHeight: 1.6 }}>
               {v.isExport
                 ? <div>{invoice.exportUnderLut ? 'Supply meant for export under LUT without payment of IGST.' : 'Supply meant for export with payment of IGST.'}</div>
+                : v.noTax ? <div>International supply of services — IGST @ 0%</div>
                 : <div>{invoice.supplyType === 'intra' ? 'Intra-state supply — CGST + SGST' : 'Inter-state supply — IGST'}</div>}
               {b.address?.stateCode && <div>State code: {b.address.stateCode}</div>}
               {b.contactPerson && <div>Attn: {b.contactPerson}</div>}
@@ -755,12 +766,11 @@ const BoxedTemplate = ({ invoice, logo, signature, pageHeight }) => {
             {termsWithPayment(invoice) && <div style={{ marginTop: 12 }}><div style={{ color: muted }}>Terms &amp; Conditions</div><div style={{ whiteSpace: 'pre-wrap' }}>{termsWithPayment(invoice)}</div></div>}
           </div>
           <div style={{ width: 300, background: tint(accent, 0.22), borderLeft: `1px solid ${line}`, borderBottom: `1px solid ${line}`, padding: '6px 0', alignSelf: 'flex-start' }}>
-            {invoice.gstRate > 0 && !(v.isExport && invoice.exportUnderLut) && boxRow('Tax Rate', `${round2(invoice.gstRate).toFixed(2)}%`)}
+            {!v.noTax && invoice.gstRate > 0 && !(v.isExport && invoice.exportUnderLut) && boxRow('Tax Rate', `${round2(invoice.gstRate).toFixed(2)}%`)}
             {v.taxRows.map(([k, val]) => <React.Fragment key={k}>{boxRow(k, money(val, cur))}</React.Fragment>)}
             {boxRow('Total', money(invoice.total, cur))}
             {paidSoFar(invoice) > 0 && invoice.status !== 'cancelled' && boxRow('Payment Made', `(-)${money(paidSoFar(invoice), cur)}`)}
             {boxRow('Balance Due', money(v.due, cur), true)}
-            {cur !== 'INR' && invoice.fxRate > 0 && <div style={{ textAlign: 'right', padding: '0 10px 2px', fontSize: 10, color: '#374151' }}>≈ {money(invoice.total * invoice.fxRate, 'INR')}</div>}
           </div>
         </div>
 
@@ -800,8 +810,9 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
   const { s, b, cur } = v
   const ink = '#000', muted = '#333', line = '#9a9a9a', head = '#f2f2f2'   // Zoho-style: black text, dark-grey labels
   const font = INVOICE_FONT
-  const split = invoice.supplyType === 'intra'
-  const rate = v.isExport && invoice.exportUnderLut ? 0 : Number(invoice.gstRate) || 0
+  const noTax = v.noTax // international: one IGST column at 0% (no CGST / SGST)
+  const split = !noTax && invoice.supplyType === 'intra'
+  const rate = noTax || (v.isExport && invoice.exportUnderLut) ? 0 : Number(invoice.gstRate) || 0
   const half = round2(rate / 2)
   const paid = Number(invoice.amountPaid) || 0
   const withheld = Number(invoice.amountWithheld) || 0
@@ -846,7 +857,7 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
             </div>
           </div>
           <div style={{ alignSelf: 'flex-end', fontSize: 28, fontWeight: 400, letterSpacing: 0.3, whiteSpace: 'nowrap' }}>
-            {v.isExport ? 'EXPORT INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE'}
+            {v.isExport ? 'EXPORT INVOICE' : v.noTax ? 'INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE'}
           </div>
         </div>
 
@@ -860,7 +871,6 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
           </div>
           <div style={{ flex: 1, padding: '4px 6px' }}>
             {invoice.placeOfSupply && info('Place Of Supply', invoice.placeOfSupply)}
-            {v.cur !== 'INR' && invoice.fxRate > 0 && info('Exchange Rate', `₹${invoice.fxRate} / ${v.cur}`)}
             {v.isExport && invoice.exportUnderLut && s.lutNumber && s.lutNumber !== arnOf(s) && info('LUT', s.lutNumber)}
           </div>
         </div>
@@ -983,12 +993,12 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
               {sumRow('Sub Total', num2(invoice.subtotal, cur))}
               {split && rate > 0 && <>{sumRow(taxLabel('CGST', half), num2(invoice.cgst, cur))}{sumRow(taxLabel('SGST', half), num2(invoice.sgst, cur))}</>}
               {!split && rate > 0 && sumRow(taxLabel('IGST', rate), num2(invoice.igst, cur))}
-              {v.isExport && invoice.exportUnderLut && sumRow('IGST (LUT)', num2(0, cur))}
+              {noTax && sumRow(taxLabel('IGST', 0), num2(0, cur))}
+              {!noTax && v.isExport && invoice.exportUnderLut && sumRow('IGST (LUT)', num2(0, cur))}
               {sumRow('Total', money(invoice.total, cur), { bold: true })}
               {paid > 0 && sumRow('Payment Made', `(-) ${num2(paid, cur)}`, { red: true })}
               {withheld > 0 && sumRow('Amount Withheld', `(-) ${num2(withheld, cur)}`, { red: true })}
               {sumRow('Balance Due', money(balance, cur), { bold: true, big: true })}
-              {cur !== 'INR' && invoice.fxRate > 0 && <div style={{ textAlign: 'right', padding: '0 8px', fontSize: 10, color: muted }}>≈ {money(invoice.total * invoice.fxRate, 'INR')}</div>}
             </div>
             <div style={{ borderTop: B(), marginTop: 8, borderBottom: B(), textAlign: 'center', padding: '6px 8px 8px', fontSize: 11 }}>
               <div>For {s.name}</div>
@@ -1307,7 +1317,8 @@ const itemsFromProject = (project, month, year, row, sac) => {
   const expected = Number(project.expectedAmount) || 0
   const full = r.fullMonth || !r.loaded || !(r.workingDays > 0) || !(r.staffCount > 0)
   if (full) return [{ description: base, sac, qty: 1, unit: 'Month', rate: round2(expected) }]
-  const possible = r.workingDays * r.staffCount
+  // Exceptional: fullPayDays per person = a full month
+  const possible = (Number(project.fullPayDays) > 0 ? Number(project.fullPayDays) : r.workingDays) * r.staffCount
   const gross = r.foreign ? r.grossForeign : r.gross
   if (round2(r.days) >= possible) return [{ description: base, sac, qty: 1, unit: 'Month', rate: round2(expected) }]
   // Part of the month → the days worked as the quantity, at the month's amount ÷ working days
@@ -1388,6 +1399,17 @@ const daysWorked = (sheet, year, month, span = null) => {
 }
 
 // Returns the per-person lines, or null to use the single project line instead
+// A person's rate in a month: staffRates[].rates [{ from: 'YYYY-MM' ('' = since the start), rate }]
+// → the latest change on or before that month (no history = their one rate). E.g. Nov $100, Dec onward $200.
+const rateFor = (r, year, m0) => {
+  const list = ((r && r.rates) || []).filter(e => e && e.rate !== undefined && e.rate !== null)
+  if (!list.length) return Number(r && r.rate) || 0
+  const key = `${year}-${String(m0 + 1).padStart(2, '0')}`
+  let hit = null
+  ;[...list].sort((a, b) => (String(a.from || '') < String(b.from || '') ? -1 : 1)).forEach(e => { if (String(e.from || '') <= key) hit = e })
+  return Number((hit || list[0]).rate) || 0
+}
+
 const staffLinesFromProject = async (project, month, year, row, sac) => {
   const rates = (project && project.staffRates) || []
   if (!rates.length || month === null || month === undefined || !year) return null
@@ -1429,6 +1451,7 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
 
   // Active team on the project this month (not someone who joins later or already left),
   // plus anyone taken off who still worked days this month
+  const fullPayDays = type === 'monthly' && Number(project.fullPayDays) > 0 ? Number(project.fullPayDays) : 0
   const people = rates.filter(p => (p.active !== false && workingIn(spanById.get(String(p.staffId))) > 0)
     || (daysOf.get(String(p.staffId)) || 0) > 0)
   const lines = []
@@ -1436,7 +1459,7 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
     const id = String(p.staffId)
     const span = spanById.get(id)
     const partOfMonth = workingIn(span) < working
-    const rate = round2(p.rate)
+    const rate = round2(rateFor(p, year, month)) // the rate for this month
     const days = round2(daysOf.get(id) || 0)
     const description = nameOf.get(id) || 'Staff'
     if (type === 'daily') {
@@ -1445,6 +1468,15 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
     } else if (type === 'hourly') {
       if (anyMarked && days <= 0) return
       lines.push({ description, sac, qty: round2(days * hoursPerDay), unit: 'Hours', rate })
+    } else if (fullPayDays) {
+      // Exceptional monthly project: fullPayDays days or more (or nothing marked yet) → 1 Month at the full rate;
+      // fewer → the days worked as the quantity at the rate ÷ fullPayDays (₹20,000, 18 of 20 days → ₹18,000)
+      if (!anyMarked || r.fullMonth || days >= fullPayDays) {
+        if (p.active === false && days <= 0) return
+        lines.push({ description, sac, qty: 1, unit: 'Month', rate })
+      } else if (days > 0) {
+        lines.push({ description, sac, qty: days, unit: 'Days', rate: round2(rate / fullPayDays) })
+      }
     } else {
       // Monthly: worked every working day (or nothing marked yet) → 1 Month at the full rate.
       // Part of the month → the days worked as the quantity, at the month's rate ÷ working days.
@@ -1514,13 +1546,13 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
     invoiceNumber: '', invoiceDate: isProjectMonth(month, year) ? firstWorkingDayAfter(month, year) : todayISO(), dueDate: '',
     currency: foreign ? projectCurrency : 'INR',
     fxRate: foreign && projectFx > 0 ? projectFx : '',
-    gstRate: project?.gstApplicable ? 18 : 0,
+    gstRate: project?.gstApplicable && project?.projectScope !== 'international' ? 18 : 0,
     template: '',
     subject: month !== null && month !== undefined && year ? `Invoice for the month of ${MONTH_FULL[month]} ${year}` : '',
     amountPaid: 0, amountWithheld: 0, paidDate: '',
     exportUnderLut: true, items: [], notes: '', terms: '',
     taxMode: 'intra', // 'intra' (CGST + SGST, default) | 'inter' (IGST) | 'auto' (from the two states)
-    tdsPercent: Number(project?.tdsPercent) || 0,
+    tdsPercent: project?.projectScope === 'international' ? 0 : Number(project?.tdsPercent) || 0,
   })
   const set = (k, v) => { setForm(f => ({ ...f, [k]: v })); setError(''); setJustSaved(false) }
   // Payments already recorded are listed here and changed from the Invoices page (Record payment)
@@ -2211,7 +2243,7 @@ const Invoices = () => {
     trackShown.forEach(({ inv, t, project }) => lines.push([
       inv.invoiceNumber, project, inv.month !== null && inv.month !== undefined ? `${MONTH_FULL[inv.month]} ${inv.year}` : '', inv.buyer?.legalName || '',
       inv.invoiceDate, dueDateOf(inv), inv.currency, inv.total, inv.amountPaid || 0, inv.amountWithheld || 0, balanceOf(inv),
-      paymentsOf(inv).map(pm => `${pm.date}: ${pm.amount}${pm.withheld ? ` + TDS ${pm.withheld}` : ''} (${payTiming(pm, inv).text})`).join(' | '),
+      paymentsOf(inv).map(pm => `${pm.date}: ${pm.amount}${inrNote(pm)}${pm.withheld ? ` + TDS ${pm.withheld}` : ''} (${payTiming(pm, inv).text})`).join(' | '),
       timingText(t), t.days,
     ]))
     const blob = new Blob(['\ufeff' + lines.map(l => l.map(esc).join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' })
@@ -2233,21 +2265,40 @@ const Invoices = () => {
   const [paying, setPaying] = useState(null) // { invoice, date, amount, withheld, note, error, removing }
   const [rowDates, setRowDates] = useState({}) // invoice id → "Received on" date typed in the row
   // TDS is filled in from the invoice's TDS % (change it if the client deducted a different amount)
-  const openPaid = (inv) => setPaying({
-    invoice: inv, date: rowDates[inv._id] || todayISO(), error: '', removing: null, note: '',
-    ...paymentDefaults(inv),
-  })
+  // Invoices in another currency (e.g. SGD): you enter the ₹ that reached your bank and the rate;
+  // the SGD it settles = ₹ ÷ rate (the invoice keeps showing SGD)
+  const inrFields = (inv, amount) => {
+    if (!isForeignInvoice(inv)) return {}
+    const fx = Number(inv.fxRate) > 0 ? Number(inv.fxRate) : ''
+    return { fxRate: fx === '' ? '' : String(fx), amountInr: fx && Number(amount) > 0 ? String(round2(Number(amount) * fx)) : '' }
+  }
+  const openPaid = (inv) => {
+    const d = paymentDefaults(inv)
+    setPaying({
+      invoice: inv, date: rowDates[inv._id] || todayISO(), error: '', removing: null, note: '',
+      ...d, ...inrFields(inv, d.amount),
+    })
+  }
   const recordPayment = async () => {
     const p = paying
     const inv = p.invoice
     if (!p.date) { setPaying({ ...p, error: 'Enter the date the payment was received' }); return }
     if (p.date < inv.invoiceDate) { setPaying({ ...p, error: 'Payment date is before the invoice date' }); return }
-    if (!(Number(p.amount) > 0 || Number(p.withheld) > 0)) { setPaying({ ...p, error: 'Enter the amount received' }); return }
+    const inrPaid = isForeignInvoice(inv)
+    if (inrPaid) {
+      if (p.amountInr !== '' && !(Number(p.amountInr) >= 0)) { setPaying({ ...p, error: 'Enter the amount received in ₹' }); return }
+      if (Number(p.amountInr) > 0 && !(Number(p.fxRate) > 0)) { setPaying({ ...p, error: `Enter the rate (₹ for 1 ${inv.currency})` }); return }
+      if (!(Number(p.amountInr) > 0 || Number(p.withheld) > 0)) { setPaying({ ...p, error: 'Enter the amount received in ₹' }); return }
+    } else if (!(Number(p.amount) > 0 || Number(p.withheld) > 0)) { setPaying({ ...p, error: 'Enter the amount received' }); return }
+    const settles = inrPaid ? (Number(p.fxRate) > 0 ? round2((Number(p.amountInr) || 0) / Number(p.fxRate)) : 0) : Number(p.amount) || 0
     setBusy(inv._id)
     try {
       const res = await fetch(`${API_BASE}/invoices/payment/${inv._id}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ date: p.date, amount: Number(p.amount) || 0, withheld: Number(p.withheld) || 0, note: p.note }),
+        body: JSON.stringify({
+          date: p.date, amount: settles, withheld: Number(p.withheld) || 0, note: p.note,
+          ...(inrPaid && Number(p.amountInr) > 0 ? { amountInr: Number(p.amountInr), fxRate: Number(p.fxRate) } : {}),
+        }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(res.status === 404 && !data.error ? 'The server does not have part payments yet — replace routes/invoiceRoutes.js and models/invoice.js and restart it' : data.error || 'Could not record the payment')
@@ -2256,7 +2307,7 @@ const Invoices = () => {
       setPaying(null)
       showToast('success', data.status === 'paid'
         ? `${data.invoiceNumber} paid in full`
-        : `${money(Number(p.amount) || 0, data.currency)} recorded · ${money(balanceOf(data), data.currency)} still due`)
+        : `${money(settles, data.currency)}${inrPaid && Number(p.amountInr) > 0 ? ` (₹${round2(p.amountInr).toLocaleString('en-IN')})` : ''} recorded · ${money(balanceOf(data), data.currency)} still due`)
     } catch (err) { setPaying(cur => cur && { ...cur, error: err.message }) } finally { setBusy('') }
   }
   const removePayment = async (inv, pid) => {
@@ -2267,7 +2318,7 @@ const Invoices = () => {
       if (!res.ok) throw new Error(data.error || 'Could not remove the payment')
       replace(data)
       forgetProjectCache()
-      setPaying(cur => cur && { ...cur, invoice: data, removing: null, error: '', ...paymentDefaults(data) })
+      setPaying(cur => { if (!cur) return cur; const d = paymentDefaults(data); return { ...cur, invoice: data, removing: null, error: '', ...d, ...inrFields(data, d.amount) } })
       showToast('success', 'Payment removed')
     } catch (err) { setPaying(cur => cur && { ...cur, error: err.message, removing: null }) } finally { setBusy('') }
   }
@@ -2630,7 +2681,7 @@ const Invoices = () => {
                               <span className="ivp-paylines">
                                 {paymentsOf(inv).map((pm, i) => (
                                   <span key={pm._id || i} style={{ display: 'block' }}>
-                                    {money(pm.amount, inv.currency)}{pm.withheld > 0 ? ` + TDS ${money(pm.withheld, inv.currency)}` : ''} on {fmtDate(pm.date)}
+                                    {money(pm.amount, inv.currency)}{inrNote(pm)}{pm.withheld > 0 ? ` + TDS ${money(pm.withheld, inv.currency)}` : ''} on {fmtDate(pm.date)}
                                   </span>
                                 ))}
                                 {isPartlyPaid(inv) && <span style={{ display: 'block', color: '#b45309', fontWeight: 600 }}>{money(balanceOf(inv), inv.currency)} remaining</span>}
@@ -2800,7 +2851,16 @@ const Invoices = () => {
         const cur = inv.currency
         const list = paymentsOf(inv)
         const bal = balanceOf(inv)
-        const after = round2(bal - (Number(paying.amount) || 0) - (Number(paying.withheld) || 0))
+        const inrPaid = isForeignInvoice(inv)
+        const payFx = Number(paying.fxRate) || 0
+        // What this payment settles in the invoice currency
+        const settles = inrPaid ? (payFx > 0 ? round2((Number(paying.amountInr) || 0) / payFx) : 0) : (Number(paying.amount) || 0)
+        const after = round2(bal - settles - (Number(paying.withheld) || 0))
+        // Set the amount to settle (invoice currency) → ₹ field follows at the rate
+        const setSettle = (amount, withheld) => setPaying({
+          ...paying, amount, withheld, error: '',
+          ...(inrPaid && payFx > 0 ? { amountInr: String(round2(amount * payFx)) } : {}),
+        })
         const tdsLeft = tdsDue(inv)
         const tm = paymentTiming(inv)
         const canAdd = inv.status === 'issued'
@@ -2828,7 +2888,7 @@ const Invoices = () => {
                             {pm.note && <span style={{ display: 'block', fontSize: 12, color: '#64748b', marginTop: 2 }}>{pm.note}</span>}
                           </span>
                           <span style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
-                            <span>{money(pm.amount, cur)}{pm.withheld > 0 ? ` + TDS ${money(pm.withheld, cur)}` : ''}</span>
+                            <span>{money(pm.amount, cur)}{inrNote(pm)}{pm.withheld > 0 ? ` + TDS ${money(pm.withheld, cur)}` : ''}</span>
                             {paying.removing === pid
                               ? <><button className="iv-btn sm danger" onClick={() => removePayment(inv, pid)} disabled={busy === inv._id}>Remove</button><button className="iv-btn sm" onClick={() => setPaying({ ...paying, removing: null })}>Keep</button></>
                               : <button className="iv-del" title="Remove this payment (entered by mistake)" aria-label="Remove payment" onClick={() => setPaying({ ...paying, removing: pid })}>×</button>}
@@ -2845,8 +2905,8 @@ const Invoices = () => {
                   <div className="iv-section">
                     <span>Add a payment</span>
                     <span style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-                      {tdsLeft > 0 && <button type="button" className="iv-link" onClick={() => setPaying({ ...paying, amount: round2(bal - tdsLeft), withheld: tdsLeft, error: '' })}>Balance with TDS {inv.tdsPercent}%</button>}
-                      <button type="button" className="iv-link" onClick={() => setPaying({ ...paying, amount: bal, withheld: 0, error: '' })}>Full balance, no TDS</button>
+                      {tdsLeft > 0 && <button type="button" className="iv-link" onClick={() => setSettle(round2(bal - tdsLeft), tdsLeft)}>Balance with TDS {inv.tdsPercent}%</button>}
+                      <button type="button" className="iv-link" onClick={() => setSettle(bal, 0)}>Full balance, no TDS</button>
                     </span>
                   </div>
                   <div className="iv-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
@@ -2854,10 +2914,35 @@ const Invoices = () => {
                       <label>Received on *</label>
                       <input type="date" className="iv-input" value={paying.date} min={inv.invoiceDate} onChange={e => setPaying({ ...paying, date: e.target.value, error: '' })} aria-label="Received on" autoFocus />
                     </div>
+                    {inrPaid ? (<>
+                      <div className="iv-field">
+                        <label>Amount received in ₹ *</label>
+                        <input type="number" min="0" step="any" className="iv-input" value={paying.amountInr} placeholder="₹ credited to your bank"
+                          onChange={e => setPaying({ ...paying, amountInr: e.target.value, error: '' })} aria-label="Amount received in rupees" />
+                        <span className="iv-hint">
+                          {settles > 0 ? <>Settles <b>{money(settles, cur)}</b> of this {cur} invoice</> : `Shown on the invoice in ${cur}`}
+                        </span>
+                      </div>
+                      <div className="iv-field">
+                        <label>Rate (₹ for 1 {cur}) *</label>
+                        <input type="number" min="0" step="any" className="iv-input" value={paying.fxRate} placeholder="e.g. 64.50"
+                          onChange={e => setPaying({ ...paying, fxRate: e.target.value, error: '' })} aria-label={`Rupees for 1 ${cur}`} />
+                        <span className="iv-hint">
+                          {Number(inv.fxRate) > 0 ? `Invoice rate ₹${inv.fxRate}` : 'The rate your bank converted at'}
+                          {Number(paying.amountInr) > 0 && round2(bal - (Number(paying.withheld) || 0)) > 0 && (
+                            <> · <button type="button" className="iv-link" onClick={() => {
+                              const due = round2(bal - (Number(paying.withheld) || 0))
+                              setPaying({ ...paying, fxRate: String(Math.round((Number(paying.amountInr) / due) * 10000) / 10000), error: '' })
+                            }}>This ₹ clears the balance</button></>
+                          )}
+                        </span>
+                      </div>
+                    </>) : (
                     <div className="iv-field">
                       <label>Amount received ({cur})</label>
                       <input type="number" min="0" step="any" className="iv-input" value={paying.amount} onChange={e => setPaying({ ...paying, amount: e.target.value, error: '' })} aria-label="Amount received" />
                     </div>
+                    )}
                     <div className="iv-field">
                       <label>TDS withheld ({cur})</label>
                       <input type="number" min="0" step="any" className="iv-input" value={paying.withheld} onChange={e => setPaying({ ...paying, withheld: e.target.value, error: '' })} aria-label="TDS withheld" />
@@ -2873,7 +2958,7 @@ const Invoices = () => {
                       : after < -0.009 ? `That is ${money(-after, cur)} more than the balance`
                       : '✓ This payment settles the invoice'}
                     {paying.date && <span style={{ color: '#64748b' }}> · {payTiming({ date: paying.date }, inv).text}</span>}
-                    {cur !== 'INR' && inv.fxRate > 0 && <span style={{ color: '#6b7280' }}> · ≈ {money((Number(paying.amount) || 0) * inv.fxRate, 'INR')}</span>}
+                    {inrPaid && settles > 0 && <span style={{ color: '#6b7280' }}> · ₹{round2(paying.amountInr).toLocaleString('en-IN')} ÷ ₹{payFx} = {money(settles, cur)}</span>}
                   </div>
                 </>) : (
                   <div className="iv-note ok">✓ Paid in full — last payment on {fmtDate(inv.paidDate)}. Remove a payment above to open the balance again.</div>

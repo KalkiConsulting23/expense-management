@@ -106,6 +106,16 @@ const readInrPay = (body) => {
   return { values };
 };
 
+// Exceptional monthly projects: fullPayDays (days that count as a full month), '' / 0 = normal monthly.
+// Returns { error } or { values } with only the field that was sent.
+const readFullPayDays = (body) => {
+  if (body.fullPayDays === undefined) return { values: {} };
+  if (body.fullPayDays === '' || body.fullPayDays === null) return { values: { fullPayDays: 0 } };
+  const n = Number(body.fullPayDays);
+  if (!Number.isInteger(n) || n < 0 || n > 31) return { error: 'Days for full pay must be a whole number from 1 to 31.' };
+  return { values: { fullPayDays: n } };
+};
+
 // Body staffRates [{ staffId, rate, cost? }] → valid, unique staff of this admin with a rate ≥ 0.
 // cost = what you pay them on this project (₹, same unit as the rate). Left out → their saved cost is kept.
 // Returns { error } or { values: [{ staffId, rate, cost? }] } in the order they were picked.
@@ -120,6 +130,12 @@ const readStaffRates = async (userId, list) => {
     const rate = raw === '' || raw === null || raw === undefined ? 0 : Number(raw);
     if (!Number.isFinite(rate) || rate < 0) return { error: 'Staff rates must be 0 or more.' };
     const entry = { staffId: id, rate: round2(rate) };
+    // Rate applies from this month ("YYYY-MM"); earlier months keep the rate they had
+    if (item.rateFrom !== undefined && item.rateFrom !== null && item.rateFrom !== '') {
+      const rf = String(item.rateFrom).slice(0, 7);
+      if (!YEAR_MONTH.test(rf)) return { error: 'Pick the month the new rate starts from.' };
+      entry.rateFrom = rf;
+    }
     // Billed from (optional): "YYYY-MM-DD", or '' / null = since the project started
     if (item.from !== undefined) {
       if (item.from === '' || item.from === null) entry.from = null;
@@ -146,6 +162,29 @@ const readStaffRates = async (userId, list) => {
 // joining a project that has already started is billed from today (a new project: from its start).
 // A date on or before the project's start is saved as null (= from the start).
 // Someone taken off is billed up to yesterday (to), so later months never bill them.
+// ─── Rate history ───
+// rates: [{ from: 'YYYY-MM' ('' = since the start), rate }] — the rate in a month = the latest change on or before it
+const sortRates = (list) => [...(list || [])].map(e => ({ from: String(e.from || ''), rate: round2(e.rate) }))
+  .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+const rateAt = (list, key) => { let hit = null; sortRates(list).forEach(e => { if (e.from <= key) hit = e; }); return hit ? hit.rate : null; };
+const thisMonthIST = () => { const t = new Date(Date.now() + 5.5 * 3600 * 1000); return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, '0')}`; };
+// A changed rate: from `rateFrom` (default: this month) onward; earlier months keep the old one
+const nextRates = (old, rate, rateFrom) => {
+  const hist = old && Array.isArray(old.rates) && old.rates.length ? sortRates(old.rates) : [];
+  if (!old) return { rate, rates: [] };
+  const base = hist.length ? hist : [{ from: '', rate: round2(old.rate) }];
+  const from = rateFrom || thisMonthIST();
+  const before = rateAt(base, from);
+  if (before !== null && round2(before) === round2(rate)) {
+    if (!rateFrom && round2(old.rate) === round2(rate)) return { rate: round2(old.rate), rates: hist }; // unchanged
+    if (rateFrom) return { rate: round2(sortRates(base).slice(-1)[0].rate), rates: hist };          // already that rate
+  }
+  const list = [...base.filter(e => e.from < from), { from, rate: round2(rate) }];
+  // Only one rate left from the start → no history needed
+  const clean = list.length === 1 && list[0].from === '' ? [] : list;
+  return { rate: round2(list[list.length - 1].rate), rates: clean };
+};
+
 const mergeStaffRates = (existing, incoming, opts = {}) => {
   const sent = new Set(incoming.map(r => r.staffId));
   const saved = new Map((existing || []).map(r => [String(r.staffId), r]));
@@ -157,8 +196,9 @@ const mergeStaffRates = (existing, incoming, opts = {}) => {
     const from = r.fromSent ? r.from
       : old ? (old.from || null)
       : opts.isNew || !start || today <= start ? null : today;
+    const rr = nextRates(old, r.rate, r.rateFrom);
     return {
-      staffId: r.staffId, rate: r.rate,
+      staffId: r.staffId, rate: rr.rate, rates: rr.rates,
       cost: r.cost !== undefined ? r.cost : (old ? Number(old.cost) || 0 : 0),
       active: true,
       from: fromStart(dayStart(from)),
@@ -169,7 +209,7 @@ const mergeStaffRates = (existing, incoming, opts = {}) => {
     const id = String(r.staffId);
     if (sent.has(id)) return;
     const to = r.to ? dayStart(r.to) : r.active !== false ? new Date(today.getTime() - DAY) : null;
-    merged.push({ staffId: id, rate: Number(r.rate) || 0, cost: Number(r.cost) || 0, active: false, from: r.from ? dayStart(r.from) : null, to });
+    merged.push({ staffId: id, rate: Number(r.rate) || 0, rates: sortRates(r.rates), cost: Number(r.cost) || 0, active: false, from: r.from ? dayStart(r.from) : null, to });
   });
   return merged;
 };
@@ -189,7 +229,7 @@ const teamTotals = (rates, projectType) => {
 // Plain copy of a project's saved rates
 const savedRates = (project) => (project.staffRates || []).map(r => ({
   staffId: String(r.staffId), rate: Number(r.rate) || 0, cost: Number(r.cost) || 0, active: r.active !== false,
-  from: r.from || null, to: r.to || null,
+  from: r.from || null, to: r.to || null, rates: sortRates(r.rates),
 }));
 
 // Work out the new team from a request body (staffRates, or the older assignedStaff list).
@@ -299,6 +339,10 @@ router.post('/add', async (req, res) => {
     if (tax.error) return res.status(400).json({ message: tax.error });
     const inr = readInrPay(req.body);
     if (inr.error) return res.status(400).json({ message: inr.error });
+    const fpd = readFullPayDays(req.body);
+    if (fpd.error) return res.status(400).json({ message: fpd.error });
+    // Only monthly projects can be exceptional
+    if (projectType !== 'monthly') fpd.values.fullPayDays = 0;
     // Paid in ₹ only for international projects
     if ((projectScope || 'domestic') !== 'international') { delete inr.values.receiveInInr; delete inr.values.inrPay; }
 
@@ -332,6 +376,7 @@ router.post('/add', async (req, res) => {
       ...team.values,
       ...tax.values,
       ...inr.values,
+      ...fpd.values,
       assignedStaff: staffIds,
       ...rateFields,
       // Customer to invoice (pre-selected when raising an invoice for this project)
@@ -444,6 +489,12 @@ const updateProject = async (req, res) => {
     const inr = readInrPay(body);
     if (inr.error) return res.status(400).json({ message: inr.error });
     Object.assign(setFields, inr.values);
+
+    // Exceptional monthly project: days that count as a full month
+    const fpd = readFullPayDays(body);
+    if (fpd.error) return res.status(400).json({ message: fpd.error });
+    Object.assign(setFields, fpd.values);
+    if ((setFields.projectType || current.projectType) !== 'monthly' && (Number(current.fullPayDays) > 0 || setFields.fullPayDays)) setFields.fullPayDays = 0;
 
     // Login time / late window / staff (same rules as the team popup)
     const team = readTeamFields(body);

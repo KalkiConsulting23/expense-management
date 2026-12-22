@@ -124,6 +124,17 @@ function workingDaysIn(year, monthIndex, holidaySet) {
   return n;
 }
 
+// A person's rate in a month: staffRates[].rates [{ from: 'YYYY-MM' ('' = since the start), rate }]
+// → the latest change on or before that month (no history = their one rate). E.g. Nov $100, Dec onward $200.
+const rateFor = (r, year, m0) => {
+  const list = ((r && r.rates) || []).filter(e => e && e.rate !== undefined && e.rate !== null)
+  if (!list.length) return Number(r && r.rate) || 0
+  const key = `${year}-${String(m0 + 1).padStart(2, '0')}`
+  let hit = null
+  ;[...list].sort((a, b) => (String(a.from || '') < String(b.from || '') ? -1 : 1)).forEach(e => { if (String(e.from || '') <= key) hit = e })
+  return Number((hit || list[0]).rate) || 0
+}
+
 // ─── When each person is billed on a project ───
 // staffRates[].from / .to (see models/project.js): someone added on 1 July is billed only from July.
 // Returns { from, to } as "YYYY-MM-DD" ('' = open: since the start / still on it)
@@ -181,12 +192,15 @@ function computeRow(p, monthIndex, year, att, over = {}) {
   const workingDays = att ? att.workingDays : 0;
 
   let rate = 0, hoursPerDay = HOURS_PER_DAY, gross = 0, fullMonth = false;
+  // Exceptional monthly project: this many days = a full month (fewer → rate × days ÷ these days)
+  const fullPayDays = type === 'monthly' && Number(p.fullPayDays) > 0 ? Number(p.fullPayDays) : 0;
   // Each person's line: { staffId, days, rate, amount } (projects with staff rates)
   let staffLines = null;
   const rateList = p.staffRates || [];
   if (rateList.length > 0) {
     // Everyone's own rate × their own days (people taken off the project keep their rate for past months)
-    const rateOf = new Map(rateList.map(r => [String(r.staffId), Number(r.rate) || 0]));
+    // Each person's rate for THIS month (rate changes apply from their month onward)
+    const rateOf = new Map(rateList.map(r => [String(r.staffId), rateFor(r, year, monthIndex)]));
     const costOf = new Map(rateList.map(r => [String(r.staffId), Number(r.cost) || 0])); // pay, in ₹
     // Days each person worked this month, counting only days they're billed for (from … to)
     const daysIn = (id) => {
@@ -204,20 +218,23 @@ function computeRow(p, monthIndex, year, att, over = {}) {
       const d = round2(daysIn(id));
       const r = rateOf.get(id) || 0;
       const per = (unit) => (type === 'monthly'
-        ? (workingDays > 0 ? unit * d / workingDays : 0)
+        ? (fullPayDays ? unit * Math.min(d, fullPayDays) / fullPayDays
+          : workingDays > 0 ? unit * d / workingDays : 0)
         : type === 'daily' ? unit * d : unit * hoursPerDay * d);
       const c = costOf.get(id) || 0;
       return { staffId: id, days: d, rate: r, amount: round2(per(r)), cost: c, costAmount: round2(per(c)) };
     });
     gross = staffLines.reduce((s, l) => s + l.amount, 0);
-    rate = round2(rateList.filter(r => ids.has(String(r.staffId))).reduce((s, r) => s + (Number(r.rate) || 0), 0));
+    rate = round2(rateList.filter(r => ids.has(String(r.staffId))).reduce((s, r) => s + rateFor(r, year, monthIndex), 0));
   } else if (type === 'monthly') {
     const expected = Number(p.expectedAmount) || 0;
     if (staffCount === 0) {
       gross = expected;                              // nobody to take attendance from → full amount
       fullMonth = true;
     } else {
-      gross = workingDays > 0 ? expected * days / (workingDays * staffCount) : 0;
+      gross = fullPayDays
+        ? expected * Math.min(days, fullPayDays * staffCount) / (fullPayDays * staffCount)
+        : workingDays > 0 ? expected * days / (workingDays * staffCount) : 0;
     }
   } else if (type === 'daily') {
     rate = numOr(bd.dailyRate, Number(p.defaultDailyRate) || 0);
@@ -247,8 +264,9 @@ function computeRow(p, monthIndex, year, att, over = {}) {
     gross = needsRate ? 0 : gross * fxRate;
   }
 
-  const gstOn = Boolean(p.gstApplicable);                 // domestic and international
-  const tdsPercent = Number(p.tdsPercent) || 0;           // set on the project, not per month
+  // GST and TDS apply to domestic projects only — international projects have neither
+  const gstOn = domestic && Boolean(p.gstApplicable);
+  const tdsPercent = domestic ? Number(p.tdsPercent) || 0 : 0;
   const gst = gstOn ? gross * GST_RATE : 0;
   const invoice = gross + gst;
   const tds = gross * tdsPercent / 100;
@@ -262,7 +280,7 @@ function computeRow(p, monthIndex, year, att, over = {}) {
     type, domestic, gstOn, rate, days, hoursPerDay, tdsPercent,
     foreign: foreign || inrMode, currency, fxRate, needsRate, grossForeign: grossForeign === null ? null : round2(grossForeign),
     inrMode, inrPay: payEntry ? payEntry.amount : null, inrPayFrom: payEntry ? payEntry.from : null,
-    loaded, staffCount, workingDays, fullMonth, staffLines,
+    loaded, staffCount, workingDays, fullMonth, staffLines, fullPayDays,
     gross: round2(gross), gst: round2(gst), invoice: round2(invoice),
     tds: round2(tds), toReceive: round2(toReceive), received: round2(received),
     deduction: hasReceived ? round2(toReceive - received) : null,
@@ -539,6 +557,8 @@ const PT_STYLES = `
   .team-rate-input.pay { background: #f0fdf4; border-color: #bbf7d0; color: #15803d; }
   @media (max-width: 520px) { .team-rate-name { flex-basis: 100%; } .team-rate-input { flex: 1; } .team-rate-input input { width: 100%; min-width: 0; } .team-rate-input .unit { display: none; } }
   .team-rate-input.from input { width: 122px; text-align: left; font-size: 12.5px; }
+  .team-rate-change { flex-basis: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 7px 10px; border-radius: 9px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 12px; }
+  .team-rate-change input { height: 28px; border: 1px solid #fcd34d; border-radius: 7px; background: #fff; font: inherit; font-size: 12px; padding: 0 6px; color: #0f172a; }
   .team-rate-input.pay:focus-within { border-color: #16a34a; box-shadow: 0 0 0 3px rgba(22,163,74,0.12); }
   .team-rate-margin { display: flex; justify-content: space-between; padding: 0 12px 9px; background: #f8fafc; font-size: 12.5px; color: #64748b; }
   .team-rate-margin b { font-variant-numeric: tabular-nums; }
@@ -559,6 +579,13 @@ const PT_STYLES = `
   .rv-warn { color: #d97706; }
   .rv-set { border: none; background: none; padding: 0; font: inherit; font-size: 12px; color: #4338ca; font-weight: 600; cursor: pointer; margin-top: 4px; }
   .rv-set:hover { text-decoration: underline; }
+  .rv-edit { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; font-weight: 600; color: #475569; }
+  .rv-minus { color: #94a3b8; margin-right: 1px; }
+  .rv-row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 6px; }
+  .rv-edit-btn { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border-radius: 7px; border: 1px solid #e2e8f0; background: #fff; color: #4338ca; font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+  .rv-edit-btn:hover:not(:disabled) { background: #eef2ff; border-color: #c7d2fe; }
+  .rv-edit-btn.save { color: #047857; }
+  .rv-edit-btn.save:hover { background: #ecfdf5; border-color: #a7f3d0; }
 
   /* Shadows */
   .team-badge.shadow { background: #f5f3ff; border-color: #ddd6fe; color: #6d28d9; }
@@ -626,6 +653,24 @@ const initialStaffCosts = (p) => {
   const out = {};
   (p.staffRates || []).filter(r => r.active !== false).forEach(r => { out[String(r.staffId)] = Number(r.cost) > 0 ? String(round2(r.cost)) : ''; });
   return out;
+};
+// The rate saved for someone on the project now (null = not on it yet) · "2026-12" for this month
+const savedRateOf = (p, id) => {
+  const r = ((p && p.staffRates) || []).find(x => String(x.staffId) === String(id) && x.active !== false);
+  return r ? Number(r.rate) || 0 : null;
+};
+const thisMonthKey = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 7);
+// "$100 to Nov 2026 · $200 from Dec 2026" for someone whose rate changed
+const rateHistoryText = (p, id, sym) => {
+  const r = ((p && p.staffRates) || []).find(x => String(x.staffId) === String(id));
+  const list = [...((r && r.rates) || [])].sort((a, b) => (String(a.from || '') < String(b.from || '') ? -1 : 1));
+  if (list.length < 2) return '';
+  return list.map((e, i) => {
+    const next = list[i + 1];
+    const amt = `${sym}${round2(e.rate).toLocaleString('en-IN')}`;
+    if (!e.from) return `${amt} to ${ymLabel(ymPrev(next.from))}`;
+    return next ? `${amt} ${ymLabel(e.from)}–${ymLabel(ymPrev(next.from))}` : `${amt} from ${ymLabel(e.from)}`;
+  }).join(' · ');
 };
 // ─── Shadows ───
 const isoDay = (d) => { if (!d) return ''; const x = new Date(d); return isNaN(x) ? '' : x.toISOString().slice(0, 10); };
@@ -709,6 +754,7 @@ const ProjectTable = () => {
   const [teamRates, setTeamRates] = useState({}); // staffId → rate text
   const [teamCosts, setTeamCosts] = useState({}); // staffId → pay text (₹, what you pay them on this project)
   const [teamFrom, setTeamFrom] = useState({});   // staffId → billed from "YYYY-MM-DD" ('' = since the project started)
+  const [teamRateFrom, setTeamRateFrom] = useState({}); // staffId → "YYYY-MM" a changed rate starts from (earlier months keep the old rate)
   const [teamSearch, setTeamSearch] = useState('');
   const [teamSaving, setTeamSaving] = useState(false);
   const [teamError, setTeamError] = useState('');
@@ -717,6 +763,10 @@ const ProjectTable = () => {
   // ─── PAY RECEIVED IN ₹ popup (international projects) ───
   // { p, on, list: [{ from: 'YYYY-MM', amount }], from, amount, saving, error }
   const [payEdit, setPayEdit] = useState(null);
+  // ─── REVENUE table edits: `${projectId}|${month}|${year}|billed|cost` → text being typed ───
+  const [rvDraft, setRvDraft] = useState({});
+  const [rvSaving, setRvSaving] = useState(null);
+  const [rvEditing, setRvEditing] = useState(null); // `${projectId}|${month}|${year}` of the row open for editing
 
   const showToast = (type, msg) => {
     setToast({ type, msg });
@@ -849,6 +899,7 @@ const ProjectTable = () => {
     setTeamRates(initialStaffRates(project));
     setTeamCosts(initialStaffCosts(project));
     setTeamFrom(Object.fromEntries((project.staffRates || []).filter(r => r.active !== false).map(r => [String(r.staffId), isoDay(r.from)])));
+    setTeamRateFrom({});
     const sh = runningShadows(project);
     setTeamShadows(sh);
     // Shadows aren't billed team members — keep them out of the rates list
@@ -911,7 +962,15 @@ const ProjectTable = () => {
         body: JSON.stringify({
           loginTime: teamLoginTime,
           lateWindowMinutes: teamLateWindow === '' ? 30 : Number(teamLateWindow) || 0,
-          staffRates: teamSelected.map(id => ({ staffId: id, rate: Number(teamRates[id]) || 0, cost: Number(teamCosts[id]) || 0, from: teamFrom[id] || null })),
+          staffRates: teamSelected.map(id => {
+            const saved = savedRateOf(teamProject, id);
+            const changed = saved !== null && round2(saved) !== round2(Number(teamRates[id]) || 0);
+            return {
+              staffId: id, rate: Number(teamRates[id]) || 0, cost: Number(teamCosts[id]) || 0, from: teamFrom[id] || null,
+              // A changed rate applies from the month picked (this month if none) — earlier months keep the old rate
+              ...(changed ? { rateFrom: teamRateFrom[id] || thisMonthKey() } : {}),
+            };
+          }),
           shadows: teamShadows.filter(x => teamSelected.includes(x.forStaffId) && !teamSelected.includes(x.staffId)),
         }),
       });
@@ -981,6 +1040,59 @@ const ProjectTable = () => {
       showToast('success', x.on ? `${x.p.projectName}: pay received in ₹ saved` : `${x.p.projectName}: billed in ${x.p.currency || 'its currency'} again`);
     } catch (err) {
       setPayEdit(cur => cur && { ...cur, saving: false, error: err.message });
+    }
+  };
+
+  // ─── REVENUE: change the billed amount / pay to staff for one project month ───
+  // One Edit button per row opens both amounts. values = { billed?: text, cost?: text } —
+  // billed → billedOverride · cost → staffCostOverride (₹). Empty text = back to the worked-out amount.
+  const rvRowKey = (p, month, year) => `${p._id}|${month}|${year}`;
+  const startRevenueEdit = (row, month, year) => {
+    const k = rvRowKey(row.p, month, year);
+    setRvDraft({ [`${k}|billed`]: String(round2(row.billed)), [`${k}|cost`]: String(round2(row.cost)) });
+    setRvEditing(k);
+  };
+  const cancelRevenueEdit = () => { setRvEditing(null); setRvDraft({}); };
+  const saveRevenue = async (p, month, year, values) => {
+    const k = rvRowKey(p, month, year);
+    const bd = findBreakdown(p, month, year) || {};
+    const metrics = {};
+    for (const [field, metricKey] of [['billed', 'billedOverride'], ['cost', 'staffCostOverride']]) {
+      if (values[field] === undefined) continue;
+      const text = String(values[field]).trim();
+      const value = text === '' ? null : Number(text);
+      if (value !== null && !(Number.isFinite(value) && value >= 0)) { showToast('error', 'Enter amounts of 0 or more'); return; }
+      const before = bd[metricKey] === undefined || bd[metricKey] === null ? null : round2(bd[metricKey]);
+      const next = value === null ? null : round2(value);
+      if (before !== next) metrics[metricKey] = next;
+    }
+    setRvEditing(cur => (cur === k ? null : cur));
+    setRvDraft({});
+    if (Object.keys(metrics).length === 0) return;
+    const monName = CAL_MONTHS[month];
+    const prev = projects;
+    setProjects(list => saveProjects(list.map(x => {
+      if (x._id !== p._id) return x;
+      const bds = [...(x.monthlyBreakdowns || [])];
+      const i = bds.findIndex(b => b.month === monName && Number(b.year) === year);
+      if (i > -1) bds[i] = { ...bds[i], ...metrics }; else bds.push({ month: monName, year, amt: 0, paid: 0, ...metrics });
+      return { ...x, monthlyBreakdowns: bds };
+    })));
+    setRvSaving(k);
+    try {
+      const res = await fetch(`${API_BASE}/project/sync-month/${p._id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ month: monName, year, metrics }),
+      });
+      if (!res.ok) throw new Error('Could not save');
+      syncedRef.current.delete(k); // let the month amounts save again if needed
+      showToast('success', `${p.projectName}: revenue for ${CAL_MONTHS[month]} ${year} saved`);
+    } catch (err) {
+      setProjects(saveProjects(prev));
+      showToast('error', `${p.projectName}: ${err.message}`);
+    } finally {
+      setRvSaving(null);
     }
   };
 
@@ -1273,9 +1385,17 @@ const ProjectTable = () => {
     const byProject = new Map();
     tables.forEach(t => t.rows.forEach(({ p, r }) => {
       const id = String(p._id);
-      const e = byProject.get(id) || { p, billed: 0, cost: 0, loaded: true, needsRate: false, noRates: false, missingPay: false, people: new Map() };
-      e.billed += r.gross;
-      e.cost += r.staffCost;
+      const e = byProject.get(id) || { p, billed: 0, cost: 0, autoBilled: 0, autoCost: 0, billedEdited: false, costEdited: false, loaded: true, needsRate: false, noRates: false, missingPay: false, people: new Map() };
+      // Amounts typed in this table win over the worked-out ones
+      const bd = findBreakdown(p, t.month, t.year) || {};
+      const hasB = bd.billedOverride !== undefined && bd.billedOverride !== null;
+      const hasC = bd.staffCostOverride !== undefined && bd.staffCostOverride !== null;
+      e.billed += hasB ? Number(bd.billedOverride) || 0 : r.gross;
+      e.cost += hasC ? Number(bd.staffCostOverride) || 0 : r.staffCost;
+      e.autoBilled += r.gross;
+      e.autoCost += r.staffCost;
+      if (hasB) e.billedEdited = true;
+      if (hasC) e.costEdited = true;
       if (!r.loaded) e.loaded = false;
       if (r.needsRate) e.needsRate = true;
       if (!r.staffLines) e.noRates = true;
@@ -1292,13 +1412,16 @@ const ProjectTable = () => {
       byProject.set(id, e);
     }));
     const rows = [...byProject.values()].map(e => ({
-      ...e, billed: round2(e.billed), cost: round2(e.cost), revenue: round2(e.billed - e.cost), people: [...e.people.values()],
+      ...e, billed: round2(e.billed), cost: round2(e.cost), autoBilled: round2(e.autoBilled), autoCost: round2(e.autoCost),
+      revenue: round2(e.billed - e.cost), people: [...e.people.values()],
     }));
     const billed = round2(rows.reduce((s, x) => s + x.billed, 0));
     const cost = round2(rows.reduce((s, x) => s + x.cost, 0));
     return { rows, billed, cost, revenue: round2(billed - cost) };
   })();
   const marginPct = (rev, billed) => (billed > 0 ? Math.round((rev / billed) * 1000) / 10 : null);
+  // Amounts in the Revenue table can be changed when one month is on screen
+  const rvEditable = view.startsWith('m-') && tables.length === 1;
 
   // ─── Yearly view: one row per month for one project (or all added up) ───
   const yearlyTitle = yearMode === 'fy' ? `FY ${fyLabel(yearlyYear)}` : `Jan–Dec ${yearlyYear}`;
@@ -1625,6 +1748,7 @@ const ProjectTable = () => {
                               <div className="pt-proj-line">
                                 <span className="pt-proj-name" title={p.projectName}>{p.projectName}</span>
                                 <span className="pt-type">{r.type}</span>
+                                {r.fullPayDays > 0 && <span className="pt-type" style={{ background: '#fffbeb', borderColor: '#fde68a', color: '#b45309' }} title={`Exceptional: ${r.fullPayDays} days = full month`}>{r.fullPayDays}d = full</span>}
                                 {!r.domestic && <span className="pt-type intl">Intl{r.foreign ? ` · ${r.currency}` : ''}{r.inrMode ? ' · paid in ₹' : ''}</span>}
                               </div>
                               {(inv || (p.assignedStaff || []).length > 0) && (
@@ -1687,7 +1811,9 @@ const ProjectTable = () => {
                               const money = (n) => (r.foreign ? fmtCur(n, r.currency) : fmt(n));
                               const who = staffList.find(s => String(s._id) === l.staffId);
                               const calc = r.type === 'monthly'
-                                ? `${money(l.rate)} × ${l.days} / ${r.workingDays}d`
+                                ? (r.fullPayDays
+                                    ? (l.days >= r.fullPayDays ? `${money(l.rate)} · ${l.days}d ≥ ${r.fullPayDays}d (full)` : `${money(l.rate)} × ${l.days} / ${r.fullPayDays}d`)
+                                    : `${money(l.rate)} × ${l.days} / ${r.workingDays}d`)
                                 : r.type === 'daily'
                                   ? `${l.days}d × ${money(l.rate)}`
                                   : `${l.days}d × ${r.hoursPerDay}h × ${money(l.rate)}`;
@@ -1766,7 +1892,10 @@ const ProjectTable = () => {
           <div className="pt-card-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span className="pt-period-pill">{Ico.cal} Project revenue • {viewTitle}</span>
-              <span className="pt-card-sub">Gross amount (before GST) − what you pay the staff</span>
+              <span className="pt-card-sub">
+                Gross amount (before GST) − what you pay the staff
+                {view.startsWith('m-') ? ' · click an amount to change it' : ' · pick a single month to change amounts'}
+              </span>
             </div>
             <div className="pt-select-wrap">
               <select className="pt-select small" value={typeFilter} onChange={e => setTypeFilter(e.target.value)} aria-label="Filter by project type">
@@ -1798,6 +1927,55 @@ const ProjectTable = () => {
               <tbody>
                 {revenue.rows.map(x => {
                   const pct = marginPct(x.revenue, x.billed);
+                  const rvMonth = rvEditable ? tables[0] : null;
+                  // Billed / Paid to Staff: plain amounts; the row's Edit button (left, by the project name) turns them into boxes
+                  const rowKey = rvMonth ? rvRowKey(x.p, rvMonth.month, rvMonth.year) : '';
+                  const rowEditing = Boolean(rvMonth) && rvEditing === rowKey;
+                  const rowSaving = Boolean(rvMonth) && rvSaving === rowKey;
+                  const saveRow = () => saveRevenue(x.p, rvMonth.month, rvMonth.year, {
+                    billed: rvDraft[`${rowKey}|billed`], cost: rvDraft[`${rowKey}|cost`],
+                  });
+                  const rvInput = (row, field, shown) => {
+                    if (!rowEditing) {
+                      const text = field === 'billed'
+                        ? (row.needsRate && !row.billedEdited ? <span style={{ color: '#d97706' }}>Set rate</span> : fmt(shown))
+                        : (shown > 0 ? `− ${fmt(shown)}` : <span className="c-muted">—</span>);
+                      return <div style={{ fontWeight: 600, opacity: rowSaving ? 0.55 : 1 }}>{text}</div>;
+                    }
+                    const key = `${rowKey}|${field}`;
+                    return (
+                      <span className="rv-edit">
+                        {field === 'cost' && <span className="rv-minus">−</span>}₹
+                        <input
+                          className="pt-inp wide"
+                          type="number" min="0" step="any"
+                          value={rvDraft[key] ?? ''}
+                          autoFocus={field === 'billed'}
+                          onFocus={e => e.target.select()}
+                          onChange={e => setRvDraft(d => ({ ...d, [key]: e.target.value }))}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') saveRow();
+                            if (e.key === 'Escape') { e.preventDefault(); cancelRevenueEdit(); }
+                          }}
+                          aria-label={`${field === 'billed' ? 'Billed' : 'Paid to staff'} — ${row.p.projectName}`}
+                          title="Clear the box to go back to the worked-out amount"
+                        />
+                      </span>
+                    );
+                  };
+                  // "Edited · worked out ₹X · Reset" under a changed amount
+                  const rvNote = (row, field, auto) => (
+                    <span className="rv-lines">
+                      <span className="rv-warn">
+                        Edited · worked out {fmt(auto)}
+                        {rvMonth && !rowEditing && (
+                          <> · <button type="button" className="rv-set" style={{ margin: 0 }} onClick={() => {
+                            saveRevenue(row.p, rvMonth.month, rvMonth.year, { [field]: '' });
+                          }}>Reset</button></>
+                        )}
+                      </span>
+                    </span>
+                  );
                   const nameOf = (id) => { const st = staffList.find(s => String(s._id) === id); return st ? staffName(st) : 'Staff'; };
                   return (
                     <tr key={x.p._id} className="pt-row">
@@ -1809,23 +1987,42 @@ const ProjectTable = () => {
                               <span className="pt-proj-name" title={x.p.projectName}>{x.p.projectName}</span>
                               <span className="pt-type">{(x.p.projectType || 'monthly').toLowerCase()}</span>
                             </div>
-                            {(x.noRates || x.missingPay) && (
-                              <button type="button" className="rv-set" onClick={() => openTeam(x.p)}>
-                                {x.noRates ? 'Set staff rates & pay →' : 'Set staff pay →'}
+                            <div className="rv-row-actions">
+                              {rvMonth && x.loaded && (rowEditing ? (
+                                <>
+                                  <button type="button" className="rv-edit-btn save" onClick={saveRow} disabled={rowSaving}>✓ Save</button>
+                                  <button type="button" className="rv-edit-btn" onClick={cancelRevenueEdit} disabled={rowSaving}>Cancel</button>
+                                </>
+                              ) : (
+                                <button type="button" className="rv-edit-btn" onClick={() => startRevenueEdit(x, rvMonth.month, rvMonth.year)}
+                                  disabled={rowSaving || (rvEditing !== null && rvEditing !== rowKey)}
+                                  title={`Edit billed and paid to staff for ${MONTH_FULL[rvMonth.month]} ${rvMonth.year}`}>
+                                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>
+                                  {rowSaving ? 'Saving…' : 'Edit'}
+                                </button>
+                              ))}
+                              <button type="button" className="rv-set" style={{ marginTop: 0 }} onClick={() => openTeam(x.p)}>
+                                {x.noRates ? 'Set staff rates & pay →' : x.missingPay ? 'Set staff pay →' : 'Edit staff rates & pay →'}
                               </button>
-                            )}
+                            </div>
                           </div>
                         </div>
                       </td>
                       <td>
-                        <div style={{ fontWeight: 600 }}>{!x.loaded ? '…' : x.needsRate ? <span style={{ color: '#d97706' }}>Set rate</span> : fmt(x.billed)}</div>
-                        {x.people.length > 0 && (
+                        {rvEditable && x.loaded
+                          ? rvInput(x, 'billed', x.billed)
+                          : <div style={{ fontWeight: 600 }}>{!x.loaded ? '…' : x.needsRate && !x.billedEdited ? <span style={{ color: '#d97706' }}>Set rate</span> : fmt(x.billed)}</div>}
+                        {x.billedEdited && rvNote(x, 'billed', x.autoBilled)}
+                        {!x.billedEdited && x.people.length > 0 && (
                           <span className="rv-lines">{x.people.map(l => <span key={l.staffId}>{nameOf(l.staffId)}: {fmt(l.billed)}</span>)}</span>
                         )}
                       </td>
                       <td>
-                        <div style={{ fontWeight: 600 }}>{!x.loaded ? '…' : x.cost > 0 ? `− ${fmt(x.cost)}` : <span className="c-muted">—</span>}</div>
-                        {x.people.length > 0 && (
+                        {rvEditable && x.loaded
+                          ? rvInput(x, 'cost', x.cost)
+                          : <div style={{ fontWeight: 600 }}>{!x.loaded ? '…' : x.cost > 0 ? `− ${fmt(x.cost)}` : <span className="c-muted">—</span>}</div>}
+                        {x.costEdited && rvNote(x, 'cost', x.autoCost)}
+                        {!x.costEdited && x.people.length > 0 && (
                           <span className="rv-lines">
                             {x.people.map(l => (
                               <span key={l.staffId} className={l.pay > 0 ? '' : 'rv-warn'}>
@@ -2073,9 +2270,15 @@ const ProjectTable = () => {
                   <div className="team-rates">
                     {selectedStaff.map(s => {
                       const id = String(s._id);
+                      const savedRate = savedRateOf(teamProject, id);
+                      const rateChanged = savedRate !== null && teamRates[id] !== undefined && teamRates[id] !== '' && round2(savedRate) !== round2(Number(teamRates[id]) || 0);
+                      const hist = rateHistoryText(teamProject, id, rateSymbol(teamProject));
                       return (
                         <div key={id} className="team-rate-row">
-                          <span className="team-rate-name">{staffName(s)}</span>
+                          <span className="team-rate-name">
+                            {staffName(s)}
+                            {hist && <span style={{ display: 'block', fontSize: 11, color: '#64748b', fontWeight: 400, whiteSpace: 'normal' }}>{hist}</span>}
+                          </span>
                           <span className="team-rate-input" title="Billing rate (what the customer pays for this person)">
                             <span>Bill {rateSymbol(teamProject)}</span>
                             <input
@@ -2111,6 +2314,20 @@ const ProjectTable = () => {
                             />
                           </span>
                           <button type="button" className="team-rate-x" aria-label={`Remove ${staffName(s)}`} onClick={() => toggleTeamStaff(id)} disabled={teamSaving}>×</button>
+                          {rateChanged && (
+                            <div className="team-rate-change">
+                              New rate {rateSymbol(teamProject)}{round2(Number(teamRates[id]) || 0).toLocaleString('en-IN')} from
+                              <input
+                                type="month"
+                                min={isoDay(teamProject.startDate).slice(0, 7) || undefined}
+                                value={teamRateFrom[id] || thisMonthKey()}
+                                onChange={e => setTeamRateFrom(f => ({ ...f, [id]: e.target.value }))}
+                                disabled={teamSaving}
+                                aria-label={`New rate starts from, ${staffName(s)}`}
+                              />
+                              <span>— months before keep {rateSymbol(teamProject)}{round2(savedRate).toLocaleString('en-IN')}</span>
+                            </div>
+                          )}
                         </div>
                       );
                     })}

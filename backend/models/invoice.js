@@ -35,6 +35,10 @@ const paymentSchema = new mongoose.Schema(
     amount: { type: Number, default: 0, min: 0 },     // received, in the invoice currency
     withheld: { type: Number, default: 0, min: 0 },   // TDS / amount withheld with this payment
     note: { type: String, trim: true, default: '' },  // e.g. "UTR 1234", "first part"
+    // Invoices in another currency (e.g. SGD) paid into your bank in ₹:
+    // amountInr = the ₹ you received · fxRate = ₹ per 1 unit it was converted at → amount = amountInr ÷ fxRate
+    amountInr: { type: Number, default: null, min: 0 },
+    fxRate: { type: Number, default: null, min: 0 },
   },
   { _id: true }
 )
@@ -149,7 +153,11 @@ const computeTotals = ({ items = [], gstRate = 0, supplyType = 'intra', exportUn
 const paymentsOf = (inv) => {
   const list = (inv && inv.payments) || []
   if (list.length) {
-    return list.map(p => ({ _id: p._id, date: p.date, amount: round2(p.amount), withheld: round2(p.withheld), note: p.note || '' }))
+    return list.map(p => ({
+      _id: p._id, date: p.date, amount: round2(p.amount), withheld: round2(p.withheld), note: p.note || '',
+      amountInr: p.amountInr === null || p.amountInr === undefined ? null : round2(p.amountInr),
+      fxRate: p.fxRate === null || p.fxRate === undefined ? null : Number(p.fxRate),
+    }))
   }
   const amount = round2(inv && inv.amountPaid), withheld = round2(inv && inv.amountWithheld)
   if (!(amount > 0 || withheld > 0)) return []

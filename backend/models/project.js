@@ -38,6 +38,13 @@ const projectSchema = new mongoose.Schema({
   // Billing period length in days (e.g. 30 = bill every 30 days).
   daysCycle: { type: Number, default: 30 },
 
+  // ─── Exceptional monthly projects ───
+  // fullPayDays = days that count as a full month (e.g. 20). Each person, each month:
+  //   days worked ≥ fullPayDays → the full monthly rate (21 or 22 days still = full rate)
+  //   fewer → rate × days ÷ fullPayDays   (₹20,000/month, 18 days → ₹18,000)
+  // 0 / not set = a normal monthly project (rate × days ÷ working days).
+  fullPayDays: { type: Number, default: 0, min: 0, max: 31 },
+
   // ─── Tax (domestic and international projects) ───
   // The rate / amount above is the base amount BEFORE GST.
   //   GST      = base × 18%            (when gstApplicable)
@@ -90,6 +97,15 @@ const projectSchema = new mongoose.Schema({
     // Someone added on 1 July is billed only from July (days before `from` are never billed).
     from:    { type: Date, default: null },
     to:      { type: Date, default: null },
+    // Rate changes by month: each rate applies from its month ("YYYY-MM") until the next change;
+    // from '' = since the start. Empty = the one `rate` above for every month.
+    // E.g. [{ from: '', rate: 100 }, { from: '2026-12', rate: 200 }] → Nov $100, Dec onward $200.
+    // `rate` above is always the latest rate.
+    rates: [{
+      _id: false,
+      from: { type: String, default: '' },
+      rate: { type: Number, default: 0, min: 0 },
+    }],
   }],
   // ─── Shadows ───
   // Someone who works on a project on behalf of a billed team member, e.g. Indra shadows Deepak on BV.
@@ -131,7 +147,11 @@ const projectSchema = new mongoose.Schema({
     baseAmount:        { type: Number },   // gross amount
     gstAmount:         { type: Number },
     tdsAmount:         { type: Number },
-    invoiceAmount:     { type: Number }
+    invoiceAmount:     { type: Number },
+    // Project revenue: amounts typed in the Project Tracker → Revenue table (₹, before GST).
+    // null / not set = worked out from rates × attendance. Only the Revenue table uses them.
+    billedOverride:    { type: Number, default: null },
+    staffCostOverride: { type: Number, default: null },
   }]
 }, { timestamps: true });
 
