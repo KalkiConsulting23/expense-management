@@ -152,6 +152,9 @@ const projectSchema = new mongoose.Schema({
     // null / not set = worked out from rates × attendance. Only the Revenue table uses them.
     billedOverride:    { type: Number, default: null },
     staffCostOverride: { type: Number, default: null },
+    // Working days typed in the Project Tracker for this month (e.g. 22 instead of 21).
+    // null = Mon–Fri minus holidays. Monthly rates are divided by this in the tracker and on invoices.
+    workingDaysOverride: { type: Number, default: null, min: 1, max: 31 },
   }]
 }, { timestamps: true });
 

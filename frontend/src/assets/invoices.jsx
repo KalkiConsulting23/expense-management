@@ -1441,7 +1441,10 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
 
   const r = row || {}
   const type = (project.projectType || 'monthly').toLowerCase()
-  const working = r.workingDays > 0 ? r.workingDays : workingDaysIn(year, month, monthData.holidays)
+  // Working days: the number set for this month in the Project Tracker, else Mon–Fri minus holidays
+  const calWorking = workingDaysIn(year, month, monthData.holidays)
+  const bdWd = ((project.monthlyBreakdowns || []).find(b => b.month === MONTH_FULL[month].slice(0, 3) && Number(b.year) === Number(year)) || {}).workingDaysOverride
+  const working = Number(bdWd) > 0 ? Number(bdWd) : r.workingDays > 0 ? r.workingDays : calWorking
   const hoursPerDay = r.hoursPerDay || 8
   const anyMarked = [...daysOf.values()].some(d => d > 0)
 
@@ -1463,7 +1466,7 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
   people.forEach(p => {
     const id = String(p.staffId)
     const span = spanById.get(id)
-    const partOfMonth = workingIn(span) < working
+    const partOfMonth = workingIn(span) < calWorking
     const rate = round2(rateFor(p, year, month)) // the rate for this month
     const days = round2(daysOf.get(id) || 0)
     const description = nameOf.get(id) || 'Staff'

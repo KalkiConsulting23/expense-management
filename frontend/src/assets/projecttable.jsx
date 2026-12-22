@@ -189,7 +189,10 @@ function computeRow(p, monthIndex, year, att, over = {}) {
   const staffIds = new Set([...(p.assignedStaff || []).map(String), ...stats.staff].filter(id => !shadowIds.has(id)));
   const staffCount = staffIds.size;
   const days = round2(stats.days);                  // person-days worked
-  const workingDays = att ? att.workingDays : 0;
+  // Working days: the number typed for this month (⋯ Edit under the gross amount), else Mon–Fri minus holidays
+  const autoWorkingDays = att ? att.workingDays : 0;
+  const wdOverride = Number(bd.workingDaysOverride) > 0 ? Number(bd.workingDaysOverride) : 0;
+  const workingDays = att ? (wdOverride || autoWorkingDays) : 0;
 
   let rate = 0, hoursPerDay = HOURS_PER_DAY, gross = 0, fullMonth = false;
   // Exceptional monthly project: this many days = a full month (fewer → rate × days ÷ these days)
@@ -280,7 +283,7 @@ function computeRow(p, monthIndex, year, att, over = {}) {
     type, domestic, gstOn, rate, days, hoursPerDay, tdsPercent,
     foreign: foreign || inrMode, currency, fxRate, needsRate, grossForeign: grossForeign === null ? null : round2(grossForeign),
     inrMode, inrPay: payEntry ? payEntry.amount : null, inrPayFrom: payEntry ? payEntry.from : null,
-    loaded, staffCount, workingDays, fullMonth, staffLines, fullPayDays,
+    loaded, staffCount, workingDays, autoWorkingDays, wdEdited: wdOverride > 0, fullMonth, staffLines, fullPayDays,
     gross: round2(gross), gst: round2(gst), invoice: round2(invoice),
     tds: round2(tds), toReceive: round2(toReceive), received: round2(received),
     deduction: hasReceived ? round2(toReceive - received) : null,
@@ -413,6 +416,13 @@ const PT_STYLES = `
   @media (hover: none) { .pt-row-actions { opacity: 1; } }
   .pt-gross { font-weight: 600; font-size: 14.5px; color: #0f172a; }
   .pt-gross-sub { display: block; font-size: 12px; color: #94a3b8; margin-top: 4px; }
+  .pt-wd { display: flex; align-items: center; justify-content: flex-end; gap: 5px; margin-top: 6px; font-size: 12px; color: #64748b; white-space: nowrap; }
+  .pt-wd b { color: #0f172a; }
+  .pt-wd-auto { color: #b45309; }
+  .pt-wd .pt-inp { width: 54px; height: 28px; }
+  .pt-wd-btn { height: 24px; padding: 0 7px; border-radius: 7px; border: 1px solid #e2e8f0; background: #fff; color: #4338ca; font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+  .pt-wd-btn:hover:not(:disabled) { background: #eef2ff; border-color: #c7d2fe; }
+  .pt-wd-btn.save { color: #047857; }
   .pt-gross-edit { display: inline-flex; align-items: center; gap: 4px; justify-content: flex-end; margin-top: 6px; font-size: 12px; color: #64748b; }
   .pt-inp {
     width: 64px; height: 32px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff;
@@ -766,7 +776,10 @@ const ProjectTable = () => {
   // ─── REVENUE table edits: `${projectId}|${month}|${year}|billed|cost` → text being typed ───
   const [rvDraft, setRvDraft] = useState({});
   const [rvSaving, setRvSaving] = useState(null);
-  const [rvEditing, setRvEditing] = useState(null); // `${projectId}|${month}|${year}` of the row open for editing
+  const [rvEditing, setRvEditing] = useState(null);
+  // Working days being edited for one project month: { key: `${projectId}|${month}|${year}`, value }
+  const [wdEdit, setWdEdit] = useState(null);
+  const [wdSaving, setWdSaving] = useState(null); // `${projectId}|${month}|${year}` of the row open for editing
 
   const showToast = (type, msg) => {
     setToast({ type, msg });
@@ -1093,6 +1106,44 @@ const ProjectTable = () => {
       showToast('error', `${p.projectName}: ${err.message}`);
     } finally {
       setRvSaving(null);
+    }
+  };
+
+  // ─── WORKING DAYS for one project month (monthly rates are divided by this) ───
+  // value '' = back to Mon–Fri minus holidays
+  const saveWorkingDays = async (p, month, year, value) => {
+    const k = `${p._id}|${month}|${year}`;
+    const text = String(value ?? '').trim();
+    const n = text === '' ? null : Number(text);
+    if (n !== null && !(Number.isInteger(n) && n >= 1 && n <= 31)) { showToast('error', 'Working days must be a whole number from 1 to 31'); return; }
+    setWdEdit(null);
+    const bd = findBreakdown(p, month, year) || {};
+    const before = Number(bd.workingDaysOverride) > 0 ? Number(bd.workingDaysOverride) : null;
+    if (before === n) return;
+    const monName = CAL_MONTHS[month];
+    const prev = projects;
+    setProjects(list => saveProjects(list.map(x => {
+      if (x._id !== p._id) return x;
+      const bds = [...(x.monthlyBreakdowns || [])];
+      const i = bds.findIndex(b => b.month === monName && Number(b.year) === year);
+      if (i > -1) bds[i] = { ...bds[i], workingDaysOverride: n }; else bds.push({ month: monName, year, amt: 0, paid: 0, workingDaysOverride: n });
+      return { ...x, monthlyBreakdowns: bds };
+    })));
+    setWdSaving(k);
+    try {
+      const res = await fetch(`${API_BASE}/project/sync-month/${p._id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ month: monName, year, metrics: { workingDaysOverride: n } }),
+      });
+      if (!res.ok) throw new Error('Could not save');
+      syncedRef.current.delete(k); // the month's amounts are saved again with the new days
+      showToast('success', n === null ? `${p.projectName}: working days back to the calendar` : `${p.projectName}: ${n} working days for ${CAL_MONTHS[month]} ${year}`);
+    } catch (err) {
+      setProjects(saveProjects(prev));
+      showToast('error', `${p.projectName}: ${err.message}`);
+    } finally {
+      setWdSaving(null);
     }
   };
 
@@ -1846,6 +1897,31 @@ const ProjectTable = () => {
                           })()}
                         </span>
                         )}
+                        {r.loaded && r.type === 'monthly' && !r.fullPayDays && !r.inrMode && !r.fullMonth && (() => {
+                          const k = `${p._id}|${t.month}|${t.year}`;
+                          if (wdEdit && wdEdit.key === k) return (
+                            <span className="pt-wd edit">
+                              ÷
+                              <input className="pt-inp" type="number" min="1" max="31" step="1" autoFocus value={wdEdit.value}
+                                onFocus={e => e.target.select()}
+                                onChange={e => setWdEdit({ key: k, value: e.target.value })}
+                                onKeyDown={e => { if (e.key === 'Enter') saveWorkingDays(p, t.month, t.year, wdEdit.value); if (e.key === 'Escape') setWdEdit(null); }}
+                                aria-label={`Working days, ${MONTH_FULL[t.month]} ${t.year}`} />
+                              working days
+                              <button type="button" className="pt-wd-btn save" onClick={() => saveWorkingDays(p, t.month, t.year, wdEdit.value)}>✓</button>
+                              <button type="button" className="pt-wd-btn" onClick={() => setWdEdit(null)}>✕</button>
+                            </span>
+                          );
+                          return (
+                            <span className="pt-wd" style={wdSaving === k ? { opacity: 0.55 } : undefined}>
+                              ÷ <b>{r.workingDays}</b> working days{r.wdEdited && <span className="pt-wd-auto"> (calendar {r.autoWorkingDays})</span>}
+                              <button type="button" className="pt-wd-btn" onClick={() => setWdEdit({ key: k, value: String(r.workingDays) })} disabled={wdSaving === k}
+                                title={`Change the working days for ${MONTH_FULL[t.month]} ${t.year} — rates are divided by this, and invoices follow`}>✎ Edit</button>
+                              {r.wdEdited && <button type="button" className="pt-wd-btn" onClick={() => saveWorkingDays(p, t.month, t.year, '')} disabled={wdSaving === k}
+                                title={`Back to ${r.autoWorkingDays} (Mon–Fri minus holidays)`}>Reset</button>}
+                            </span>
+                          );
+                        })()}
                         {r.foreign && (
                           <span className="pt-gross-edit" title={r.inrMode ? `Rate used to show the ₹ pay in ${r.currency} for ${MONTH_FULL[t.month]} ${t.year}` : `Exchange rate for ${MONTH_FULL[t.month]} ${t.year}`}>
                             × ₹{cellInput(p, t.month, t.year, 'fxRate', r.fxRate > 0 ? r.fxRate : '', { placeholder: 'rate', label: `₹ per 1 ${r.currency}` })} / {r.currency}

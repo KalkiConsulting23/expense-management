@@ -348,6 +348,8 @@ const linesForMonth = async (userId, project, year, month, sac, cache = makeRunC
   for (let d = 1; d <= last; d++) if (!isWeekend(year, month, d) && !hol.has(d)) working++
   const type = String(project.projectType || 'monthly').toLowerCase()
   const fx = (project.monthlyBreakdowns || []).find(b => b.month === CAL_MONTHS[month] && Number(b.year) === year)
+  // Working days changed for this month in the Project Tracker → monthly rates are divided by that
+  if (fx && Number(fx.workingDaysOverride) > 0) working = Number(fx.workingDaysOverride)
   const rates = (project.staffRates || []).map(r => ({
     staffId: String(r.staffId), rate: rateFor(r, year, month), active: r.active !== false, // rate for this month
     span: { from: isoOf(r.from), to: isoOf(r.to) },
