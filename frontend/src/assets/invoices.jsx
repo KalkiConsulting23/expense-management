@@ -22,6 +22,11 @@ const todayISO = () => {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
+// Days from the invoice date to the due date: the project's days cycle (Project Master),
+// else the company's payment terms, else 15
+const termDaysFor = (project, company) => (Number(project && project.daysCycle) > 0
+  ? Number(project.daysCycle)
+  : (company && company.paymentTermsDays) ?? 15)
 const addDaysISO = (iso, days) => {
   const [y, m, d] = iso.split('-').map(Number)
   const dt = new Date(Date.UTC(y, m - 1, d + (Number(days) || 0)))
@@ -1587,7 +1592,7 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
               companyId: company ? company._id : '',
               customerId: customerOk ? f.customerId : '',
               invoiceDate,
-              dueDate: company ? addDaysISO(invoiceDate, company.paymentTermsDays ?? 15) : f.dueDate,
+              dueDate: company ? addDaysISO(invoiceDate, termDaysFor(project, company)) : f.dueDate,
               items: staffLines || itemsFromProject(project, month, year, row, company?.defaultSac || '998311'),
               notes: company?.notes || '',
               template: f.template || company?.invoiceTemplate || 'gst',
@@ -1641,7 +1646,7 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
     const c = companies.find(x => x._id === id)
     setForm(f => ({
       ...f, companyId: id,
-      dueDate: c ? addDaysISO(f.invoiceDate, c.paymentTermsDays ?? 15) : f.dueDate,
+      dueDate: c ? addDaysISO(f.invoiceDate, termDaysFor(project, c)) : f.dueDate,
       notes: f.notes || c?.notes || '',
       template: c?.invoiceTemplate || f.template || 'gst',
     }))
@@ -1858,7 +1863,7 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
                   </div>
                   <div className="iv-field">
                     <label>Invoice date</label>
-                    <input type="date" className="iv-input" value={form.invoiceDate} onChange={e => { const v = e.target.value; setForm(f => ({ ...f, invoiceDate: v, dueDate: company ? addDaysISO(v, company.paymentTermsDays ?? 15) : f.dueDate })) }} disabled={saving} />
+                    <input type="date" className="iv-input" value={form.invoiceDate} onChange={e => { const v = e.target.value; setForm(f => ({ ...f, invoiceDate: v, dueDate: company ? addDaysISO(v, termDaysFor(project, company)) : f.dueDate })) }} disabled={saving} />
                   </div>
                   <div className="iv-field">
                     <label>Due date</label>
@@ -2037,6 +2042,8 @@ const Invoices = () => {
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  // ─── Delete several at once: ids ticked in the list ───
+  const [selected, setSelected] = useState(() => new Set())
   const [customerFilter, setCustomerFilter] = useState('all') // 'all' or a customer id
   const [monthFilter, setMonthFilter] = useState('all') // 'all' or "2026-8" (year-month, month 0-based)
   const [editing, setEditing] = useState(null)
@@ -2183,6 +2190,16 @@ const Invoices = () => {
       statusOk(inv) &&
       (!q || [inv.invoiceNumber, inv.buyer?.legalName, inv.buyer?.gstin, projectName(inv)].filter(Boolean).join(' ').toLowerCase().includes(q)))
   }, [scoped, search, statusFilter, projects]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Only invoices on screen stay ticked (changing a filter drops the rest)
+  useEffect(() => {
+    setSelected(sel => {
+      if (!sel.size) return sel
+      const on = new Set(shown.map(inv => inv._id))
+      const n = new Set([...sel].filter(id => on.has(id)))
+      return n.size === sel.size ? sel : n
+    })
+  }, [shown])
+  const selectedList = shown.filter(inv => selected.has(inv._id))
 
   // Banner figures follow the customer filter
   const totalsByCur = useMemo(() => {
@@ -2347,6 +2364,40 @@ const Invoices = () => {
       showToast('success', `Confirmed as ${data.invoiceNumber}`)
     } catch (err) { showToast('error', err.message) } finally { setBusy('') }
   }
+  // Tick / untick one invoice, or every invoice the filters show
+  const toggleSelect = (id) => setSelected(sel => { const n = new Set(sel); if (n.has(id)) n.delete(id); else n.add(id); return n })
+  const toggleSelectAll = (list) => setSelected(sel => {
+    const allOn = list.length > 0 && list.every(inv => sel.has(inv._id))
+    const n = new Set(sel)
+    list.forEach(inv => { if (allOn) n.delete(inv._id); else n.add(inv._id) })
+    return n
+  })
+  const removeMany = async (list) => {
+    if (!list.length) return
+    setBusy('bulk')
+    const ids = list.map(inv => inv._id)
+    try {
+      let gone = []
+      const res = await fetch(`${API_BASE}/invoices/delete-many`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok) gone = (data.ids || ids).map(String)
+      else if (res.status === 404 && !data.error) {
+        // Server without the bulk route yet → one at a time
+        for (const id of ids) {
+          const r = await fetch(`${API_BASE}/invoices/delete/${id}`, { method: 'DELETE' })
+          if (r.ok) gone.push(id)
+        }
+      } else throw new Error(data.error || 'Could not delete')
+      const goneSet = new Set(gone)
+      setInvoices(all => all.filter(x => !goneSet.has(String(x._id))))
+      setSelected(new Set())
+      if (list.some(inv => inv.projectId && (Number(inv.amountPaid) > 0 || paymentsOf(inv).length))) forgetProjectCache()
+      showToast(gone.length === ids.length ? 'success' : 'error',
+        gone.length === ids.length ? `${gone.length} invoice${gone.length !== 1 ? 's' : ''} deleted` : `${gone.length} of ${ids.length} deleted — try the rest again`)
+    } catch (err) { showToast('error', err.message) } finally { setBusy(''); setConfirm(null) }
+  }
   const remove = async (inv) => {
     setBusy(inv._id)
     try {
@@ -2365,6 +2416,11 @@ const Invoices = () => {
         .ivp-crumb { font-size: 12px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; color: #4f46e5; }
         .ivp-title { font-size: clamp(26px, 2.4vw, 32px); font-weight: 800; color: #0f172a; margin: 6px 0 0; letter-spacing: -0.7px; }
         .ivp-sub { font-size: 14.5px; color: #64748b; margin: 6px 0 0; }
+        .ivp-bulk { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid #f1f5f9; background: #f8fafc; font-size: 13px; color: #0f172a; }
+        .ivp-bulk.on { background: #fef2f2; border-bottom-color: #fecaca; }
+        .ivp-check { width: 38px; text-align: center !important; padding-left: 14px !important; padding-right: 4px !important; }
+        .ivp-check input { width: 16px; height: 16px; accent-color: #4338ca; cursor: pointer; }
+        .ivp-table tr.picked td { background: #eef2ff; }
         .ivp-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 22px; }
 
         .ivp-kpi {
@@ -2645,14 +2701,39 @@ const Invoices = () => {
           : shown.length === 0 ? <div className="ivp-empty">No invoices match. <button className="iv-link" onClick={() => { setSearch(''); setStatusFilter('all'); setCustomerFilter('all'); setMonthFilter('all') }}>Clear filters</button></div>
           : (
             <>
+              <div className={`ivp-bulk${selectedList.length ? ' on' : ''}`}>
+                {selectedList.length ? (<>
+                  <b>{selectedList.length} selected</b>
+                  <span className="ivp-small" style={{ marginRight: 'auto' }}>
+                    {selectedList.length < shown.length
+                      ? <button className="iv-link" onClick={() => setSelected(new Set(shown.map(x => x._id)))}>Select all {shown.length} shown</button>
+                      : 'Every invoice the filters show'}
+                  </span>
+                  <button className="iv-btn sm" onClick={() => setSelected(new Set())} disabled={busy === 'bulk'}>Clear</button>
+                  <button className="iv-btn sm danger" onClick={() => setConfirm({ type: 'bulk', invoices: selectedList })} disabled={busy === 'bulk'}>
+                    {busy === 'bulk' ? 'Deleting…' : `Delete ${selectedList.length} invoice${selectedList.length !== 1 ? 's' : ''}`}
+                  </button>
+                </>) : (
+                  <span className="ivp-small">Tick invoices to delete several at once — filter first, then tick the box in the header to select everything shown.</span>
+                )}
+              </div>
               <div className="ivp-scroll">
                 <table className="ivp-table">
-                  <thead><tr><th>Invoice</th><th>Customer</th><th>Project / Period</th><th style={{ textAlign: 'right' }}>Total</th><th>Status</th><th style={{ textAlign: 'right' }}>Actions</th></tr></thead>
+                  <thead><tr><th className="ivp-check">
+                    <input type="checkbox" aria-label="Select every invoice shown"
+                      checked={shown.length > 0 && shown.every(inv => selected.has(inv._id))}
+                      ref={el => { if (el) el.indeterminate = selectedList.length > 0 && selectedList.length < shown.length }}
+                      onChange={() => toggleSelectAll(shown)} />
+                  </th><th>Invoice</th><th>Customer</th><th>Project / Period</th><th style={{ textAlign: 'right' }}>Total</th><th>Status</th><th style={{ textAlign: 'right' }}>Actions</th></tr></thead>
                   <tbody>
                     {shown.map(inv => {
                       const overdue = isOverdue(inv)
                       return (
-                        <tr key={inv._id} className={inv.status}>
+                        <tr key={inv._id} className={`${inv.status}${selected.has(inv._id) ? ' picked' : ''}`}>
+                          <td className="ivp-check">
+                            <input type="checkbox" checked={selected.has(inv._id)} onChange={() => toggleSelect(inv._id)}
+                              aria-label={`Select ${inv.status === 'draft' ? 'draft' : inv.invoiceNumber}`} />
+                          </td>
                           <td>
                             <div className="ivp-inv">{inv.status === 'draft' ? <span style={{ color: '#7c3aed' }}>Draft</span> : inv.invoiceNumber}</div>
                             <span className="ivp-small">{fmtDate(inv.invoiceDate)}{inv.dueDate ? ` • due ${fmtDate(inv.dueDate)}` : ''}</span>
@@ -2980,9 +3061,22 @@ const Invoices = () => {
       {confirm && (
         <div className="iv-overlay" onMouseDown={e => { if (e.target === e.currentTarget) setConfirm(null) }}>
           <div className="iv-modal" style={{ maxWidth: 420 }}>
-            <div className="iv-mhead"><div className="iv-mtitle">{confirm.type === 'cancel' ? 'Cancel invoice?' : 'Delete invoice?'}</div></div>
+            <div className="iv-mhead"><div className="iv-mtitle">{confirm.type === 'cancel' ? 'Cancel invoice?' : confirm.type === 'bulk' ? `Delete ${confirm.invoices.length} invoice${confirm.invoices.length !== 1 ? 's' : ''}?` : 'Delete invoice?'}</div></div>
             <div className="iv-mbody" style={{ paddingTop: 14, fontSize: 13.5, color: '#4b5563', lineHeight: 1.55 }}>
-              {confirm.type === 'cancel'
+              {confirm.type === 'bulk' ? (() => {
+                const list = confirm.invoices
+                const n = (fn) => list.filter(fn).length
+                const issued = n(x => x.status === 'issued'), paid = n(x => x.status === 'paid'), drafts = n(x => x.status === 'draft'), cancelled = n(x => x.status === 'cancelled')
+                const names = list.slice(0, 6).map(x => x.status === 'draft' ? `Draft (${projectName(x) || x.buyer?.legalName || ''})` : x.invoiceNumber)
+                return <>
+                  These invoices will be deleted permanently. This can't be undone.
+                  <div style={{ margin: '10px 0', padding: '8px 11px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 9, fontSize: 12.5 }}>
+                    {names.join(', ')}{list.length > 6 ? ` and ${list.length - 6} more` : ''}
+                    <div style={{ marginTop: 4, color: '#64748b' }}>{[drafts && `${drafts} draft`, issued && `${issued} unpaid`, paid && `${paid} paid`, cancelled && `${cancelled} cancelled`].filter(Boolean).join(' · ')}</div>
+                  </div>
+                  {(issued > 0 || paid > 0) && <div style={{ color: '#b91c1c' }}>{issued + paid} of them {issued + paid === 1 ? 'is' : 'are'} issued — their numbers are gone for good{paid > 0 ? ', and payments recorded on them come off the Project Tracker’s Received' : ''}. To keep a record, cancel instead.</div>}
+                </>
+              })() : confirm.type === 'cancel'
                 ? <><b style={{ color: '#18181b' }}>{confirm.invoice.invoiceNumber}</b> will be marked cancelled (it stays in the list and its number is not reused). The project month can then be invoiced again.</>
                 : <><b style={{ color: '#18181b' }}>{confirm.invoice.invoiceNumber}</b> will be deleted permanently. This can't be undone.</>}
             </div>
@@ -2991,8 +3085,9 @@ const Invoices = () => {
               <div style={{ display: 'flex', gap: 8 }}>
                 <button className="iv-btn" onClick={() => setConfirm(null)}>Keep it</button>
                 <button className="iv-btn primary" style={{ background: '#dc2626', borderColor: '#dc2626' }}
-                  onClick={() => (confirm.type === 'cancel' ? setStatus(confirm.invoice, 'cancelled') : remove(confirm.invoice))}>
-                  {confirm.type === 'cancel' ? 'Cancel invoice' : 'Delete'}
+                  disabled={busy === 'bulk'}
+                  onClick={() => (confirm.type === 'cancel' ? setStatus(confirm.invoice, 'cancelled') : confirm.type === 'bulk' ? removeMany(confirm.invoices) : remove(confirm.invoice))}>
+                  {confirm.type === 'cancel' ? 'Cancel invoice' : confirm.type === 'bulk' ? (busy === 'bulk' ? 'Deleting…' : `Delete ${confirm.invoices.length}`) : 'Delete'}
                 </button>
               </div>
             </div>

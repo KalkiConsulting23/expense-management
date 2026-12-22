@@ -236,6 +236,11 @@ const DRAFT_PREFIX = 'DRAFT-'
 const isDraftNumber = (n) => String(n || '').startsWith(DRAFT_PREFIX)
 const draftNumber = (projectId, year, month) => `${DRAFT_PREFIX}${year}${String(month + 1).padStart(2, '0')}-${String(projectId).slice(-6)}`
 const lastDayIso = (year, month) => `${year}-${String(month + 1).padStart(2, '0')}-${String(new Date(Date.UTC(year, month + 1, 0)).getUTCDate()).padStart(2, '0')}`
+// Days from the invoice date to the due date: the project's days cycle (Project Master),
+// else the company's payment terms, else 15
+const termDaysFor = (project, company) => (Number(project && project.daysCycle) > 0
+  ? Number(project.daysCycle)
+  : (company && company.paymentTermsDays) ?? 15)
 const addDaysIso = (iso, days) => {
   const [y, m, d] = iso.split('-').map(Number)
   return new Date(Date.UTC(y, m - 1, d + (Number(days) || 0))).toISOString().slice(0, 10)
@@ -477,10 +482,12 @@ const runAutoRaise = async (userId) => {
           const same = !taxFix && JSON.stringify(totals.items) === JSON.stringify((d.items || []).map(it => ({ description: it.description, sac: it.sac, qty: it.qty, unit: it.unit, rate: it.rate, amount: it.amount })))
           // Dated the first working day of the next month (older drafts were dated the month's last day)
           const invoiceDate = await firstWorkingDayAfter(userId, Number(d.year), Number(d.month), cache)
-          const dated = d.invoiceDate === invoiceDate
-          if (same && dated && d.autoLines === true) continue
           const co = companies.find(c => String(c._id) === String(d.companyId))
-          const dates = dated ? {} : { invoiceDate, dueDate: addDaysIso(invoiceDate, (co && co.paymentTermsDays) ?? 15) }
+          // Due date follows the project's days cycle (changed in Project Master → drafts follow)
+          const dueDate = addDaysIso(invoiceDate, termDaysFor(project, co))
+          const dated = d.invoiceDate === invoiceDate && d.dueDate === dueDate
+          if (same && dated && d.autoLines === true) continue
+          const dates = dated ? {} : { invoiceDate, dueDate }
           await Invoice.updateOne({ _id: d._id, userId, status: 'draft' }, { $set: { ...totals, ...dates, autoLines: true, ...(intlDraft ? { gstRate: 0, tdsPercent: 0 } : {}) } })
           updated++
         } catch (err) {
@@ -508,7 +515,7 @@ const runAutoRaise = async (userId) => {
         const intl = project.projectScope === 'international'
         const { error, values } = await readInvoice(userId, {
           companyId: String(company._id), customerId: String(project.customerId), projectId: String(project._id), month, year,
-          invoiceDate, dueDate: addDaysIso(invoiceDate, company.paymentTermsDays ?? 15),
+          invoiceDate, dueDate: addDaysIso(invoiceDate, termDaysFor(project, company)),
           currency: foreign ? (project.currency || 'USD') : 'INR',
           fxRate: foreign ? (Number(bd && bd.fxRate) || Number(project.defaultFxRate) || 0) : 1,
           // International projects: no GST, no TDS
@@ -863,6 +870,26 @@ router.post('/auto-raise', async (req, res) => {
 })
 
 // ─── DELETE /api/invoices/delete/:id ───
+// ─── DELETE MANY ───
+// Body: { ids: [invoiceId, ...] } (up to 500). Deletes this admin's invoices with those ids.
+// Money already recorded on them comes off the project's "Received" for that month (as if cancelled).
+router.post('/delete-many', async (req, res) => {
+  try {
+    const { userId } = getAuth(req)
+    const ids = [...new Set((Array.isArray(req.body && req.body.ids) ? req.body.ids : []).map(String).filter(isValidId))]
+    if (!ids.length) return res.status(400).json({ error: 'Pick the invoices to delete' })
+    if (ids.length > 500) return res.status(400).json({ error: 'Delete up to 500 invoices at a time' })
+    const found = await Invoice.find({ _id: { $in: ids }, userId })
+    for (const inv of found) {
+      if (receivedInr(inv) > 0) await syncProjectReceived(userId, { ...inv.toObject(), status: 'cancelled' }, inv.toObject())
+    }
+    const result = await Invoice.deleteMany({ _id: { $in: found.map(x => x._id) }, userId })
+    res.json({ message: 'Invoices deleted', deleted: result.deletedCount || 0, ids: found.map(x => String(x._id)) })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
 router.delete('/delete/:id', async (req, res) => {
   try {
     const { userId } = getAuth(req)
