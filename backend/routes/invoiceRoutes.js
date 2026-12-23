@@ -809,12 +809,19 @@ router.post('/payment/:id', async (req, res) => {
     const foreign = current.currency && current.currency !== 'INR'
     if (foreign && req.body.amountInr !== undefined && req.body.amountInr !== null && req.body.amountInr !== '') {
       const inr = Number(req.body.amountInr)
-      const rate = Number(req.body.fxRate) > 0 ? Number(req.body.fxRate) : Number(current.fxRate) || 0
       if (!Number.isFinite(inr) || inr < 0) return res.status(400).json({ error: 'Enter the amount received in ₹' })
-      if (!(rate > 0)) return res.status(400).json({ error: `Enter the rate (₹ for 1 ${current.currency})` })
+      if (amount > 0) {
+        // Amount covered sent (e.g. $2,000) → actual rate = ₹ received ÷ that (₹1,80,000 ÷ 2,000 = ₹90)
+        extra.fxRate = Math.round((inr / amount) * 10000) / 10000
+      } else {
+        const rate = Number(req.body.fxRate) > 0 ? Number(req.body.fxRate) : Number(current.fxRate) || 0
+        if (!(rate > 0)) return res.status(400).json({ error: `Enter the ${current.currency} amount this payment covers` })
+        extra.fxRate = Math.round(rate * 10000) / 10000
+        amount = round2(inr / rate)
+      }
       extra.amountInr = round2(inr)
-      extra.fxRate = Math.round(rate * 10000) / 10000
-      amount = round2(inr / rate)
+      // Expected rate for the month (Project Tracker), kept to show expected vs actual
+      if (Number(req.body.expectedFxRate) > 0) extra.expectedFxRate = Math.round(Number(req.body.expectedFxRate) * 10000) / 10000
     }
     if (!(amount > 0 || withheld > 0)) return res.status(400).json({ error: 'Enter the amount received' })
     const before = current.toObject()

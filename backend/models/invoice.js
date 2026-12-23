@@ -39,6 +39,9 @@ const paymentSchema = new mongoose.Schema(
     // amountInr = the ₹ you received · fxRate = ₹ per 1 unit it was converted at → amount = amountInr ÷ fxRate
     amountInr: { type: Number, default: null, min: 0 },
     fxRate: { type: Number, default: null, min: 0 },
+    // The rate expected for that month (Project Tracker) → expected ₹ = amount × expectedFxRate.
+    // fxRate above is the actual rate: ₹ received ÷ amount.
+    expectedFxRate: { type: Number, default: null, min: 0 },
   },
   { _id: true }
 )
@@ -157,6 +160,7 @@ const paymentsOf = (inv) => {
       _id: p._id, date: p.date, amount: round2(p.amount), withheld: round2(p.withheld), note: p.note || '',
       amountInr: p.amountInr === null || p.amountInr === undefined ? null : round2(p.amountInr),
       fxRate: p.fxRate === null || p.fxRate === undefined ? null : Number(p.fxRate),
+      expectedFxRate: p.expectedFxRate === null || p.expectedFxRate === undefined ? null : Number(p.expectedFxRate),
     }))
   }
   const amount = round2(inv && inv.amountPaid), withheld = round2(inv && inv.amountWithheld)

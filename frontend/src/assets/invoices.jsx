@@ -433,6 +433,7 @@ const paymentsOf = (inv) => {
     // Foreign-currency invoices paid in ₹: the ₹ received and the rate (amount = ₹ ÷ rate)
     amountInr: p.amountInr === null || p.amountInr === undefined ? null : round2(p.amountInr),
     fxRate: p.fxRate === null || p.fxRate === undefined ? null : Number(p.fxRate),
+    expectedFxRate: p.expectedFxRate === null || p.expectedFxRate === undefined ? null : Number(p.expectedFxRate),
   }))
   const amount = round2(inv && inv.amountPaid), withheld = round2(inv && inv.amountWithheld)
   if (!(amount > 0 || withheld > 0)) return []
@@ -454,8 +455,17 @@ const paymentDefaults = (inv) => {
   return { amount: bal > 0 ? round2(bal - withheld) : '', withheld }
 }
 // " (₹31,000 @ ₹62)" after a payment entered in ₹ on a foreign-currency invoice
-const inrNote = (pm) => (pm && pm.amountInr !== null && pm.amountInr !== undefined
-  ? ` (₹${round2(pm.amountInr).toLocaleString('en-IN')}${pm.fxRate ? ` @ ₹${pm.fxRate}` : ''})` : '')
+// " (₹1,80,000 @ ₹90 · expected ₹100: −₹20,000)" after a payment received in ₹ on a foreign-currency invoice
+const inrNote = (pm) => {
+  if (!pm || pm.amountInr === null || pm.amountInr === undefined) return ''
+  const inr = (n) => `₹${round2(Math.abs(n)).toLocaleString('en-IN')}`
+  let out = ` (${inr(pm.amountInr)}${pm.fxRate ? ` @ ₹${round2(pm.fxRate)}` : ''}`
+  if (pm.expectedFxRate > 0) {
+    const diff = round2(pm.amountInr - pm.amount * pm.expectedFxRate)
+    out += ` · expected ₹${round2(pm.expectedFxRate)}${Math.abs(diff) >= 0.01 ? `: ${diff < 0 ? '−' : '+'}${inr(diff)}` : ''}`
+  }
+  return out + ')'
+}
 const isForeignInvoice = (inv) => Boolean(inv && inv.currency && inv.currency !== 'INR')
 const isPartlyPaid = (inv) => inv.status === 'issued' && paidSoFar(inv) > 0.009 && balanceOf(inv) > 0.009
 
@@ -1186,6 +1196,10 @@ const STYLES = `
   .iv-input:focus, .iv-select:focus, .iv-textarea:focus { border-color: #4f46e5; background: #fff; box-shadow: 0 0 0 3px rgba(79,70,229,0.14); }
   .iv-input:disabled, .iv-select:disabled, .iv-textarea:disabled { color: #64748b; }
   .iv-textarea { resize: vertical; min-height: 56px; }
+  .iv-fxbox { border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: #475569; }
+  .iv-fxbox > div { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .iv-fxbox b { color: #0f172a; font-variant-numeric: tabular-nums; }
+  .iv-fxbox .neg b { color: #dc2626; } .iv-fxbox .pos b { color: #047857; }
   .iv-hint { font-size: 11.5px; color: #94a3b8; margin-top: 5px; }
   .iv-hint a { color: #4338ca; font-weight: 600; }
   .iv-link { border: none; background: none; color: #4338ca; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 0; text-transform: none; letter-spacing: 0; }
@@ -2287,16 +2301,21 @@ const Invoices = () => {
   // TDS is filled in from the invoice's TDS % (change it if the client deducted a different amount)
   // Invoices in another currency (e.g. SGD): you enter the ₹ that reached your bank and the rate;
   // the SGD it settles = ₹ ÷ rate (the invoice keeps showing SGD)
-  const inrFields = (inv, amount) => {
-    if (!isForeignInvoice(inv)) return {}
-    const fx = Number(inv.fxRate) > 0 ? Number(inv.fxRate) : ''
-    return { fxRate: fx === '' ? '' : String(fx), amountInr: fx && Number(amount) > 0 ? String(round2(Number(amount) * fx)) : '' }
+  // Foreign-currency invoices (international projects): you enter only the ₹ received.
+  // It covers the balance by default ($2,000) → actual rate = ₹ ÷ that; expected rate = the month's rate in the Project Tracker
+  const expectedRateOf = (inv) => {
+    const pr = projects.find(x => String(x._id) === String(inv.projectId))
+    const mon = inv.month !== null && inv.month !== undefined ? MONTH_FULL[inv.month].slice(0, 3) : null
+    const bd = pr && mon ? (pr.monthlyBreakdowns || []).find(b => b.month === mon && Number(b.year) === Number(inv.year)) : null
+    return Number(bd && bd.fxRate) || Number(pr && pr.defaultFxRate) || Number(inv.fxRate) || 0
   }
+  // The ₹ received settles the whole balance (no TDS) → actual rate = ₹ ÷ balance
+  const inrFields = (inv) => (isForeignInvoice(inv) ? { amountInr: '', expectedFxRate: expectedRateOf(inv), amount: balanceOf(inv), withheld: 0 } : {})
   const openPaid = (inv) => {
     const d = paymentDefaults(inv)
     setPaying({
       invoice: inv, date: rowDates[inv._id] || todayISO(), error: '', removing: null, note: '',
-      ...d, ...inrFields(inv, d.amount),
+      ...d, ...inrFields(inv),
     })
   }
   const recordPayment = async () => {
@@ -2307,17 +2326,21 @@ const Invoices = () => {
     const inrPaid = isForeignInvoice(inv)
     if (inrPaid) {
       if (p.amountInr !== '' && !(Number(p.amountInr) >= 0)) { setPaying({ ...p, error: 'Enter the amount received in ₹' }); return }
-      if (Number(p.amountInr) > 0 && !(Number(p.fxRate) > 0)) { setPaying({ ...p, error: `Enter the rate (₹ for 1 ${inv.currency})` }); return }
+      if (Number(p.amountInr) > 0 && !(Number(p.amount) > 0)) { setPaying({ ...p, error: `Enter the ${inv.currency} amount this payment covers` }); return }
       if (!(Number(p.amountInr) > 0 || Number(p.withheld) > 0)) { setPaying({ ...p, error: 'Enter the amount received in ₹' }); return }
     } else if (!(Number(p.amount) > 0 || Number(p.withheld) > 0)) { setPaying({ ...p, error: 'Enter the amount received' }); return }
-    const settles = inrPaid ? (Number(p.fxRate) > 0 ? round2((Number(p.amountInr) || 0) / Number(p.fxRate)) : 0) : Number(p.amount) || 0
+    const settles = Number(p.amount) || 0
     setBusy(inv._id)
     try {
       const res = await fetch(`${API_BASE}/invoices/payment/${inv._id}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           date: p.date, amount: settles, withheld: Number(p.withheld) || 0, note: p.note,
-          ...(inrPaid && Number(p.amountInr) > 0 ? { amountInr: Number(p.amountInr), fxRate: Number(p.fxRate) } : {}),
+          ...(inrPaid && Number(p.amountInr) > 0 ? {
+            amountInr: Number(p.amountInr),
+            fxRate: Math.round((Number(p.amountInr) / settles) * 10000) / 10000,   // actual rate
+            ...(Number(p.expectedFxRate) > 0 ? { expectedFxRate: Number(p.expectedFxRate) } : {}),
+          } : {}),
         }),
       })
       const data = await res.json().catch(() => ({}))
@@ -2338,7 +2361,7 @@ const Invoices = () => {
       if (!res.ok) throw new Error(data.error || 'Could not remove the payment')
       replace(data)
       forgetProjectCache()
-      setPaying(cur => { if (!cur) return cur; const d = paymentDefaults(data); return { ...cur, invoice: data, removing: null, error: '', ...d, ...inrFields(data, d.amount) } })
+      setPaying(cur => { if (!cur) return cur; const d = paymentDefaults(data); return { ...cur, invoice: data, removing: null, error: '', ...d, ...inrFields(data) } })
       showToast('success', 'Payment removed')
     } catch (err) { setPaying(cur => cur && { ...cur, error: err.message, removing: null }) } finally { setBusy('') }
   }
@@ -2936,15 +2959,15 @@ const Invoices = () => {
         const list = paymentsOf(inv)
         const bal = balanceOf(inv)
         const inrPaid = isForeignInvoice(inv)
-        const payFx = Number(paying.fxRate) || 0
-        // What this payment settles in the invoice currency
-        const settles = inrPaid ? (payFx > 0 ? round2((Number(paying.amountInr) || 0) / payFx) : 0) : (Number(paying.amount) || 0)
+        // What this payment settles in the invoice currency (foreign: the amount it covers, the balance by default)
+        const settles = Number(paying.amount) || 0
         const after = round2(bal - settles - (Number(paying.withheld) || 0))
-        // Set the amount to settle (invoice currency) → ₹ field follows at the rate
-        const setSettle = (amount, withheld) => setPaying({
-          ...paying, amount, withheld, error: '',
-          ...(inrPaid && payFx > 0 ? { amountInr: String(round2(amount * payFx)) } : {}),
-        })
+        const setSettle = (amount, withheld) => setPaying({ ...paying, amount, withheld, error: '' })
+        // Expected vs actual (international): expected ₹ = covers × the month's rate; actual rate = ₹ received ÷ covers
+        const expFx = Number(paying.expectedFxRate) || 0
+        const gotInr = Number(paying.amountInr) || 0
+        // Actual rate = ₹ received ÷ the balance it settles (e.g. ₹12,000 ÷ SGD 200 = ₹60)
+        const actualFx = settles > 0 && gotInr > 0 ? Math.round((gotInr / settles) * 100) / 100 : 0
         const tdsLeft = tdsDue(inv)
         const tm = paymentTiming(inv)
         const canAdd = inv.status === 'issued'
@@ -2988,10 +3011,10 @@ const Invoices = () => {
                 {canAdd ? (<>
                   <div className="iv-section">
                     <span>Add a payment</span>
-                    <span style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+                    {!inrPaid && <span style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
                       {tdsLeft > 0 && <button type="button" className="iv-link" onClick={() => setSettle(round2(bal - tdsLeft), tdsLeft)}>Balance with TDS {inv.tdsPercent}%</button>}
                       <button type="button" className="iv-link" onClick={() => setSettle(bal, 0)}>Full balance, no TDS</button>
-                    </span>
+                    </span>}
                   </div>
                   <div className="iv-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
                     <div className="iv-field">
@@ -3003,23 +3026,12 @@ const Invoices = () => {
                         <label>Amount received in ₹ *</label>
                         <input type="number" min="0" step="any" className="iv-input" value={paying.amountInr} placeholder="₹ credited to your bank"
                           onChange={e => setPaying({ ...paying, amountInr: e.target.value, error: '' })} aria-label="Amount received in rupees" />
-                        <span className="iv-hint">
-                          {settles > 0 ? <>Settles <b>{money(settles, cur)}</b> of this {cur} invoice</> : `Shown on the invoice in ${cur}`}
-                        </span>
                       </div>
                       <div className="iv-field">
-                        <label>Rate (₹ for 1 {cur}) *</label>
-                        <input type="number" min="0" step="any" className="iv-input" value={paying.fxRate} placeholder="e.g. 64.50"
-                          onChange={e => setPaying({ ...paying, fxRate: e.target.value, error: '' })} aria-label={`Rupees for 1 ${cur}`} />
-                        <span className="iv-hint">
-                          {Number(inv.fxRate) > 0 ? `Invoice rate ₹${inv.fxRate}` : 'The rate your bank converted at'}
-                          {Number(paying.amountInr) > 0 && round2(bal - (Number(paying.withheld) || 0)) > 0 && (
-                            <> · <button type="button" className="iv-link" onClick={() => {
-                              const due = round2(bal - (Number(paying.withheld) || 0))
-                              setPaying({ ...paying, fxRate: String(Math.round((Number(paying.amountInr) / due) * 10000) / 10000), error: '' })
-                            }}>This ₹ clears the balance</button></>
-                          )}
-                        </span>
+                        <label>Expected rate (₹ / {cur})</label>
+                        <input className="iv-input" value={expFx > 0 ? `₹${expFx} / ${cur}` : 'Not set'} readOnly tabIndex={-1}
+                          style={{ background: '#f1f5f9', color: expFx > 0 ? '#0f172a' : '#94a3b8' }} aria-label={`Expected rate in rupees per ${cur}`} />
+                        <span className="iv-hint">{expFx > 0 ? `Set for this month in the Project Tracker` : `Set the month's rate in the Project Tracker`}</span>
                       </div>
                     </>) : (
                     <div className="iv-field">
@@ -3027,12 +3039,21 @@ const Invoices = () => {
                       <input type="number" min="0" step="any" className="iv-input" value={paying.amount} onChange={e => setPaying({ ...paying, amount: e.target.value, error: '' })} aria-label="Amount received" />
                     </div>
                     )}
-                    <div className="iv-field">
+                    {!inrPaid && <div className="iv-field">
                       <label>TDS withheld ({cur})</label>
                       <input type="number" min="0" step="any" className="iv-input" value={paying.withheld} onChange={e => setPaying({ ...paying, withheld: e.target.value, error: '' })} aria-label="TDS withheld" />
                       {tdsLeft > 0 && <span className="iv-hint">Filled in: {inv.tdsPercent}% TDS still to be deducted ({money(tdsLeft, cur)}) — change it if the client deducted a different amount</span>}
-                    </div>
-                    <div className="iv-field">
+                    </div>}
+                    {inrPaid ? (
+                      <div className="iv-field">
+                        <label>Actual rate (₹ / {cur})</label>
+                        {/* ₹ received ÷ the SGD balance, e.g. ₹12,000 ÷ 200 = 60 — worked out, not typed */}
+                        <input className="iv-input" readOnly tabIndex={-1} value={actualFx > 0 ? actualFx : ''} placeholder="Shows after you enter the ₹ received"
+                          style={{ color: expFx > 0 && actualFx > 0 && actualFx < expFx ? '#dc2626' : expFx > 0 && actualFx > expFx ? '#047857' : undefined, fontWeight: actualFx > 0 ? 600 : undefined }}
+                          aria-label={`Actual rate in rupees per ${cur}`} />
+                      </div>
+                    ) : null}
+                    <div className="iv-field" style={inrPaid ? { gridColumn: '1 / -1' } : undefined}>
                       <label>Note</label>
                       <input className="iv-input" value={paying.note} onChange={e => setPaying({ ...paying, note: e.target.value })} placeholder="e.g. UTR / first part" aria-label="Note" />
                     </div>
@@ -3042,7 +3063,7 @@ const Invoices = () => {
                       : after < -0.009 ? `That is ${money(-after, cur)} more than the balance`
                       : '✓ This payment settles the invoice'}
                     {paying.date && <span style={{ color: '#64748b' }}> · {payTiming({ date: paying.date }, inv).text}</span>}
-                    {inrPaid && settles > 0 && <span style={{ color: '#6b7280' }}> · ₹{round2(paying.amountInr).toLocaleString('en-IN')} ÷ ₹{payFx} = {money(settles, cur)}</span>}
+
                   </div>
                 </>) : (
                   <div className="iv-note ok">✓ Paid in full — last payment on {fmtDate(inv.paidDate)}. Remove a payment above to open the balance again.</div>

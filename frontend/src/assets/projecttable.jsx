@@ -1934,7 +1934,26 @@ const ProjectTable = () => {
                         <td className="c-inv">{fmt(r.invoice)}</td>
                         <td className="c-tds">{r.tds ? `− ${fmt(r.tds)}` : <span className="c-muted">—</span>}</td>
                         <td className="c-rec">{fmt(r.toReceive)}</td>
-                        <td className="center">{cellInput(p, t.month, t.year, 'paid', r.received || '', { wide: true, placeholder: '0', label: 'Received' })}</td>
+                        <td className="center">
+                          {cellInput(p, t.month, t.year, 'paid', r.received || '', { wide: true, placeholder: '0', label: 'Received' })}
+                          {(() => {
+                            // International: the rate the money actually came in at (₹ received ÷ amount, from Record payment on the invoice)
+                            if (!r.foreign || !inv) return null;
+                            const pays = (inv.payments || []).filter(x => Number(x.amountInr) > 0 && Number(x.amount) > 0);
+                            if (!pays.length) return null;
+                            const inr = pays.reduce((a, x) => a + Number(x.amountInr), 0);
+                            const amt = pays.reduce((a, x) => a + Number(x.amount), 0);
+                            const actual = Math.round((inr / amt) * 100) / 100;
+                            const expected = r.fxRate > 0 ? r.fxRate : 0;
+                            const low = expected > 0 && actual < expected;
+                            return (
+                              <span className="pt-gross-sub" style={{ textAlign: 'center', color: low ? '#dc2626' : expected > 0 && actual > expected ? '#047857' : '#64748b' }}
+                                title={`Received ${fmt(inr)} for ${fmtCur(amt, r.currency)} — expected ₹${expected || '—'} per ${r.currency}`}>
+                                Actual ₹{actual} / {r.currency}{expected > 0 ? ` · expected ₹${expected}` : ''}
+                              </span>
+                            );
+                          })()}
+                        </td>
                         <td
                           className={`center ${r.deduction === null ? 'c-muted' : r.deduction > 0 ? 'c-ded-pos' : 'c-ded-zero'}`}
                           title={r.deduction !== null && r.deduction < 0 ? 'Received more than the amount to be received' : undefined}
