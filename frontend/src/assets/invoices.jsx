@@ -2556,7 +2556,6 @@ const Invoices = () => {
 
       <div className="ivp-head">
         <div>
-          <div className="ivp-crumb">Invoicing / Invoice Ledger</div>
           <h1 className="ivp-title">Invoices</h1>
           <p className="ivp-sub">Raise invoices from the Projects table: ⋯ next to a project → Raise invoice</p>
         </div>

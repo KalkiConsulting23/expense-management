@@ -58,6 +58,8 @@ const fmtCur = (n, cur) => {
   const sym = CURRENCY_SYMBOLS[cur] || `${cur || ''} `;
   return sym + round2(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
 };
+// Variance / deduction under ₹1 either way (e.g. 0.45 or −0.8) counts as 0
+const zeroSmall = (v) => (v === null || v === undefined ? v : Math.abs(v) < 1 ? 0 : round2(v));
 const numOr = (v, fallback) => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? fallback : Number(v));
 
 // FY start year for a calendar date (Jan–Mar belong to the previous FY)
@@ -286,7 +288,7 @@ function computeRow(p, monthIndex, year, att, over = {}) {
     loaded, staffCount, workingDays, autoWorkingDays, wdEdited: wdOverride > 0, fullMonth, staffLines, fullPayDays,
     gross: round2(gross), gst: round2(gst), invoice: round2(invoice),
     tds: round2(tds), toReceive: round2(toReceive), received: round2(received),
-    deduction: hasReceived ? round2(toReceive - received) : null,
+    deduction: hasReceived ? zeroSmall(toReceive - received) : null,
     staffCost: round2(staffCost), revenue: round2(gross - staffCost),
     saved: Boolean(findBreakdown(p, monthIndex, year)),
     savedAmt: bd.amt !== undefined ? round2(bd.amt) : null,
@@ -1389,7 +1391,7 @@ const ProjectTable = () => {
       year, month, rows, attState, workingDays: att ? att.workingDays : null,
       totals: {
         gross: sum('gross'), gst: sum('gst'), invoice: sum('invoice'), tds: sum('tds'),
-        toReceive: sum('toReceive'), received: sum('received'), deduction: sum('deduction'),
+        toReceive: sum('toReceive'), received: sum('received'), deduction: zeroSmall(sum('deduction')),
       },
     };
   }).filter(t => view.startsWith('m-') || t.rows.length > 0);
@@ -1398,6 +1400,7 @@ const ProjectTable = () => {
     invoice: a.invoice + t.totals.invoice, toReceive: a.toReceive + t.totals.toReceive,
     received: a.received + t.totals.received, deduction: a.deduction + t.totals.deduction,
   }), { invoice: 0, toReceive: 0, received: 0, deduction: 0 });
+  overall.deduction = zeroSmall(overall.deduction);
 
   const viewTitle = view.startsWith('fy-')
     ? `All months · FY ${fyLabel(Number(view.slice(3)))}`
@@ -1503,7 +1506,7 @@ const ProjectTable = () => {
         if (r.needsRate) m.needsRate = true;
       });
       ['units', 'gross', 'gst', 'net', 'tds', 'expected', 'received'].forEach(k => { m[k] = round2(m[k]); });
-      if (m.variance !== null) m.variance = round2(m.variance);
+      if (m.variance !== null) m.variance = zeroSmall(m.variance);
       m.rate = single && m.units > 0 ? round2(m.gross / m.units) : null;   // effective ₹ rate
       return m;
     });
@@ -1513,7 +1516,7 @@ const ProjectTable = () => {
     const totals = {
       units: sum('units'), gross: sum('gross'), gst: sum('gst'), net: sum('net'), tds: sum('tds'),
       expected: sum('expected'), received: sum('received'),
-      variance: withVar.length ? round2(withVar.reduce((s, x) => s + x.variance, 0)) : null,
+      variance: withVar.length ? zeroSmall(withVar.reduce((s, x) => s + x.variance, 0)) : null,
     };
     totals.rate = single && totals.units > 0 ? round2(totals.gross / totals.units) : null;
     return { single, unitType, months, totals };

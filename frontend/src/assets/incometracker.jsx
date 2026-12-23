@@ -1,16 +1,18 @@
 import React, { useState, useEffect, useMemo } from 'react'
 
 // ─────────────────────────────────────────────────────────────
-//  INCOME TRACKER — one table per month, like the Project Tracker
+//  INCOME TRACKER — what is due to come in each month, by the month the work was done
 //
-//  For every project, every month:
-//    This month        = the month's "To Be Received" (same maths as the Project Tracker:
-//                        gross + GST − TDS, days from attendance) — or the invoice, if one was raised
-//    Carried forward   = what was still unpaid at the end of last month
-//    Total to receive  = this month + carried forward
-//    Received          = paid invoices (in the month the payment came in)
-//                        + "Received" typed in the Project Tracker for months without a paid invoice
-//    Balance           = total to receive − received  → carried to the next month
+//  Work done in a month is paid after the project's days cycle (Project Master):
+//    due month = the month of (last day of the work month + days cycle)
+//    e.g. November work · 30 days → December · 15 days → December · 45 / 60 days → January
+//  One row per project + work month due in the month on screen:
+//    To Be Received = the invoice for that work month (total − TDS, in ₹), else the Project Tracker's
+//                     "To Be Received" for the month
+//    Received       = payments recorded on that invoice (₹ actually received), else "Received" typed
+//                     in the Project Tracker
+//    Balance        = to be received − received — stays on that row; nothing is carried forward
+//  ⓘ on a row: the work month, when it was due, the invoice and each payment.
 // ─────────────────────────────────────────────────────────────
 
 const CAL_MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -190,6 +192,27 @@ const workLabel = (inv, short = false) => {
   return `${(short ? CAL_MONTHS : MONTH_FULL)[w.month]} ${w.year}`
 }
 
+// ─── When work gets paid ───
+// Days cycle from Project Master (15, 30, 45, 60 …; 30 if not set)
+const cycleOf = (p) => (Number(p && p.daysCycle) > 0 ? Number(p.daysCycle) : 30)
+// Due date for a work month: its last day + the days cycle → "YYYY-MM-DD"
+const dueDateIso = (year, month, cycle) => {
+  const d = new Date(Date.UTC(year, month + 1, 0) + cycle * 86400000)
+  return d.toISOString().slice(0, 10)
+}
+const dueMonthKey = (year, month, cycle) => monthOfIso(dueDateIso(year, month, cycle))
+// Payments on an invoice, each with the ₹ that came in (₹ typed on international invoices, else amount × rate)
+const paymentsOfInv = (inv) => {
+  const list = Array.isArray(inv.payments) ? inv.payments : []
+  const rows = list.length ? list : (Number(inv.amountPaid) > 0 ? [{ date: inv.paidDate, amount: inv.amountPaid }] : [])
+  return rows.map(x => ({
+    date: x.date, amount: Number(x.amount) || 0, withheld: Number(x.withheld) || 0, note: x.note || '',
+    inr: round2(x.amountInr !== null && x.amountInr !== undefined ? Number(x.amountInr)
+      : invoiceInr({ ...inv, fxRate: Number(x.fxRate) || inv.fxRate }, Number(x.amount) || 0)),
+    fxRate: Number(x.fxRate) || null, expectedFxRate: Number(x.expectedFxRate) || null,
+  }))
+}
+
 // Does this project need attendance to work out its amount this month?
 const needsAttendance = (p) => (p.projectType || 'monthly').toLowerCase() !== 'monthly' || (p.assignedStaff || []).length > 0
 
@@ -285,28 +308,19 @@ const Incometracker = () => {
     return [{ year: Number(y), month: Number(m) }]
   }, [view])
 
-  // Balances build up from the first month any project started, up to the last month on screen
+  // Work months whose payment can fall in the months on screen (days cycles up to ~4 months back)
   const range = useMemo(() => {
-    let start = null
-    projects.forEach(p => {
-      const s = parseUTCDate(p.startDate)
-      if (s) start = start === null ? mKey(s.getFullYear(), s.getMonth()) : Math.min(start, mKey(s.getFullYear(), s.getMonth()))
-    })
-    invoices.forEach(inv => {
-      const k = inv.month !== null && inv.month !== undefined && inv.year ? mKey(inv.year, inv.month) : monthOfIso(inv.invoiceDate)
-      if (k !== null) start = start === null ? k : Math.min(start, k)
-    })
-    const end = Math.max(...monthsInView.map(({ year, month }) => mKey(year, month)))
-    return { start: start === null ? end : Math.min(start, end), end }
-  }, [projects, invoices, monthsInView])
+    const keys = monthsInView.map(({ year, month }) => mKey(year, month))
+    return { start: Math.min(...keys) - 5, end: Math.max(...keys) }
+  }, [monthsInView])
 
-  // ─── Attendance for every month that needs it (days worked → amount) ───
+  // ─── Attendance for work months without a saved amount (days worked → amount) ───
   useEffect(() => {
     for (let k = range.start; k <= range.end; k++) {
       const { year, month } = fromKey(k)
       const key = `${year}-${month}`
       if (attByMonth[key]) continue
-      if (!projects.some(p => isMonthActive(p, month, year) && needsAttendance(p))) continue
+      if (!projects.some(p => isMonthActive(p, month, year) && needsAttendance(p) && !findBreakdown(p, month, year))) continue
       setAttByMonth(a => ({ ...a, [key]: { status: 'loading' } }))
       fetch(`${API_BASE}/attendance/month?year=${year}&month=${month}`)
         .then(r => { if (!r.ok) throw new Error('bad status'); return r.json() })
@@ -316,101 +330,88 @@ const Incometracker = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range, projects])
 
-  // ─── The ledger: every project (and customer without a project), month by month ───
+  // ─── Rows: every project work month (and invoice without a project), placed in the month it is due ───
   const ledger = useMemo(() => {
     const projectIds = new Set(projects.map(p => String(p._id)))
-    // Invoices for a project month (not cancelled)
     const invoiceFor = {}
     invoices.forEach(inv => {
       if (inv.projectId && inv.month !== null && inv.month !== undefined && inv.year) invoiceFor[`${inv.projectId}|${inv.month}|${inv.year}`] = inv
     })
-    // Any payment counts — paid in full or part paid (an invoice keeps the date the money came in)
-    const paidInvoices = invoices.filter(hasPayment)
-
-    const entities = []
+    const byMonth = {} // due month key → rows
+    const add = (k, row) => { (byMonth[k] = byMonth[k] || []).push(row) }
 
     projects.forEach(p => {
       const pid = String(p._id)
-      const myPaid = paidInvoices.filter(inv => String(inv.projectId) === pid)
-      entities.push({
-        id: pid, name: p.projectName || 'Untitled', type: (p.projectType || 'monthly').toLowerCase(),
-        intl: !isDomestic(p), currency: p.currency,
-        monthData: (k) => {
-          const { year, month } = fromKey(k)
-          const inv = invoiceFor[`${pid}|${month}|${year}`]
-          let due = 0, pending = false, source = ''
-          if (inv) { due = invoiceDue(inv); source = `Invoice ${inv.invoiceNumber}` }
-          else if (isMonthActive(p, month, year)) {
-            const a = attByMonth[`${year}-${month}`]
-            const bd = findBreakdown(p, month, year)
-            if (needsAttendance(p) && (!a || a.status === 'loading')) { pending = true; due = bd ? Number(bd.amt) || 0 : 0 }
-            else if (needsAttendance(p) && a.status === 'error') { due = bd ? Number(bd.amt) || 0 : 0; source = 'saved amount' }
-            else due = computeRow(p, month, year, a && a.summary).toReceive
-          }
-          // Received: "Received" typed in the Project Tracker, unless a paid invoice covers that month …
-          const bd = findBreakdown(p, month, year)
-          const coveredByInvoice = inv && hasPayment(inv)
-          const typed = !coveredByInvoice && bd ? Number(bd.paid) || 0 : 0
-          // … plus paid invoices whose payment came in this month
-          const invs = myPaid.filter(i => monthOfIso(i.paidDate) === k)
-          const received = round2(typed + invs.reduce((s, i) => s + invoiceInr(i, Number(i.amountPaid) || 0), 0))
-          return { due: round2(due), received, invoices: invs, typed: round2(typed), pending, source, active: isMonthActive(p, month, year) }
-        },
-      })
-    })
-
-    // Invoices not linked to a project → one row per customer
-    const byCustomer = {}
-    invoices.filter(inv => !inv.projectId || !projectIds.has(String(inv.projectId))).forEach(inv => {
-      const key = String(inv.customerId || inv.buyer?.legalName || 'other')
-      ;(byCustomer[key] = byCustomer[key] || { name: inv.buyer?.legalName || 'Customer', list: [] }).list.push(inv)
-    })
-    Object.entries(byCustomer).forEach(([key, c]) => {
-      entities.push({
-        id: `cust-${key}`, name: c.name, type: 'invoice', intl: false,
-        monthData: (k) => {
-          const dueInvs = c.list.filter(inv => (inv.month !== null && inv.month !== undefined && inv.year ? mKey(inv.year, inv.month) : monthOfIso(inv.invoiceDate)) === k)
-          const invs = c.list.filter(inv => hasPayment(inv) && monthOfIso(inv.paidDate) === k)
-          return {
-            due: round2(dueInvs.reduce((s, inv) => s + invoiceDue(inv), 0)),
-            received: round2(invs.reduce((s, i) => s + invoiceInr(i, Number(i.amountPaid) || 0), 0)),
-            invoices: invs, typed: 0, pending: false, source: dueInvs.map(i => `Invoice ${i.invoiceNumber}`).join(', '), active: dueInvs.length > 0,
-          }
-        },
-      })
-    })
-
-    // Walk the months, carrying each balance forward
-    const byMonth = {} // monthKey → rows
-    entities.forEach(e => {
-      let balance = 0
-      for (let k = range.start; k <= range.end; k++) {
-        const d = e.monthData(k)
-        const carried = round2(balance)
-        const total = round2(carried + d.due)
-        balance = round2(total - d.received)
-        const show = d.active || Math.abs(carried) >= 0.5 || d.received !== 0 || d.due !== 0
-        if (show) (byMonth[k] = byMonth[k] || []).push({ e, ...d, carried, total, balance })
+      const cycle = cycleOf(p)
+      const s = parseUTCDate(p.startDate), e = parseUTCDate(p.endDate)
+      if (!s) return
+      const first = Math.max(range.start, mKey(s.getFullYear(), s.getMonth()))
+      const last = Math.min(range.end, e ? mKey(e.getFullYear(), e.getMonth()) : range.end)
+      for (let wk = first; wk <= last; wk++) {
+        const { year, month } = fromKey(wk)
+        const dueK = dueMonthKey(year, month, cycle)
+        if (dueK < range.start || dueK > range.end) continue
+        const inv = invoiceFor[`${pid}|${month}|${year}`]
+        const bd = findBreakdown(p, month, year)
+        let due = 0, pending = false, source = ''
+        if (inv) { due = invoiceDue(inv); source = inv.invoiceNumber ? `Invoice ${inv.invoiceNumber}` : 'Invoice' }
+        else if (bd && Number(bd.amt) > 0) { due = Number(bd.amt) || 0; source = 'Project Tracker' }
+        else {
+          const a = attByMonth[`${year}-${month}`]
+          if (needsAttendance(p) && (!a || a.status === 'loading')) pending = true
+          else if (!(needsAttendance(p) && a.status === 'error')) due = computeRow(p, month, year, a && a.summary).toReceive
+          source = 'Project Tracker'
+        }
+        const pays = inv ? paymentsOfInv(inv) : []
+        const typed = !pays.length && bd ? Number(bd.paid) || 0 : 0
+        const received = round2(pays.reduce((t, x) => t + x.inr, 0) + typed)
+        // A paid invoice is settled even if the ₹ came in at a lower rate (shown as the rate difference)
+        const settled = inv && inv.status === 'paid'
+        const balance = settled ? 0 : round2(due - received)
+        if (!(due > 0) && !(received > 0) && !pending) continue
+        add(dueK, {
+          id: `${pid}|${wk}`, e: { id: pid, name: p.projectName || 'Untitled', type: (p.projectType || 'monthly').toLowerCase(), intl: !isDomestic(p), currency: p.currency },
+          workYear: year, workMonth: month, cycle, dueDay: dueDateIso(year, month, cycle), inv, pays, typed: round2(typed),
+          due: round2(due), received, balance, rateDiff: settled ? round2(received - due) : 0, pending, source,
+        })
       }
+    })
+
+    // Invoices not linked to a project → due in the month of their due date
+    invoices.filter(inv => !inv.projectId || !projectIds.has(String(inv.projectId))).forEach(inv => {
+      const k = monthOfIso(inv.dueDate || inv.invoiceDate)
+      if (k === null || k < range.start || k > range.end) return
+      const w = workMonthOf(inv)
+      const pays = paymentsOfInv(inv)
+      const due = invoiceDue(inv)
+      const received = round2(pays.reduce((t, x) => t + x.inr, 0))
+      const settled = inv.status === 'paid'
+      add(k, {
+        id: `inv-${inv._id}`, e: { id: `cust-${inv.customerId || inv.buyer?.legalName}`, name: inv.buyer?.legalName || 'Customer', type: 'invoice', intl: false },
+        workYear: w ? w.year : null, workMonth: w ? w.month : null, cycle: null, dueDay: inv.dueDate || '', inv, pays, typed: 0,
+        due, received, balance: settled ? 0 : round2(due - received), rateDiff: settled ? round2(received - due) : 0, pending: false,
+        source: inv.invoiceNumber ? `Invoice ${inv.invoiceNumber}` : 'Invoice',
+      })
     })
     return byMonth
   }, [projects, invoices, attByMonth, range])
 
   const tables = monthsInView.map(({ year, month }) => {
-    const rows = (ledger[mKey(year, month)] || []).slice().sort((a, b) => a.e.name.localeCompare(b.e.name))
-    const sum = (f) => round2(rows.reduce((s, r) => s + (r[f] || 0), 0))
+    const rows = (ledger[mKey(year, month)] || []).slice()
+      .sort((a, b) => a.e.name.localeCompare(b.e.name) || (mKey(a.workYear, a.workMonth) - mKey(b.workYear, b.workMonth)))
+    const sum = (f) => round2(rows.reduce((t, r) => t + (r[f] || 0), 0))
     return {
       year, month, rows,
-      totals: { due: sum('due'), carried: sum('carried'), total: sum('total'), received: sum('received'), balance: sum('balance') },
+      totals: { due: sum('due'), received: sum('received'), balance: sum('balance') },
       pending: rows.some(r => r.pending),
     }
   }).filter(t => view.startsWith('m-') || t.rows.length > 0)
 
   // Chips: for what's on screen
   const chips = {
-    due: round2(tables.reduce((s, t) => s + t.totals.due, 0)),
-    received: round2(tables.reduce((s, t) => s + t.totals.received, 0)),
-    outstanding: tables.length ? tables[tables.length - 1].totals.balance : 0,
+    due: round2(tables.reduce((t, x) => t + x.totals.due, 0)),
+    received: round2(tables.reduce((t, x) => t + x.totals.received, 0)),
+    outstanding: round2(tables.reduce((t, x) => t + x.totals.balance, 0)),
   }
 
   const stepMonth = (delta) => {
@@ -425,9 +426,9 @@ const Incometracker = () => {
     : (() => { const [, y, m] = view.split('-'); return `${MONTH_FULL[Number(m)]} ${y}` })()
   const projectCount = new Set(tables.flatMap(t => t.rows.map(r => r.e.id))).size
 
-  const balanceCell = (v) => (Math.abs(v) < 0.5
+  const balanceCell = (v) => (Math.abs(v) < 1
     ? <span className="it-ok">✓ Settled</span>
-    : v < 0 ? <span className="it-adv" title="Received more than was due — counts against next month">Advance {fmt(-v)}</span>
+    : v < 0 ? <span className="it-adv" title="Received more than was due">Extra {fmt(-v)}</span>
     : <span className="it-due">{fmt(v)}</span>)
 
   return (
@@ -520,6 +521,9 @@ const Incometracker = () => {
         .it-rec-btn:hover > span:first-child { text-decoration: underline; text-underline-offset: 3px; }
         .it-rec-btn:focus-visible { outline: 2px solid #86efac; }
         .it-work { font-size: 10.5px; font-weight: 600; color: #6366f1; }
+        .it-table th.center, .it-table td.center { text-align: center; }
+        .it-info { width: 30px; height: 30px; border-radius: 9px; border: 1px solid #c7d2fe; background: #eef2ff; color: #4338ca; font-size: 15px; font-weight: 700; cursor: pointer; }
+        .it-info:hover { background: #e0e7ff; }
 
         .it-ov { position: fixed; inset: 0; z-index: 1000; background: rgba(15,23,42,.45); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; padding: 20px; animation: itFade .15s ease; }
         .it-pop { width: 100%; max-width: 640px; max-height: 88vh; display: flex; flex-direction: column; background: #fff; border-radius: 18px; border: 1px solid #e2e8f0; box-shadow: 0 24px 60px rgba(15,23,42,.25); overflow: hidden; animation: itPop .18s ease; font-family: 'Inter', -apple-system, sans-serif; color: #18181b; }
@@ -558,8 +562,8 @@ const Incometracker = () => {
             <div className="it-eyebrow">Finance<span>/</span>Income Tracker</div>
             <h2 className="it-title">Received vs To Be Received</h2>
             <p className="it-sub">
-              Each month: what's due for the month, what's still unpaid from earlier months (carried forward), and what came in.
-              Whatever isn't received is carried to the next month.
+              Each month: the payments due in it — work done in an earlier month, paid after the project's days cycle —
+              what came in for them, and what is still to come. Nothing is carried forward.
             </p>
           </div>
           <div className="it-filter">
@@ -584,19 +588,19 @@ const Incometracker = () => {
         {!loading && !error && (
           <div className="it-kpi">
             <div className="it-kpi-item">
-              <div className="it-kpi-lbl">Due this period</div>
+              <div className="it-kpi-lbl">To be received</div>
               <div className="it-kpi-val">{fmt(chips.due)}</div>
               <div className="it-kpi-note">{periodLabel}</div>
             </div>
             <div className="it-kpi-item">
               <div className="it-kpi-lbl">Received</div>
               <div className="it-kpi-val green">{fmt(chips.received)}</div>
-              <div className="it-kpi-note">came in during the period</div>
+              <div className="it-kpi-note">for the payments due in this period</div>
             </div>
             <div className="it-kpi-item">
               <div className="it-kpi-lbl">Outstanding</div>
               <div className={`it-kpi-val ${chips.outstanding < 0 ? 'sky' : 'amber'}`}>{fmt(chips.outstanding)}</div>
-              <div className="it-kpi-note">balance carried to the next month</div>
+              <div className="it-kpi-note">still to come for these work months</div>
             </div>
             <div className="it-kpi-pills">
               <span className="it-kpi-pill">🗓 {periodLabel}</span>
@@ -619,14 +623,14 @@ const Incometracker = () => {
                 <div>
                   <div className="it-card-title">{MONTH_FULL[t.month]} {t.year}</div>
                   <div className="it-card-sub">
-                    {t.rows.length} project{t.rows.length !== 1 ? 's' : ''}
+                    {t.rows.length} payment{t.rows.length !== 1 ? 's' : ''} due
                     {t.pending && ' · loading attendance…'}
                   </div>
                 </div>
               </div>
               {t.rows.length > 0 && (
                 <div className="it-card-sums">
-                  <span className="it-sum">Total to receive<b>{fmt(t.totals.total)}</b></span>
+                  <span className="it-sum">To be received<b>{fmt(t.totals.due)}</b></span>
                   <span className="it-sum rec">Received<b>{fmt(t.totals.received)}</b></span>
                   <span className="it-sum bal">Balance<b>{fmt(t.totals.balance)}</b></span>
                 </div>
@@ -640,64 +644,53 @@ const Incometracker = () => {
                   <thead>
                     <tr>
                       <th className="left">Project</th>
-                      <th>This Month<span className="sub">to be received for the month</span></th>
-                      <th>Carried Forward<span className="sub">unpaid from earlier months</span></th>
-                      <th>Total To Be Received<span className="sub">this month + carried</span></th>
-                      <th>Received<span className="sub">came in this month</span></th>
-                      <th>Balance<span className="sub">carried to next month</span></th>
+                      <th className="left">Work Month<span className="sub">work done in · paid after the days cycle</span></th>
+                      <th>To Be Received<span className="sub">for that work month</span></th>
+                      <th>Received<span className="sub">₹ that came in</span></th>
+                      <th>Balance<span className="sub">still to come</span></th>
+                      <th className="center">Info</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {t.rows.map(r => {
-                      const tip = [
-                        ...r.invoices.map(i => `🧾 ${i.invoiceNumber} · ${fmt(invoiceInr(i, Number(i.amountPaid) || 0))} received ${fmtDay(i.paidDate)} · work for ${workLabel(i)}`),
-                        r.typed ? `${fmt(r.typed)} entered as Received in the Project Tracker` : '',
-                      ].filter(Boolean).join('\n')
-                      // Working months of the invoices paid this month (e.g. "Nov 2026")
-                      const workMonths = [...new Set(r.invoices.map(i => workLabel(i, true)))]
-                      return (
-                        <tr key={r.e.id}>
-                          <td className="left">
-                            <div className="it-who">
-                              <div className="it-av" style={{ background: avatarOf(r.e.name)[0], color: avatarOf(r.e.name)[1] }}>{initialsOf(r.e.name)}</div>
-                              <div>
-                                <span className="it-name">{r.e.name}</span>
-                                <div className="it-tags">
-                                  <span className="it-tag">{r.e.type}</span>
-                                  {r.e.intl && <span className="it-tag intl">Intl</span>}
-                                  {!r.active && r.e.type !== 'invoice' && <span className="it-tag ended">not running</span>}
-                                </div>
-                                {r.source && <span className="it-small">{r.source}</span>}
+                    {t.rows.map(r => (
+                      <tr key={r.id}>
+                        <td className="left">
+                          <div className="it-who">
+                            <div className="it-av" style={{ background: avatarOf(r.e.name)[0], color: avatarOf(r.e.name)[1] }}>{initialsOf(r.e.name)}</div>
+                            <div>
+                              <span className="it-name">{r.e.name}</span>
+                              <div className="it-tags">
+                                <span className="it-tag">{r.e.type}</span>
+                                {r.e.intl && <span className="it-tag intl">Intl</span>}
+                                {r.cycle && <span className="it-tag ended">{r.cycle}-day cycle</span>}
                               </div>
+                              {r.source && <span className="it-small">{r.source}</span>}
                             </div>
-                          </td>
-                          <td>{r.pending ? '…' : r.due ? fmt(r.due) : <span className="it-muted">—</span>}</td>
-                          <td className={r.carried ? 'it-carry' : ''}>{Math.abs(r.carried) < 0.5 ? <span className="it-muted">—</span> : r.carried < 0 ? `− ${fmt(-r.carried)}` : fmt(r.carried)}</td>
-                          <td className="it-total">{fmt(r.total)}</td>
-                          <td className={r.received ? 'it-rec' : ''}>
-                            {r.received ? (
-                              <button
-                                type="button"
-                                className="it-rec-btn"
-                                title={tip ? `${tip}\n\nClick for details` : 'Click for details'}
-                                onClick={() => setDetail({ r, year: t.year, month: t.month })}
-                              >
-                                <span>{r.invoices.length > 0 && '🧾 '}{fmt(r.received)}</span>
-                                {workMonths.length > 0 && <span className="it-work">for {workMonths.join(', ')} work</span>}
-                              </button>
-                            ) : <span className="it-muted">—</span>}
-                          </td>
-                          <td>{balanceCell(r.balance)}</td>
-                        </tr>
-                      )
-                    })}
+                          </div>
+                        </td>
+                        <td className="left">
+                          {r.workMonth !== null ? <b>{MONTH_FULL[r.workMonth]} {r.workYear}</b> : <span className="it-muted">Not set</span>}
+                          {r.dueDay && <span className="it-small">due {fmtDay(r.dueDay)}</span>}
+                        </td>
+                        <td>{r.pending ? '…' : r.due ? fmt(r.due) : <span className="it-muted">—</span>}</td>
+                        <td className={r.received ? 'it-rec' : ''}>
+                          {r.received ? fmt(r.received) : <span className="it-muted">—</span>}
+                          {r.rateDiff < -0.5 && <span className="it-small" style={{ color: '#dc2626' }}>rate difference −{fmt(-r.rateDiff)}</span>}
+                        </td>
+                        <td>{r.pending ? '…' : balanceCell(r.balance)}</td>
+                        <td className="center">
+                          <button type="button" className="it-info" onClick={() => setDetail({ r, year: t.year, month: t.month })}
+                            aria-label={`Details for ${r.e.name}, ${r.workMonth !== null ? MONTH_FULL[r.workMonth] : ''} work`} title="Which months these amounts are for">ⓘ</button>
+                        </td>
+                      </tr>
+                    ))}
                     <tr className="it-foot">
                       <td className="left">Total</td>
+                      <td></td>
                       <td>{fmt(t.totals.due)}</td>
-                      <td className="it-carry">{fmt(t.totals.carried)}</td>
-                      <td className="it-total">{fmt(t.totals.total)}</td>
                       <td className="it-rec">{fmt(t.totals.received)}</td>
                       <td>{balanceCell(t.totals.balance)}</td>
+                      <td></td>
                     </tr>
                   </tbody>
                 </table>
@@ -707,61 +700,79 @@ const Incometracker = () => {
         ))}
 
         <p className="it-legend">
-          This month = the Project Tracker's "To Be Received" (gross + GST − TDS), or the invoice amount if one was raised ·
-          Received = paid invoices in the month the payment came in (🧾) + "Received" entered in the Project Tracker ·
-          "for Nov 2026 work" = the working month set on the invoice · click a received amount for details ·
-          Balance = total to be received − received, carried to the next month
+          Each month lists the payments due in it: work month + the project's days cycle (e.g. November work, 30 days → December; 45 days → January) ·
+          To be received = the invoice for that work month (total − TDS), else the Project Tracker's amount ·
+          Received = payments recorded on the invoice (₹ that came in), else "Received" in the Project Tracker ·
+          Balance = to be received − received, kept on that row — nothing is carried forward · ⓘ shows the months and payments
         </p>
       </div>
 
       {detail && (() => {
         const { r, year, month } = detail
+        const inv = r.inv
+        const foreign = inv && inv.currency && inv.currency !== 'INR'
+        const wl = r.workMonth !== null ? `${MONTH_FULL[r.workMonth]} ${r.workYear}` : 'Not set'
         return (
           <div className="it-ov" onMouseDown={e => { if (e.target === e.currentTarget) setDetail(null) }}>
             <div className="it-pop" role="dialog" aria-modal="true" aria-label="Payment details">
               <div className="it-pop-head">
                 <div>
-                  <div className="it-pop-eyebrow">Received in {MONTH_FULL[month]} {year}</div>
+                  <div className="it-pop-eyebrow">Due in {MONTH_FULL[month]} {year}</div>
                   <div className="it-pop-title">{r.e.name}</div>
-                  <div className="it-pop-sub">
-                    {r.invoices.length} invoice payment{r.invoices.length !== 1 ? 's' : ''}
-                    {r.typed ? ' · plus an amount entered in the Project Tracker' : ''}
-                  </div>
+                  <div className="it-pop-sub">For work done in {wl}{r.cycle ? ` · ${r.cycle}-day cycle` : ''}</div>
                 </div>
                 <button type="button" className="it-x" onClick={() => setDetail(null)} aria-label="Close">✕</button>
               </div>
 
               <div className="it-pop-body">
-                {r.invoices.map(inv => {
-                  const w = workMonthOf(inv)
-                  const foreign = inv.currency && inv.currency !== 'INR'
-                  return (
-                    <div key={inv._id || inv.invoiceNumber} className="it-pay">
-                      <div className="it-pay-top">
-                        <span className="it-pay-no">🧾 {inv.invoiceNumber || 'Invoice'}{inv.status !== 'paid' && <span style={{ marginLeft: 8, fontFamily: 'Inter, sans-serif', fontSize: 10.5, fontWeight: 700, color: '#b45309', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 999, padding: '2px 8px' }}>Part paid</span>}</span>
-                        <span className="it-pay-amt">
-                          {fmt(invoiceInr(inv, Number(inv.amountPaid) || 0))}
-                          {foreign && <small>{fmtCur(Number(inv.amountPaid) || 0, inv.currency)} @ ₹{round2(inv.fxRate)}</small>}
-                        </span>
-                      </div>
-                      <div className="it-workbox">
-                        <div className="it-workbox-ic">🗓</div>
-                        <div>
-                          <div className="it-workbox-lbl">Working month (work done in)</div>
-                          <div className="it-workbox-val">
-                            {w ? `${MONTH_FULL[w.month]} ${w.year}` : 'Not set on the invoice'}
-                            {w && w.fromInvoiceDate && <span className="it-workbox-note">(no month on the invoice — taken from invoice date)</span>}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="it-pay-grid">
-                        <div><span>Invoice date</span>{fmtDay(inv.invoiceDate) || '—'}</div>
-                        <div><span>Payment received</span>{fmtDay(inv.paidDate) || '—'}</div>
-                        <div><span>Invoice total</span>{foreign ? fmtCur(Number(inv.total) || 0, inv.currency) : fmt(Number(inv.total) || 0)}</div>
+                <div className="it-pay">
+                  <div className="it-workbox" style={{ marginTop: 0 }}>
+                    <div className="it-workbox-ic">🗓</div>
+                    <div>
+                      <div className="it-workbox-lbl">Work month → due</div>
+                      <div className="it-workbox-val">
+                        {wl} → {r.dueDay ? fmtDay(r.dueDay) : `${MONTH_FULL[month]} ${year}`}
+                        {r.cycle && <span className="it-workbox-note">(last day of {r.workMonth !== null ? MONTH_FULL[r.workMonth] : 'the month'} + {r.cycle} days)</span>}
                       </div>
                     </div>
-                  )
-                })}
+                  </div>
+                  <div className="it-pay-grid">
+                    <div><span>To be received</span>{r.pending ? '…' : fmt(r.due)}</div>
+                    <div><span>Received</span>{fmt(r.received)}</div>
+                    <div><span>Balance</span>{Math.abs(r.balance) < 1 ? 'Settled' : fmt(r.balance)}</div>
+                  </div>
+                  <div className="it-small" style={{ marginTop: 8 }}>
+                    {inv ? <>From invoice {inv.invoiceNumber || '(draft)'}{foreign ? ` · ${fmtCur(Number(inv.total) || 0, inv.currency)} at ₹${round2(inv.fxRate)} expected` : ''}</>
+                      : 'No invoice for this work month yet — the amount is from the Project Tracker'}
+                  </div>
+                </div>
+
+                {inv && (
+                  <div className="it-pay">
+                    <div className="it-pay-top">
+                      <span className="it-pay-no">🧾 {inv.invoiceNumber || 'Invoice'}</span>
+                      <span className="it-small" style={{ marginTop: 0 }}>{inv.status === 'paid' ? 'Paid' : r.received > 0 ? 'Part paid' : 'Not paid yet'}</span>
+                    </div>
+                    <div className="it-pay-grid">
+                      <div><span>Invoice date</span>{fmtDay(inv.invoiceDate) || '—'}</div>
+                      <div><span>Due date</span>{fmtDay(inv.dueDate) || '—'}</div>
+                      <div><span>Invoice total</span>{foreign ? fmtCur(Number(inv.total) || 0, inv.currency) : fmt(Number(inv.total) || 0)}</div>
+                    </div>
+                  </div>
+                )}
+
+                {r.pays.length > 0 && r.pays.map((x, i) => (
+                  <div key={i} className="it-pay">
+                    <div className="it-pay-top">
+                      <span className="it-pay-no">Payment {r.pays.length > 1 ? i + 1 : ''} · {fmtDay(String(x.date || '').slice(0, 10)) || '—'}</span>
+                      <span className="it-pay-amt">
+                        {fmt(x.inr)}
+                        {foreign && <small>{fmtCur(x.amount, inv.currency)}{x.fxRate ? ` @ ₹${round2(x.fxRate)}` : ''}{x.expectedFxRate ? ` · expected ₹${round2(x.expectedFxRate)}` : ''}</small>}
+                      </span>
+                    </div>
+                    <div className="it-small">For {wl} work{x.withheld > 0 ? ` · TDS ${fmt(x.withheld)}` : ''}{x.note ? ` · ${x.note}` : ''}</div>
+                  </div>
+                ))}
 
                 {r.typed > 0 && (
                   <div className="it-pay">
@@ -769,20 +780,15 @@ const Incometracker = () => {
                       <span className="it-pay-no">✍ Entered in the Project Tracker</span>
                       <span className="it-pay-amt">{fmt(r.typed)}</span>
                     </div>
-                    <div className="it-workbox">
-                      <div className="it-workbox-ic">🗓</div>
-                      <div>
-                        <div className="it-workbox-lbl">Working month (work done in)</div>
-                        <div className="it-workbox-val">{MONTH_FULL[month]} {year}</div>
-                      </div>
-                    </div>
+                    <div className="it-small">For {wl} work</div>
                   </div>
                 )}
+                {r.rateDiff < -0.5 && <div className="it-small" style={{ color: '#dc2626' }}>Invoice paid in full — {fmt(-r.rateDiff)} less in ₹ than expected because of the exchange rate.</div>}
               </div>
 
               <div className="it-pop-foot">
-                <span>Total received in {MONTH_FULL[month]} {year}</span>
-                <b>{fmt(r.received)}</b>
+                <span>Still to come for {wl}</span>
+                <b style={{ color: r.balance > 0.5 ? '#b91c1c' : '#15803d' }}>{Math.abs(r.balance) < 1 ? '✓ Settled' : fmt(r.balance)}</b>
               </div>
             </div>
           </div>
