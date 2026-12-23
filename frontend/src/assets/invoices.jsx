@@ -467,6 +467,16 @@ const inrNote = (pm) => {
   return out + ')'
 }
 const isForeignInvoice = (inv) => Boolean(inv && inv.currency && inv.currency !== 'INR')
+// ─── Everything on the Invoices page is shown in ₹ ───
+// Invoice amounts in another currency × the invoice's rate; a payment = the ₹ that came in when it was entered in ₹
+const toInr = (inv, amt) => round2(isForeignInvoice(inv) ? (Number(amt) || 0) * (Number(inv.fxRate) || 0) : Number(amt) || 0)
+const pmInr = (pm, inv) => round2(pm.amountInr !== null && pm.amountInr !== undefined
+  ? Number(pm.amountInr) : toInr({ ...inv, fxRate: Number(pm.fxRate) || inv.fxRate }, pm.amount))
+const totalInr = (inv) => toInr(inv, inv.total)
+const receivedInr = (inv) => round2(paymentsOf(inv).reduce((s, pm) => s + pmInr(pm, inv), 0))
+const withheldInr = (inv) => round2(paymentsOf(inv).reduce((s, pm) => s + toInr(inv, pm.withheld), 0))
+const balanceInr = (inv) => toInr(inv, balanceOf(inv))
+const rs = (n) => money(n, 'INR')
 const isPartlyPaid = (inv) => inv.status === 'issued' && paidSoFar(inv) > 0.009 && balanceOf(inv) > 0.009
 
 // ─── Early / late payment ───
@@ -2200,8 +2210,8 @@ const Invoices = () => {
     const q = search.trim().toLowerCase()
     const statusOk = (inv) => statusFilter === 'all' ? true
       : statusFilter === 'overdue' ? isOverdue(inv)
-      : statusFilter === 'partial' ? isPartlyPaid(inv)
-      : statusFilter === 'issued' ? inv.status === 'issued' && !isPartlyPaid(inv)
+      : statusFilter === 'partial' ? isPartlyPaid(inv) && !isOverdue(inv)
+      : statusFilter === 'issued' ? inv.status === 'issued' && !isPartlyPaid(inv) && !isOverdue(inv)
       : inv.status === statusFilter
     return scoped.filter(inv =>
       statusOk(inv) &&
@@ -2219,13 +2229,19 @@ const Invoices = () => {
   const selectedList = shown.filter(inv => selected.has(inv._id))
 
   // Banner figures follow the customer filter
-  const totalsByCur = useMemo(() => {
-    const t = {}
+  // All in ₹ · each unpaid invoice counts once: Overdue (past the due date) → Partly paid → Unpaid
+  const sums = useMemo(() => {
+    const t = { billed: 0, received: 0, unpaid: 0, partial: 0, overdue: 0, nUnpaid: 0, nPartial: 0, nOverdue: 0 }
     scoped.filter(i => i.status !== 'cancelled' && i.status !== 'draft').forEach(i => {
-      t[i.currency] = t[i.currency] || { billed: 0, unpaid: 0 }
-      t[i.currency].billed += i.total
-      if (i.status === 'issued') t[i.currency].unpaid += balanceOf(i) // part payments already taken off
+      t.billed += totalInr(i)
+      t.received += receivedInr(i)
+      if (i.status !== 'issued') return
+      const bal = balanceInr(i)
+      if (isOverdue(i)) { t.overdue += bal; t.nOverdue++ }
+      else if (isPartlyPaid(i)) { t.partial += bal; t.nPartial++ }
+      else { t.unpaid += bal; t.nUnpaid++ }
     })
+    Object.keys(t).forEach(k => { t[k] = round2(t[k]) })
     return t
   }, [scoped])
   const liveCount = scoped.filter(i => i.status !== 'cancelled' && i.status !== 'draft').length
@@ -2263,7 +2279,7 @@ const Invoices = () => {
     trackBase.forEach(x => {
       const r = m.get(x.pid) || { id: x.pid, name: x.project, list: [], early: 0, ontime: 0, late: 0, overdue: 0, due: 0, outstanding: 0 }
       r.list.push(x); r[x.t.key] += 1
-      r.outstanding += inrOf(x.inv, balanceOf(x.inv))
+      r.outstanding += balanceInr(x.inv)
       m.set(x.pid, r)
     })
     return [...m.values()].map(r => {
@@ -2273,11 +2289,11 @@ const Invoices = () => {
   }, [trackBase]) // eslint-disable-line react-hooks/exhaustive-deps
   const downloadTracking = () => {
     const esc = (v) => { const x = String(v ?? ''); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x }
-    const lines = [['Invoice', 'Project', 'Period', 'Customer', 'Invoice date', 'Due date', 'Currency', 'Total', 'Received', 'TDS withheld', 'Balance', 'Payments', 'Status', 'Days vs due (− early, + late)']]
+    const lines = [['Invoice', 'Project', 'Period', 'Customer', 'Invoice date', 'Due date', 'Total (₹)', 'Received (₹)', 'TDS withheld (₹)', 'Balance (₹)', 'Payments', 'Status', 'Days vs due (− early, + late)']]
     trackShown.forEach(({ inv, t, project }) => lines.push([
       inv.invoiceNumber, project, inv.month !== null && inv.month !== undefined ? `${MONTH_FULL[inv.month]} ${inv.year}` : '', inv.buyer?.legalName || '',
-      inv.invoiceDate, dueDateOf(inv), inv.currency, inv.total, inv.amountPaid || 0, inv.amountWithheld || 0, balanceOf(inv),
-      paymentsOf(inv).map(pm => `${pm.date}: ${pm.amount}${inrNote(pm)}${pm.withheld ? ` + TDS ${pm.withheld}` : ''} (${payTiming(pm, inv).text})`).join(' | '),
+      inv.invoiceDate, dueDateOf(inv), totalInr(inv), receivedInr(inv), withheldInr(inv), balanceInr(inv),
+      paymentsOf(inv).map(pm => `${pm.date}: ₹${pmInr(pm, inv)}${pm.withheld ? ` + TDS ₹${toInr(inv, pm.withheld)}` : ''} (${payTiming(pm, inv).text})`).join(' | '),
       timingText(t), t.days,
     ]))
     const blob = new Blob(['\ufeff' + lines.map(l => l.map(esc).join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' })
@@ -2350,7 +2366,7 @@ const Invoices = () => {
       setPaying(null)
       showToast('success', data.status === 'paid'
         ? `${data.invoiceNumber} paid in full`
-        : `${money(settles, data.currency)}${inrPaid && Number(p.amountInr) > 0 ? ` (₹${round2(p.amountInr).toLocaleString('en-IN')})` : ''} recorded · ${money(balanceOf(data), data.currency)} still due`)
+        : `${inrPaid ? rs(p.amountInr) : rs(settles)} recorded · ${rs(balanceInr(data))} still due`)
     } catch (err) { setPaying(cur => cur && { ...cur, error: err.message }) } finally { setBusy('') }
   }
   const removePayment = async (inv, pid) => {
@@ -2374,7 +2390,7 @@ const Invoices = () => {
       if (!res.ok) throw new Error(data.error || 'Could not update')
       replace(data)
       forgetProjectCache()
-      showToast('success', status === 'paid' ? `${data.invoiceNumber} paid · ${money(data.amountPaid, data.currency)} on ${fmtDate(data.paidDate)}` : `${data.invoiceNumber} marked ${status}`)
+      showToast('success', status === 'paid' ? `${data.invoiceNumber} paid · ${rs(receivedInr(data))} on ${fmtDate(data.paidDate)}` : `${data.invoiceNumber} marked ${status}`)
       return true
     } catch (err) { showToast('error', err.message); return false } finally { setBusy(''); setConfirm(null) }
   }
@@ -2462,6 +2478,9 @@ const Invoices = () => {
         .ivp-kpi-val { font-size: clamp(24px, 2.3vw, 32px); font-weight: 800; letter-spacing: -0.6px; margin-top: 4px; font-variant-numeric: tabular-nums; }
         .ivp-kpi-val.amber { color: #fcd34d; }
         .ivp-kpi-val.rose { color: #fda4af; }
+        .ivp-kpi-fig { all: unset; cursor: pointer; border-radius: 10px; padding: 2px 4px; margin: -2px -4px; }
+        .ivp-kpi-fig:hover { background: rgba(255,255,255,0.08); }
+        .ivp-kpi-fig:focus-visible { outline: 2px solid #a5b4fc; }
         .ivp-kpi-cur { font-size: 11px; font-weight: 600; color: #a5b4fc; margin-left: 6px; letter-spacing: 0.5px; }
         .ivp-kpi-pills { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
         .ivp-kpi-pill { padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.16); color: #e0e7ff; white-space: nowrap; }
@@ -2564,30 +2583,33 @@ const Invoices = () => {
       {/* ─── Summary banner ─── */}
       <div className="ivp-kpi">
         <div className="ivp-kpi-figs">
-          {Object.keys(totalsByCur).length === 0 ? (
-            <div>
-              <div className="ivp-kpi-label">Billed</div>
-              <div className="ivp-kpi-val">{money(0, 'INR')}</div>
-            </div>
-          ) : Object.entries(totalsByCur).map(([c, t], idx) => (
-            <React.Fragment key={c}>
-              {idx > 0 && <div className="ivp-kpi-sep" />}
-              <div>
-                <div className="ivp-kpi-label">Billed{Object.keys(totalsByCur).length > 1 && <span className="ivp-kpi-cur">{c}</span>}</div>
-                <div className="ivp-kpi-val">{money(t.billed, c)}</div>
-              </div>
-              <div className="ivp-kpi-sep" />
-              <div>
-                <div className="ivp-kpi-label amber">Unpaid{Object.keys(totalsByCur).length > 1 && <span className="ivp-kpi-cur">{c}</span>}</div>
-                <div className="ivp-kpi-val amber">{money(t.unpaid, c)}</div>
-              </div>
-            </React.Fragment>
-          ))}
+          <div>
+            <div className="ivp-kpi-label">Billed</div>
+            <div className="ivp-kpi-val">{rs(sums.billed)}</div>
+          </div>
+          <div className="ivp-kpi-sep" />
+          <div>
+            <div className="ivp-kpi-label" style={{ color: '#86efac' }}>Received</div>
+            <div className="ivp-kpi-val" style={{ color: '#86efac' }}>{rs(sums.received)}</div>
+          </div>
+          <div className="ivp-kpi-sep" />
+          <button type="button" className="ivp-kpi-fig" onClick={() => { setView('invoices'); setStatusFilter('issued') }} title="Not paid yet, not past the due date">
+            <div className="ivp-kpi-label amber">Unpaid · {sums.nUnpaid}</div>
+            <div className="ivp-kpi-val amber">{rs(sums.unpaid)}</div>
+          </button>
+          <div className="ivp-kpi-sep" />
+          <button type="button" className="ivp-kpi-fig" onClick={() => { setView('invoices'); setStatusFilter('partial') }} title="Part received, balance not past the due date">
+            <div className="ivp-kpi-label" style={{ color: '#93c5fd' }}>Partly paid · {sums.nPartial}</div>
+            <div className="ivp-kpi-val" style={{ color: '#93c5fd' }}>{rs(sums.partial)}</div>
+          </button>
+          <div className="ivp-kpi-sep" />
+          <button type="button" className="ivp-kpi-fig" onClick={() => { setView('invoices'); setStatusFilter('overdue') }} title="Balance past the due date">
+            <div className="ivp-kpi-label" style={{ color: '#fda4af' }}>Overdue · {sums.nOverdue}</div>
+            <div className="ivp-kpi-val rose">{rs(sums.overdue)}</div>
+          </button>
         </div>
         <div className="ivp-kpi-pills">
           {draftCount > 0 && <button type="button" className="ivp-kpi-pill violet" onClick={() => setStatusFilter('draft')} title="Show drafts waiting for confirmation">{draftCount} Draft{draftCount !== 1 ? 's' : ''} to confirm</button>}
-          {overdueCount > 0 && <span className="ivp-kpi-pill rose">{overdueCount} Overdue</span>}
-          {partlyCount > 0 && <button type="button" className="ivp-kpi-pill blue" onClick={() => { setView('invoices'); setStatusFilter('partial') }} title="Show invoices with a balance still due">{partlyCount} Partly paid</button>}
           {customerFilter !== 'all' && <span className="ivp-kpi-pill" title="Figures for this customer only">{customerName}</span>}
           {monthFilter !== 'all' && <span className="ivp-kpi-pill" title="Figures for this month only">{monthLabel}</span>}
           {unfilled.length > 0 && <a href="#unfilled-timesheets" className="ivp-kpi-pill amber" title="Months with no timesheet filled">{unfilled.length} Timesheet{unfilled.length !== 1 ? 's' : ''} unfilled</a>}
@@ -2683,8 +2705,8 @@ const Invoices = () => {
           <select className="ivp-status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} aria-label="Filter by invoice status">
             <option value="all">All statuses</option>
             <option value="draft">Draft</option>
-            <option value="issued">Unpaid</option>
-            <option value="partial">Partly paid</option>
+            <option value="issued">Unpaid (not due yet)</option>
+            <option value="partial">Partly paid (not due yet)</option>
             <option value="overdue">Overdue</option>
             <option value="paid">Paid</option>
             <option value="cancelled">Cancelled</option>
@@ -2772,13 +2794,13 @@ const Invoices = () => {
                             <span className="ivp-small">{inv.month !== null && inv.month !== undefined ? `${MONTH_FULL[inv.month]} ${inv.year}` : ''}</span>
                           </td>
                           <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                            <div className="ivp-total">{money(inv.total, inv.currency)}</div>
-                            <span className="ivp-small">{inv.taxTotal ? `incl. GST ${money(inv.taxTotal, inv.currency)}` : inv.supplyType === 'export' ? 'Export' : 'No GST'}</span>
-                            {isPartlyPaid(inv) && <span className="ivp-small" style={{ color: '#b45309', fontWeight: 600 }}>Balance {money(balanceOf(inv), inv.currency)}</span>}
+                            <div className="ivp-total">{rs(totalInr(inv))}</div>
+                            <span className="ivp-small">{inv.taxTotal ? `incl. GST ${rs(toInr(inv, inv.taxTotal))}` : inv.supplyType === 'export' ? 'Export' : 'No GST'}</span>
+                            {isPartlyPaid(inv) && <span className="ivp-small" style={{ color: '#b45309', fontWeight: 600 }}>Balance {rs(balanceInr(inv))}</span>}
                           </td>
                           <td>
-                            <span className={`iv-badge ${isPartlyPaid(inv) ? 'partial' : overdue ? 'overdue' : inv.status}`}>
-                              {inv.status === 'draft' ? 'Draft' : isPartlyPaid(inv) ? 'Partly paid' : inv.status === 'issued' ? (overdue ? 'Overdue' : 'Unpaid') : inv.status === 'paid' ? 'Paid' : 'Cancelled'}
+                            <span className={`iv-badge ${overdue ? 'overdue' : isPartlyPaid(inv) ? 'partial' : inv.status}`}>
+                              {inv.status === 'draft' ? 'Draft' : overdue ? (isPartlyPaid(inv) ? 'Overdue · part paid' : 'Overdue') : isPartlyPaid(inv) ? 'Partly paid' : inv.status === 'issued' ? 'Unpaid' : inv.status === 'paid' ? 'Paid' : 'Cancelled'}
                             </span>
                             {inv.status === 'draft' && <span className="ivp-small" style={{ display: 'block', marginTop: 4 }}>
                               {inv.autoLines === false ? 'Edited · check and confirm' : 'Follows attendance · check and confirm'}
@@ -2787,10 +2809,10 @@ const Invoices = () => {
                               <span className="ivp-paylines">
                                 {paymentsOf(inv).map((pm, i) => (
                                   <span key={pm._id || i} style={{ display: 'block' }}>
-                                    {money(pm.amount, inv.currency)}{inrNote(pm)}{pm.withheld > 0 ? ` + TDS ${money(pm.withheld, inv.currency)}` : ''} on {fmtDate(pm.date)}
+                                    {rs(pmInr(pm, inv))}{pm.withheld > 0 ? ` + TDS ${rs(toInr(inv, pm.withheld))}` : ''} on {fmtDate(pm.date)}
                                   </span>
                                 ))}
-                                {isPartlyPaid(inv) && <span style={{ display: 'block', color: '#b45309', fontWeight: 600 }}>{money(balanceOf(inv), inv.currency)} remaining</span>}
+                                {isPartlyPaid(inv) && <span style={{ display: 'block', color: '#b45309', fontWeight: 600 }}>{rs(balanceInr(inv))} remaining</span>}
                               </span>
                             )}
                             {(() => {
@@ -2894,15 +2916,15 @@ const Invoices = () => {
                         <td>{project}<span className="ivp-small">{inv.month !== null && inv.month !== undefined ? `${MONTH_FULL[inv.month]} ${inv.year}` : ''}</span></td>
                         <td>{inv.buyer?.legalName}</td>
                         <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(dueDateOf(inv))}</td>
-                        <td className="num">{money(inv.total, inv.currency)}</td>
-                        <td className="num">{paidSoFar(inv) > 0 ? money(paidSoFar(inv), inv.currency) : '—'}</td>
-                        <td className="num" style={{ fontWeight: 600, color: balanceOf(inv) > 0 ? '#b45309' : '#047857' }}>{balanceOf(inv) > 0 ? money(balanceOf(inv), inv.currency) : 'Nil'}</td>
+                        <td className="num">{rs(totalInr(inv))}</td>
+                        <td className="num">{receivedInr(inv) > 0 ? rs(receivedInr(inv)) : '—'}</td>
+                        <td className="num" style={{ fontWeight: 600, color: balanceOf(inv) > 0 ? '#b45309' : '#047857' }}>{balanceOf(inv) > 0 ? rs(balanceInr(inv)) : 'Nil'}</td>
                         <td>
                           {list.length === 0 ? <span style={{ color: '#cbd5e1' }}>—</span> : list.map((pm, i) => {
                             const pt = payTiming(pm, inv)
                             return (
                               <div key={pm._id || i} className="ivt-pay">
-                                <b>{money(pm.amount, inv.currency)}</b>{pm.withheld > 0 && <span style={{ color: '#64748b' }}>+ TDS {money(pm.withheld, inv.currency)}</span>}
+                                <b>{rs(pmInr(pm, inv))}</b>{pm.withheld > 0 && <span style={{ color: '#64748b' }}>+ TDS {rs(toInr(inv, pm.withheld))}</span>}
                                 <span style={{ color: '#64748b' }}>on {fmtDate(pm.date)}</span>
                                 <span className={`iv-tchip ${pt.cls}`}>{pt.text}</span>
                               </div>
@@ -2976,7 +2998,7 @@ const Invoices = () => {
               <div className="iv-mhead">
                 <div>
                   <div className="iv-mtitle">{canAdd ? 'Record payment' : 'Payments'} · {inv.invoiceNumber}</div>
-                  <div className="iv-msub">{inv.buyer?.legalName} · Total {money(inv.total, cur)} · Received {money(paidSoFar(inv), cur)} · Balance {money(bal, cur)}</div>
+                  <div className="iv-msub">{inv.buyer?.legalName} · Total {rs(totalInr(inv))} · Received {rs(receivedInr(inv))} · Balance {rs(balanceInr(inv))}</div>
                 </div>
                 <button className="iv-x" onClick={() => setPaying(null)} aria-label="Close">×</button>
               </div>
@@ -2994,7 +3016,7 @@ const Invoices = () => {
                             {pm.note && <span style={{ display: 'block', fontSize: 12, color: '#64748b', marginTop: 2 }}>{pm.note}</span>}
                           </span>
                           <span style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
-                            <span>{money(pm.amount, cur)}{inrNote(pm)}{pm.withheld > 0 ? ` + TDS ${money(pm.withheld, cur)}` : ''}</span>
+                            <span>{rs(pmInr(pm, inv))}{pm.withheld > 0 ? ` + TDS ${rs(toInr(inv, pm.withheld))}` : ''}</span>
                             {paying.removing === pid
                               ? <><button className="iv-btn sm danger" onClick={() => removePayment(inv, pid)} disabled={busy === inv._id}>Remove</button><button className="iv-btn sm" onClick={() => setPaying({ ...paying, removing: null })}>Keep</button></>
                               : <button className="iv-del" title="Remove this payment (entered by mistake)" aria-label="Remove payment" onClick={() => setPaying({ ...paying, removing: pid })}>×</button>}
@@ -3002,7 +3024,7 @@ const Invoices = () => {
                         </div>
                       )
                     })}
-                    <div className="bal"><span>Balance due</span><span>{money(bal, cur)}</span></div>
+                    <div className="bal"><span>Balance due</span><span>{rs(balanceInr(inv))}</span></div>
                   </div>
                 )}
                 {tm && <div style={{ marginTop: 10, fontSize: 12.5, color: '#64748b', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}><span className={`iv-tchip ${tm.key}`}>{timingText(tm)}</span> due {fmtDate(dueDateOf(inv))}</div>}
@@ -3034,14 +3056,14 @@ const Invoices = () => {
                       </div>
                     </>) : (
                     <div className="iv-field">
-                      <label>Amount received ({cur})</label>
+                      <label>Amount received (₹)</label>
                       <input type="number" min="0" step="any" className="iv-input" value={paying.amount} onChange={e => setPaying({ ...paying, amount: e.target.value, error: '' })} aria-label="Amount received" />
                     </div>
                     )}
                     {!inrPaid && <div className="iv-field">
-                      <label>TDS withheld ({cur})</label>
+                      <label>TDS withheld (₹)</label>
                       <input type="number" min="0" step="any" className="iv-input" value={paying.withheld} onChange={e => setPaying({ ...paying, withheld: e.target.value, error: '' })} aria-label="TDS withheld" />
-                      {tdsLeft > 0 && <span className="iv-hint">Filled in: {inv.tdsPercent}% TDS still to be deducted ({money(tdsLeft, cur)}) — change it if the client deducted a different amount</span>}
+                      {tdsLeft > 0 && <span className="iv-hint">Filled in: {inv.tdsPercent}% TDS still to be deducted ({rs(tdsLeft)}) — change it if the client deducted a different amount</span>}
                     </div>}
                     {inrPaid ? (
                       <div className="iv-field">
@@ -3058,8 +3080,8 @@ const Invoices = () => {
                     </div>
                   </div>
                   <div style={{ marginTop: 12, fontSize: 12.5, color: after > 0.009 ? '#b45309' : after < -0.009 ? '#dc2626' : '#15803d' }}>
-                    {after > 0.009 ? `${money(after, cur)} will still be due — the invoice stays Partly paid`
-                      : after < -0.009 ? `That is ${money(-after, cur)} more than the balance`
+                    {after > 0.009 ? `${rs(toInr(inv, after))} will still be due — the invoice stays Partly paid`
+                      : after < -0.009 ? `That is ${rs(toInr(inv, -after))} more than the balance`
                       : '✓ This payment settles the invoice'}
                     {paying.date && <span style={{ color: '#64748b' }}> · {payTiming({ date: paying.date }, inv).text}</span>}
 

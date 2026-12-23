@@ -4,8 +4,9 @@ import React, { useState, useEffect, useMemo } from 'react'
 //  INCOME TRACKER — what is due to come in each month, by the month the work was done
 //
 //  Work done in a month is paid after the project's days cycle (Project Master):
-//    due month = the month of (last day of the work month + days cycle)
-//    e.g. November work · 30 days → December · 15 days → December · 45 / 60 days → January
+//    due date = last day of the work month + days cycle; shown in the due date's month,
+//    or the next month when the due date is after the 25th (due 26 Nov → December)
+//    e.g. November work · 15 days → due 15 Dec → December · 30 days → due 30 Dec → January
 //  One row per project + work month due in the month on screen:
 //    To Be Received = the invoice for that work month (total − TDS, in ₹), else the Project Tracker's
 //                     "To Be Received" for the month
@@ -200,7 +201,15 @@ const dueDateIso = (year, month, cycle) => {
   const d = new Date(Date.UTC(year, month + 1, 0) + cycle * 86400000)
   return d.toISOString().slice(0, 10)
 }
-const dueMonthKey = (year, month, cycle) => monthOfIso(dueDateIso(year, month, cycle))
+// The Income Tracker month a due date falls in: on or before the 25th → that month; after the 25th → the next month
+// (due 26 Nov → December · due 25 Nov → November)
+const trackerMonthOfIso = (iso) => {
+  const k = monthOfIso(iso)
+  if (k === null) return null
+  const day = Number(String(iso).slice(8, 10)) || 1
+  return day > 25 ? k + 1 : k
+}
+const dueMonthKey = (year, month, cycle) => trackerMonthOfIso(dueDateIso(year, month, cycle))
 // Payments on an invoice, each with the ₹ that came in (₹ typed on international invoices, else amount × rate)
 const paymentsOfInv = (inv) => {
   const list = Array.isArray(inv.payments) ? inv.payments : []
@@ -379,7 +388,7 @@ const Incometracker = () => {
 
     // Invoices not linked to a project → due in the month of their due date
     invoices.filter(inv => !inv.projectId || !projectIds.has(String(inv.projectId))).forEach(inv => {
-      const k = monthOfIso(inv.dueDate || inv.invoiceDate)
+      const k = trackerMonthOfIso(inv.dueDate || inv.invoiceDate)
       if (k === null || k < range.start || k > range.end) return
       const w = workMonthOf(inv)
       const pays = paymentsOfInv(inv)
@@ -412,6 +421,34 @@ const Incometracker = () => {
     due: round2(tables.reduce((t, x) => t + x.totals.due, 0)),
     received: round2(tables.reduce((t, x) => t + x.totals.received, 0)),
     outstanding: round2(tables.reduce((t, x) => t + x.totals.balance, 0)),
+  }
+
+  // Download what's on screen (opens in Excel): one line per payment due, with its work month
+  const downloadExcel = () => {
+    const esc = (v) => { const x = String(v ?? ''); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x }
+    const lines = [['Due Month', 'Project', 'Type', 'Days Cycle', 'Work Month', 'Due Date', 'Invoice', 'To Be Received (₹)', 'Received (₹)', 'Balance (₹)', 'Status', 'Payments']]
+    tables.forEach(t => {
+      t.rows.forEach(r => {
+        const status = r.pending ? 'Loading' : Math.abs(r.balance) < 1 ? 'Settled' : r.balance < 0 ? 'Extra received' : r.received > 0 ? 'Part received' : 'Not received'
+        const pays = [
+          ...r.pays.map(x => `${fmtDay(String(x.date || '').slice(0, 10))}: ₹${round2(x.inr)}${x.fxRate ? ` @ ₹${round2(x.fxRate)}` : ''}${x.note ? ` (${x.note})` : ''}`),
+          ...(r.typed > 0 ? [`Project Tracker: ₹${r.typed}`] : []),
+        ].join(' | ')
+        lines.push([
+          `${MONTH_FULL[t.month]} ${t.year}`, r.e.name, r.e.type, r.cycle ? `${r.cycle} days` : '',
+          r.workMonth !== null ? `${MONTH_FULL[r.workMonth]} ${r.workYear}` : '', r.dueDay ? fmtDay(r.dueDay) : '',
+          r.inv ? (r.inv.invoiceNumber || 'Draft') : '', r.due, r.received, Math.abs(r.balance) < 1 ? 0 : r.balance, status, pays,
+        ])
+      })
+      lines.push([`${MONTH_FULL[t.month]} ${t.year}`, 'Total', '', '', '', '', '', t.totals.due, t.totals.received, Math.abs(t.totals.balance) < 1 ? 0 : t.totals.balance, '', ''])
+    })
+    const blob = new Blob(['\ufeff' + lines.map(l => l.map(esc).join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `Income_Tracker_${periodLabel.replace(/[^a-z0-9]+/gi, '_')}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
   }
 
   const stepMonth = (delta) => {
@@ -457,6 +494,9 @@ const Incometracker = () => {
           appearance: none; -webkit-appearance: none; height: 38px; border-radius: 10px; border: 1px solid #cbd5e1; background: #fff; color: #0f172a;
           font: inherit; font-size: 13.5px; font-weight: 600; padding: 0 36px 0 14px; cursor: pointer; min-width: 220px; outline: none;
         }
+        .it-dl { display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 14px; border-radius: 10px; border: 1px solid #0f172a; background: #0f172a; color: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+        .it-dl:hover:not(:disabled) { background: #000; }
+        .it-dl:disabled { opacity: .4; cursor: default; }
         .it-select:focus { border-color: #6366f1; box-shadow: 0 0 0 4px rgba(99,102,241,.12); }
 
         /* KPI banner */
@@ -582,6 +622,10 @@ const Incometracker = () => {
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
             </div>
             <button className="it-nav" onClick={() => stepMonth(1)} disabled={!view.startsWith('m-')} aria-label="Next month">›</button>
+            <button className="it-dl" onClick={downloadExcel} disabled={loading || tables.every(t => t.rows.length === 0)} title="Download this period (opens in Excel)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+              Download Excel
+            </button>
           </div>
         </div>
 
@@ -700,7 +744,7 @@ const Incometracker = () => {
         ))}
 
         <p className="it-legend">
-          Each month lists the payments due in it: work month + the project's days cycle (e.g. November work, 30 days → December; 45 days → January) ·
+          Each month lists the payments due in it: last day of the work month + the project's days cycle; a due date after the 25th shows in the next month (due 26 Nov → December) ·
           To be received = the invoice for that work month (total − TDS), else the Project Tracker's amount ·
           Received = payments recorded on the invoice (₹ that came in), else "Received" in the Project Tracker ·
           Balance = to be received − received, kept on that row — nothing is carried forward · ⓘ shows the months and payments
@@ -732,7 +776,7 @@ const Incometracker = () => {
                       <div className="it-workbox-lbl">Work month → due</div>
                       <div className="it-workbox-val">
                         {wl} → {r.dueDay ? fmtDay(r.dueDay) : `${MONTH_FULL[month]} ${year}`}
-                        {r.cycle && <span className="it-workbox-note">(last day of {r.workMonth !== null ? MONTH_FULL[r.workMonth] : 'the month'} + {r.cycle} days)</span>}
+                        {r.cycle && <span className="it-workbox-note">(last day of {r.workMonth !== null ? MONTH_FULL[r.workMonth] : 'the month'} + {r.cycle} days{r.dueDay && Number(r.dueDay.slice(8, 10)) > 25 ? ' · after the 25th, so shown in the next month' : ''})</span>}
                       </div>
                     </div>
                   </div>
