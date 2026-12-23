@@ -2597,16 +2597,21 @@ const Invoices = () => {
             <div className="ivp-kpi-label amber">Unpaid · {sums.nUnpaid}</div>
             <div className="ivp-kpi-val amber">{rs(sums.unpaid)}</div>
           </button>
-          <div className="ivp-kpi-sep" />
-          <button type="button" className="ivp-kpi-fig" onClick={() => { setView('invoices'); setStatusFilter('partial') }} title="Part received, balance not past the due date">
-            <div className="ivp-kpi-label" style={{ color: '#93c5fd' }}>Partly paid · {sums.nPartial}</div>
-            <div className="ivp-kpi-val" style={{ color: '#93c5fd' }}>{rs(sums.partial)}</div>
-          </button>
-          <div className="ivp-kpi-sep" />
-          <button type="button" className="ivp-kpi-fig" onClick={() => { setView('invoices'); setStatusFilter('overdue') }} title="Balance past the due date">
-            <div className="ivp-kpi-label" style={{ color: '#fda4af' }}>Overdue · {sums.nOverdue}</div>
-            <div className="ivp-kpi-val rose">{rs(sums.overdue)}</div>
-          </button>
+          {/* Shown only when there is something partly paid / overdue */}
+          {sums.nPartial > 0 && sums.partial > 0 && <>
+            <div className="ivp-kpi-sep" />
+            <button type="button" className="ivp-kpi-fig" onClick={() => { setView('invoices'); setStatusFilter('partial') }} title="Part received, balance not past the due date">
+              <div className="ivp-kpi-label" style={{ color: '#93c5fd' }}>Partly paid · {sums.nPartial}</div>
+              <div className="ivp-kpi-val" style={{ color: '#93c5fd' }}>{rs(sums.partial)}</div>
+            </button>
+          </>}
+          {sums.nOverdue > 0 && sums.overdue > 0 && <>
+            <div className="ivp-kpi-sep" />
+            <button type="button" className="ivp-kpi-fig" onClick={() => { setView('invoices'); setStatusFilter('overdue') }} title="Balance past the due date">
+              <div className="ivp-kpi-label" style={{ color: '#fda4af' }}>Overdue · {sums.nOverdue}</div>
+              <div className="ivp-kpi-val rose">{rs(sums.overdue)}</div>
+            </button>
+          </>}
         </div>
         <div className="ivp-kpi-pills">
           {draftCount > 0 && <button type="button" className="ivp-kpi-pill violet" onClick={() => setStatusFilter('draft')} title="Show drafts waiting for confirmation">{draftCount} Draft{draftCount !== 1 ? 's' : ''} to confirm</button>}
