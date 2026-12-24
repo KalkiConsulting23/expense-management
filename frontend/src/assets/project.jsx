@@ -22,7 +22,11 @@ const typeConfig = {
   hourly:  { icon: "⏱️", label: "Hourly",  sub: "Per-hour basis" },
   daily:   { icon: "🪙", label: "Daily",   sub: "Daily rate" },
   monthly: { icon: "📅", label: "Monthly", sub: "Monthly retainer" },
+  milestone: { icon: "🎯", label: "Milestone", sub: "Fixed amount paid in parts" },
 };
+
+// One empty milestone row (percent of the project amount + its due date)
+const blankMilestone = () => ({ key: Math.random().toString(36).slice(2), name: "", percent: "", dueDate: "" });
 
 const SCOPES = [
   { value: "domestic",      icon: "🏠", label: "Domestic",      badge: "INR (₹)" },
@@ -60,6 +64,9 @@ const BLANK_FORM = {
   staffRates: {},
   // Customer to invoice for this project (optional)
   customerId: "",
+  // Milestone projects: the whole project amount (expectedAmount) and its milestones
+  projectAmount: "",
+  milestones: [],
   // International projects paid in ₹: the fixed ₹ amount received (per month / day / hour).
   // It is shown in the project's currency with the exchange rate; later changes are made
   // month by month in the Project Tracker (⋯ → Pay received in ₹).
@@ -119,6 +126,16 @@ const AddProject = () => {
   };
 
   const isIntl = formData.projectScope === "international";
+  // Milestone project: a fixed project amount paid in parts, each with its own due date
+  const isMilestone = formData.projectType === "milestone";
+  const msPercent = formData.milestones.reduce((t, m) => t + (Number(m.percent) || 0), 0);
+  const fmtPct = (n) => Math.round(n * 100) / 100;
+  const setMilestone = (key, field, value) => {
+    setFormData((p) => ({ ...p, milestones: p.milestones.map(m => (m.key === key ? { ...m, [field]: value } : m)) }));
+    setErrors((p) => ({ ...p, milestones: undefined }));
+  };
+  const addMilestone = () => setFormData((p) => ({ ...p, milestones: [...p.milestones, blankMilestone()] }));
+  const removeMilestone = (key) => setFormData((p) => ({ ...p, milestones: p.milestones.filter(m => m.key !== key) }));
   // International project paid in ₹ → you enter the ₹ amount you receive
   // Payments received in ₹ are entered when you record a payment on the invoice (Invoices → Record payment),
   // so a project only needs the staff rates and dates
@@ -222,6 +239,7 @@ const AddProject = () => {
     setFormData((p) => ({
       ...p,
       projectType: type,
+      milestones: type === "milestone" && !p.milestones.length ? [blankMilestone()] : p.milestones,
       expectedAmount: "",
       defaultHourlyRate: "",
       defaultDailyRate: "",
@@ -238,6 +256,13 @@ const AddProject = () => {
       const n = Number(formData.fullPayDays);
       if (!Number.isInteger(n) || n < 1 || n > 31) e.fullPayDays = "Enter the days for full pay (1–31)";
     }
+    if (isMilestone) {
+      if (!(Number(formData.projectAmount) > 0)) e.projectAmount = "Enter the project amount";
+      if (!formData.milestones.length) e.milestones = "Add at least one milestone";
+      else if (formData.milestones.some(m => !(Number(m.percent) > 0) || Number(m.percent) > 100)) e.milestones = "Give every milestone a percentage above 0";
+      else if (formData.milestones.some(m => !m.dueDate)) e.milestones = "Pick a due date for every milestone";
+      else if (msPercent > 100.0001) e.milestones = `The milestones add up to ${fmtPct(msPercent)}% — they can't be more than 100%`;
+    }
     if (!formData.startDate)          e.startDate    = "Start date is required";
     if (!formData.endDate)            e.endDate      = "End date is required";
     if (formData.startDate && formData.endDate && formData.endDate < formData.startDate) {
@@ -253,7 +278,7 @@ const AddProject = () => {
         (Number(formData.tdsPercent) < 0 || Number(formData.tdsPercent) > 100)) {
       e.tdsPercent = "Enter 0 to 100%";
     }
-    if (formData.assignedStaff.length > 0 && !formData.loginTime) {
+    if (!isMilestone && formData.assignedStaff.length > 0 && !formData.loginTime) {
       e.loginTime = "Set a login time for the assigned staff";
     }
     if (formData.lateWindowMinutes !== "" &&
@@ -267,7 +292,7 @@ const AddProject = () => {
       if (formData.projectType && formData.assignedStaff.length === 0) {
         e.assignedStaff = "Add at least one staff member — their attendance is tracked on this project";
       }
-    } else if (formData.projectType) {
+    } else if (formData.projectType && !isMilestone) {
       // The project amount comes from the staff rates
       if (formData.assignedStaff.length === 0) {
         e.assignedStaff = "Add at least one staff member — the project amount comes from their rates";
@@ -294,11 +319,11 @@ const AddProject = () => {
     // (so the totals match); the ₹ amount itself is saved in inrPay and used for billing
     const inrShare = inrMode && formData.assignedStaff.length
       ? Math.max(0.01, Math.round((inrInForeign / formData.assignedStaff.length) * 100) / 100) : 0;
-    const staffRatesList = formData.assignedStaff.map((id) => ({
+    const staffRatesList = isMilestone ? [] : formData.assignedStaff.map((id) => ({
       staffId: id,
       rate: inrMode ? inrShare : Number(formData.staffRates[id]) || 0,
     }));
-    const finalAmount = formData.projectType === "monthly" ? teamTotal : 0;
+    const finalAmount = formData.projectType === "monthly" ? teamTotal : isMilestone ? Number(formData.projectAmount) || 0 : 0;
     const hourlyRateVal = formData.projectType === "hourly" ? teamTotal : 0;
     const dailyRateVal = formData.projectType === "daily" ? teamTotal : 0;
 
@@ -325,8 +350,12 @@ const AddProject = () => {
       // Team & project attendance
       loginTime:         formData.loginTime,
       lateWindowMinutes: formData.lateWindowMinutes === "" ? 30 : Number(formData.lateWindowMinutes),
-      assignedStaff:     formData.assignedStaff,
+      assignedStaff:     isMilestone ? [] : formData.assignedStaff,
       staffRates:        staffRatesList,
+      // Milestone project: each milestone's share of the project amount and its due date
+      ...(isMilestone ? {
+        milestones: formData.milestones.map(m => ({ name: m.name.trim(), percent: Number(m.percent), dueDate: m.dueDate })),
+      } : {}),
       // Customer to invoice (empty = choose it when raising the invoice)
       customerId:        formData.customerId || null,
       // Paid in ₹: the amount received, from the start month (change it later month by month)
@@ -375,8 +404,8 @@ const AddProject = () => {
   const sym = CURRENCY_SYMBOLS[formData.currency] || "₹";
 
   // Base value for the previews = the team total
-  const baseVal = teamTotal;
-  const unit = formData.projectType === "hourly" ? " / hr" : formData.projectType === "daily" ? " / day" : " / month";
+  const baseVal = isMilestone ? Number(formData.projectAmount) || 0 : teamTotal;
+  const unit = isMilestone ? "" : formData.projectType === "hourly" ? " / hr" : formData.projectType === "daily" ? " / day" : " / month";
   const rateWord = formData.projectType === "hourly" ? "Hourly" : formData.projectType === "daily" ? "Daily" : "Monthly";
   const gstTotal = Number(baseVal) * (1 + GST_RATE);
   const fmt = (n) => n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
@@ -724,6 +753,13 @@ const AddProject = () => {
         .ap-rate-input .ap-input { padding-top: 8px; padding-bottom: 8px; font-size: 13.5px; }
         .ap-rate-remove { border: none; background: transparent; color: #9ca3af; font-size: 18px; line-height: 1; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
         .ap-rate-remove:hover { color: #dc2626; background: #fef2f2; }
+        .ap-ms-row { flex-wrap: wrap; }
+        .ap-ms-no { width: 22px; height: 22px; border-radius: 50%; background: #f3f4f6; color: #52525b; font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        .ap-ms-name { flex: 1 1 180px; min-width: 140px; padding: 8px 11px; font-size: 13px; }
+        .ap-ms-pct { width: 92px; flex-shrink: 0; }
+        .ap-ms-pct .ap-input { padding: 8px 11px; font-size: 13px; }
+        .ap-ms-amt { min-width: 90px; text-align: right; font-size: 13px; font-weight: 600; color: #18181b; font-variant-numeric: tabular-nums; }
+        .ap-ms-date { width: 150px; flex-shrink: 0; padding: 8px 11px; font-size: 13px; }
         .ap-rate-total { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; background: #fafafa; font-size: 12.5px; color: #6b7280; }
         .ap-rate-total strong { font-size: 14px; color: #18181b; font-variant-numeric: tabular-nums; }
         .ap-optional { font-size: 10.5px; font-weight: 500; color: #9ca3af; background: #f3f4f6; padding: 2px 7px; border-radius: 20px; }
@@ -1044,7 +1080,7 @@ const AddProject = () => {
             <div className="ap-field">
               <div className="ap-label">Billing Type <span className="ap-required">*</span></div>
               <div className="ap-type-group">
-                {["hourly", "daily", "monthly"].map((t) => (
+                {["hourly", "daily", "monthly", "milestone"].map((t) => (
                   <button key={t} className={`ap-type-btn${formData.projectType === t ? " active" : ""}`} onClick={() => handleTypeChange(t)} type="button">
                     {typeConfig[t].icon} {typeConfig[t].label}
                     {formData.projectType === t && <span style={{ fontSize: 11 }}>✓</span>}
@@ -1107,8 +1143,63 @@ const AddProject = () => {
               </div>
             )}
 
+            {isMilestone && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+                <div className="ap-section-label">Milestone Settings</div>
+                {isIntl && currencyPicker}
+                <div className="ap-field" style={{ maxWidth: 320 }}>
+                  <label className="ap-label" htmlFor="project-amount">Project Amount ({formData.currency}, before GST) <span className="ap-required">*</span></label>
+                  <div className="ap-prefix-wrap">
+                    <span className="ap-prefix">{sym}</span>
+                    <input id="project-amount" className={`ap-input has-prefix${errors.projectAmount ? " err" : ""}`} name="projectAmount" type="number" min="0" step="any"
+                      value={formData.projectAmount} onChange={handleChange} placeholder="e.g. 100000" />
+                  </div>
+                  {errors.projectAmount && <div className="ap-err">⚠ {errors.projectAmount}</div>}
+                </div>
+
+                <div className="ap-field">
+                  <div className="ap-label">Milestones <span className="ap-required">*</span> <span className="ap-muted">(% of the project amount · due date)</span></div>
+                  {formData.milestones.length > 0 && (
+                    <div className="ap-rate-list">
+                      {formData.milestones.map((m, i) => {
+                        const amt = (Number(formData.projectAmount) || 0) * (Number(m.percent) || 0) / 100;
+                        return (
+                          <div key={m.key} className="ap-rate-row ap-ms-row">
+                            <span className="ap-ms-no">{i + 1}</span>
+                            <input className="ap-input ap-ms-name" value={m.name} onChange={(e) => setMilestone(m.key, "name", e.target.value)}
+                              placeholder={`Milestone ${i + 1} (e.g. Design sign-off)`} aria-label={`Milestone ${i + 1} name`} />
+                            <div className="ap-prefix-wrap ap-ms-pct">
+                              <input className="ap-input" type="number" min="0" max="100" step="any" value={m.percent}
+                                onChange={(e) => setMilestone(m.key, "percent", e.target.value)} placeholder="10" aria-label={`Milestone ${i + 1} percent`} style={{ paddingRight: 30 }} />
+                              <span className="ap-suffix">%</span>
+                            </div>
+                            <span className="ap-ms-amt" title="Project amount × %">{sym}{fmt(amt)}</span>
+                            <input className="ap-input ap-ms-date" type="date" value={m.dueDate} onChange={(e) => setMilestone(m.key, "dueDate", e.target.value)} aria-label={`Milestone ${i + 1} due date`} />
+                            <button type="button" className="ap-rate-remove" aria-label={`Remove milestone ${i + 1}`} onClick={() => removeMilestone(m.key)}>×</button>
+                          </div>
+                        );
+                      })}
+                      <div className="ap-rate-total">
+                        <span>{formData.milestones.length} milestone{formData.milestones.length !== 1 ? "s" : ""} · {fmtPct(msPercent)}% of the project</span>
+                        <strong>{sym}{fmt((Number(formData.projectAmount) || 0) * msPercent / 100)}</strong>
+                      </div>
+                    </div>
+                  )}
+                  <button type="button" className="ap-btn ghost" style={{ alignSelf: "flex-start", marginTop: 8 }} onClick={addMilestone}><PlusIcon /> Add milestone</button>
+                  {errors.milestones && <div className="ap-err">⚠ {errors.milestones}</div>}
+                  <div className="ap-cycle-hint">
+                    {msPercent < 99.9999 && formData.milestones.length > 0 && Number(formData.projectAmount) > 0
+                      ? <>{fmtPct(100 - msPercent)}% ({sym}{fmt((Number(formData.projectAmount) || 0) * (100 - msPercent) / 100)}) isn't in a milestone yet. </>
+                      : null}
+                    Each milestone shows in the Project Tracker in its due date's month — raise its invoice from there (⋯ → Raise invoice). E.g. {sym}1,00,000 · 10% → {sym}10,000.
+                  </div>
+                </div>
+                {!isIntl && taxBlock}
+              </div>
+            )}
+
             {/* ─── Attendance login for the assigned staff ─── */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            {!isMilestone && <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
               <div className="ap-section-label">Attendance Login</div>
 
               <div className="ap-time-row">
@@ -1157,7 +1248,7 @@ const AddProject = () => {
                   <>Set the time the assigned staff log in to this project each day.</>
                 )}
               </div>
-            </div>
+            </div>}
 
               <div className="ap-actions">
                 <span className="ap-note"><span className="ap-required">*</span> Required fields</span>

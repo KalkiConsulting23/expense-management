@@ -55,6 +55,10 @@ const invoiceSchema = new mongoose.Schema(
     projectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Project', default: null },
     month: { type: Number, min: 0, max: 11, default: null }, // 0 = January (the project month billed)
     year: { type: Number, default: null },
+    // Milestone projects: the milestone this invoice bills (project.milestones[]._id) and its name.
+    // month / year = the milestone's due month. One invoice per milestone (not per month).
+    milestoneId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    milestoneName: { type: String, trim: true, default: '' },
 
     invoiceNumber: { type: String, required: true, trim: true },
     series: { type: String, trim: true, default: '' },  // "KC/2026-27" — numbers count up within a series

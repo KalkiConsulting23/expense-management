@@ -223,7 +223,8 @@ const paymentsOfInv = (inv) => {
 }
 
 // Does this project need attendance to work out its amount this month?
-const needsAttendance = (p) => (p.projectType || 'monthly').toLowerCase() !== 'monthly' || (p.assignedStaff || []).length > 0
+const needsAttendance = (p) => (p.projectType || 'monthly').toLowerCase() !== 'milestone'
+  && ((p.projectType || 'monthly').toLowerCase() !== 'monthly' || (p.assignedStaff || []).length > 0)
 
 // Coloured initials box for each project / customer row
 const AVATAR_COLORS = [
@@ -296,6 +297,8 @@ const Incometracker = () => {
       const s = parseUTCDate(p.startDate), e = parseUTCDate(p.endDate)
       if (s) min = Math.min(min, mKey(s.getFullYear(), s.getMonth()))
       if (e) max = Math.max(max, mKey(e.getFullYear(), e.getMonth()))
+      // Milestones can be due after the project's end date
+      ;(p.milestones || []).forEach(m => { const k = trackerMonthOfIso(String(m.dueDate || '').slice(0, 10)); if (k !== null) { max = Math.max(max, k); min = Math.min(min, k) } })
     })
     invoices.forEach(inv => { const k = monthOfIso(inv.paidDate); if (k !== null) max = Math.max(max, k) })
     const byFY = {}
@@ -343,7 +346,9 @@ const Incometracker = () => {
   const ledger = useMemo(() => {
     const projectIds = new Set(projects.map(p => String(p._id)))
     const invoiceFor = {}
+    const invoiceForMilestone = {}
     invoices.forEach(inv => {
+      if (inv.milestoneId) { invoiceForMilestone[String(inv.milestoneId)] = inv; return }
       if (inv.projectId && inv.month !== null && inv.month !== undefined && inv.year) invoiceFor[`${inv.projectId}|${inv.month}|${inv.year}`] = inv
     })
     const byMonth = {} // due month key → rows
@@ -351,6 +356,42 @@ const Incometracker = () => {
 
     projects.forEach(p => {
       const pid = String(p._id)
+      // Milestone project: one row per milestone, in the month of its due date (after the 25th → next month)
+      if (String(p.projectType || '').toLowerCase() === 'milestone') {
+        ;(p.milestones || []).forEach(m => {
+          const dueDay = String(m.dueDate || '').slice(0, 10)
+          const dueK = trackerMonthOfIso(dueDay)
+          if (dueK === null || dueK < range.start || dueK > range.end) return
+          const inv = invoiceForMilestone[String(m._id)]
+          let due = 0, source = ''
+          if (inv) { due = invoiceDue(inv); source = inv.invoiceNumber ? `Invoice ${inv.invoiceNumber}` : 'Invoice' }
+          else {
+            // Not invoiced yet: the milestone amount (× the month's rate for international) + GST − TDS
+            const domestic = isDomestic(p)
+            const [y, mo] = dueDay.split('-').map(Number)
+            const bd = findBreakdown(p, mo - 1, y) || {}
+            const foreign = !domestic && Boolean(p.amountsInForeignCurrency)
+            const fx = foreign ? numOr(bd.fxRate, numOr(p.defaultFxRate, 0)) : 1
+            const base = (Number(m.amount) || 0) * fx
+            const gst = domestic && p.gstApplicable ? base * GST_RATE : 0
+            const tds = domestic ? base * (Number(p.tdsPercent) || 0) / 100 : 0
+            due = base + gst - tds
+            source = 'Milestone · not invoiced yet'
+          }
+          const pays = inv ? paymentsOfInv(inv) : []
+          const received = round2(pays.reduce((t, x) => t + x.inr, 0))
+          const settled = inv && inv.status === 'paid'
+          if (!(due > 0) && !(received > 0)) return
+          const wk = fromKey(dueK)
+          add(dueK, {
+            id: `${pid}|ms-${m._id}`, e: { id: pid, name: p.projectName || 'Untitled', type: 'milestone', intl: !isDomestic(p), currency: p.currency },
+            milestone: { name: m.name || 'Milestone', percent: Number(m.percent) || 0 },
+            workYear: wk.year, workMonth: wk.month, cycle: null, dueDay, inv, pays, typed: 0,
+            due: round2(due), received, balance: settled ? 0 : round2(due - received), rateDiff: settled ? round2(received - due) : 0, pending: false, source,
+          })
+        })
+        return
+      }
       const cycle = cycleOf(p)
       const s = parseUTCDate(p.startDate), e = parseUTCDate(p.endDate)
       if (!s) return
@@ -436,7 +477,7 @@ const Incometracker = () => {
         ].join(' | ')
         lines.push([
           `${MONTH_FULL[t.month]} ${t.year}`, r.e.name, r.e.type, r.cycle ? `${r.cycle} days` : '',
-          r.workMonth !== null ? `${MONTH_FULL[r.workMonth]} ${r.workYear}` : '', r.dueDay ? fmtDay(r.dueDay) : '',
+          r.milestone ? `Milestone: ${r.milestone.name} (${round2(r.milestone.percent)}%)` : r.workMonth !== null ? `${MONTH_FULL[r.workMonth]} ${r.workYear}` : '', r.dueDay ? fmtDay(r.dueDay) : '',
           r.inv ? (r.inv.invoiceNumber || 'Draft') : '', r.due, r.received, Math.abs(r.balance) < 1 ? 0 : r.balance, status, pays,
         ])
       })
@@ -713,7 +754,8 @@ const Incometracker = () => {
                           </div>
                         </td>
                         <td className="left">
-                          {r.workMonth !== null ? <b>{MONTH_FULL[r.workMonth]} {r.workYear}</b> : <span className="it-muted">Not set</span>}
+                          {r.milestone ? <b>🎯 {r.milestone.name} · {round2(r.milestone.percent)}%</b>
+                            : r.workMonth !== null ? <b>{MONTH_FULL[r.workMonth]} {r.workYear}</b> : <span className="it-muted">Not set</span>}
                           {r.dueDay && <span className="it-small">due {fmtDay(r.dueDay)}</span>}
                         </td>
                         <td>{r.pending ? '…' : r.due ? fmt(r.due) : <span className="it-muted">—</span>}</td>
@@ -755,7 +797,8 @@ const Incometracker = () => {
         const { r, year, month } = detail
         const inv = r.inv
         const foreign = inv && inv.currency && inv.currency !== 'INR'
-        const wl = r.workMonth !== null ? `${MONTH_FULL[r.workMonth]} ${r.workYear}` : 'Not set'
+        const wl = r.milestone ? `milestone "${r.milestone.name}" (${round2(r.milestone.percent)}% of the project)`
+          : r.workMonth !== null ? `${MONTH_FULL[r.workMonth]} ${r.workYear}` : 'Not set'
         return (
           <div className="it-ov" onMouseDown={e => { if (e.target === e.currentTarget) setDetail(null) }}>
             <div className="it-pop" role="dialog" aria-modal="true" aria-label="Payment details">
@@ -763,7 +806,7 @@ const Incometracker = () => {
                 <div>
                   <div className="it-pop-eyebrow">Due in {MONTH_FULL[month]} {year}</div>
                   <div className="it-pop-title">{r.e.name}</div>
-                  <div className="it-pop-sub">For work done in {wl}{r.cycle ? ` · ${r.cycle}-day cycle` : ''}</div>
+                  <div className="it-pop-sub">{r.milestone ? `For ${wl}` : `For work done in ${wl}`}{r.cycle ? ` · ${r.cycle}-day cycle` : ''}</div>
                 </div>
                 <button type="button" className="it-x" onClick={() => setDetail(null)} aria-label="Close">✕</button>
               </div>
@@ -773,9 +816,10 @@ const Incometracker = () => {
                   <div className="it-workbox" style={{ marginTop: 0 }}>
                     <div className="it-workbox-ic">🗓</div>
                     <div>
-                      <div className="it-workbox-lbl">Work month → due</div>
+                      <div className="it-workbox-lbl">{r.milestone ? 'Milestone → due' : 'Work month → due'}</div>
                       <div className="it-workbox-val">
-                        {wl} → {r.dueDay ? fmtDay(r.dueDay) : `${MONTH_FULL[month]} ${year}`}
+                        {r.milestone ? r.milestone.name : wl} → {r.dueDay ? fmtDay(r.dueDay) : `${MONTH_FULL[month]} ${year}`}
+                        {r.milestone && r.dueDay && Number(r.dueDay.slice(8, 10)) > 25 && <span className="it-workbox-note">(after the 25th, so shown in the next month)</span>}
                         {r.cycle && <span className="it-workbox-note">(last day of {r.workMonth !== null ? MONTH_FULL[r.workMonth] : 'the month'} + {r.cycle} days{r.dueDay && Number(r.dueDay.slice(8, 10)) > 25 ? ' · after the 25th, so shown in the next month' : ''})</span>}
                       </div>
                     </div>
@@ -787,6 +831,7 @@ const Incometracker = () => {
                   </div>
                   <div className="it-small" style={{ marginTop: 8 }}>
                     {inv ? <>From invoice {inv.invoiceNumber || '(draft)'}{foreign ? ` · ${fmtCur(Number(inv.total) || 0, inv.currency)} at ₹${round2(inv.fxRate)} expected` : ''}</>
+                      : r.milestone ? 'No invoice for this milestone yet — the amount is the milestone’s share of the project (+ GST − TDS)'
                       : 'No invoice for this work month yet — the amount is from the Project Tracker'}
                   </div>
                 </div>

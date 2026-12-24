@@ -7,8 +7,8 @@ const { getAuth } = require('@clerk/express');
 
 const isValidId = (id) => /^[0-9a-fA-F]{24}$/.test(id);
 
-// NOTE: employeeId is intentionally NOT in this list — it is generated on the
-// backend at creation time and must not be overwritten by client input.
+// NOTE: employeeId is intentionally NOT in this list — it is set on the backend
+// (1001, 1002, … by date of joining) and must not be overwritten by client input.
 const STAFF_FIELDS = [
   'firstName', 'lastName', 'department', 'email', 'designation',
   'workPhoneNumber', 'dateOfJoining', 'reportingManager', 'managerId', 'dateOfBirth',
@@ -103,19 +103,36 @@ const sendSaveError = (res, err, fallback) => {
   return res.status(500).json({ message: fallback, error: err && err.message });
 };
 
-// Build an employee ID like "DEEP1033": a 4-letter name prefix + a unique
-// 4-digit number, scoped per user so two admins can't clash.
-const generateEmployeeId = async (userId, firstName) => {
-  const clean = String(firstName || 'EMP').replace(/[^a-zA-Z]/g, '').toUpperCase();
-  const prefix = (clean + 'XXXX').slice(0, 4); // pad short names, e.g. "JO" -> "JOXX"
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const num = Math.floor(1000 + Math.random() * 9000); // 1000–9999
-    const candidate = `${prefix}${num}`;
-    const exists = await Staff.exists({ userId, employeeId: candidate });
-    if (!exists) return candidate;
-  }
-  // Fallback guarantees uniqueness if we somehow collide 20 times in a row.
-  return `${prefix}${Date.now().toString().slice(-4)}`;
+// ─── Employee IDs ───
+// Everyone is numbered from 1001 in order of their date of joining (per admin),
+// e.g. joined 1 Mar 2026 → 1001, joined 2 May 2026 → 1002.
+// Same joining date → by name A→Z; same name too → by date of birth (earlier birth date first);
+// still tied → whoever was added first. No joining date → after everyone with one.
+// Re-run after every add, joining-date change and delete, so the numbers always follow joining order.
+const FIRST_EMPLOYEE_ID = 1001;
+const timeOr = (d, fallback) => {
+  const t = d ? new Date(d).getTime() : NaN;
+  return Number.isFinite(t) ? t : fallback;
+};
+// Joining is compared by day only, so two people joining the same day count as a tie
+const joinDay = (s) => { const t = timeOr(s.dateOfJoining, NaN); return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : '9999-99-99'; };
+const fullName = (s) => `${s.firstName || ''} ${s.lastName || ''}`.replace(/\s+/g, ' ').trim();
+const byName = (a, b) => fullName(a).localeCompare(fullName(b), 'en', { sensitivity: 'base' });
+const renumberEmployeeIds = async (userId) => {
+  const staff = await Staff.find({ userId }).select('_id firstName lastName dateOfJoining dateOfBirth createdAt employeeId').lean();
+  staff.sort((a, b) =>
+    joinDay(a).localeCompare(joinDay(b)) ||
+    byName(a, b) ||
+    (timeOr(a.dateOfBirth, Infinity) - timeOr(b.dateOfBirth, Infinity) || 0) ||
+    (timeOr(a.createdAt, 0) - timeOr(b.createdAt, 0)) ||
+    String(a._id).localeCompare(String(b._id)));
+  const ops = [];
+  staff.forEach((s, i) => {
+    const id = String(FIRST_EMPLOYEE_ID + i);
+    if (s.employeeId !== id) ops.push({ updateOne: { filter: { _id: s._id, userId }, update: { $set: { employeeId: id } } } });
+  });
+  if (ops.length) await Staff.bulkWrite(ops);
+  return ops.length;
 };
 
 // managerId must be another staff member of the same admin. Fills reportingManager with their name.
@@ -148,11 +165,12 @@ router.post('/add', async (req, res) => {
       // The salary typed when adding is the starting salary, from the date of joining
       data.salaryHistory = [{ amount: Number(data.salary) || 0, from: data.dateOfJoining ? new Date(data.dateOfJoining) : null, note: 'Starting salary' }];
     }
-    const employeeId = await generateEmployeeId(userId, data.firstName);
-
-    const newStaff = new Staff({ userId, employeeId, ...data });
+    const newStaff = new Staff({ userId, ...data });
     await newStaff.save();
-    res.status(201).json(newStaff);
+    // Give everyone their number by joining date (the new person may slot in before others)
+    await renumberEmployeeIds(userId);
+    const saved = await Staff.findOne({ _id: newStaff._id, userId });
+    res.status(201).json(saved || newStaff);
   } catch (err) {
     if (err && (err.name === 'ValidationError' || err.name === 'CastError' || err.code === 11000)) {
       return sendSaveError(res, err, 'Failed adding staff.');
@@ -165,6 +183,8 @@ router.post('/add', async (req, res) => {
 router.get('/all', async (req, res) => {
   try {
     const { userId } = getAuth(req);
+    // Older records (e.g. "DEEP1033") switch to the joining-date numbers the first time the list loads
+    await renumberEmployeeIds(userId);
     const staff = await Staff.find({ userId });
     // A revision that has started since → its amount becomes the current salary
     const today = todayIST();
@@ -430,6 +450,12 @@ const updateStaff = async (req, res) => {
     );
     if (!updated) return res.status(404).json({ message: 'Staff not found.' });
 
+    // A changed joining date (or name / birth date, for same-day joiners) can move people in the numbering
+    const ordering = ['dateOfJoining', 'firstName', 'lastName', 'dateOfBirth'].some(f => f in setFields);
+    if (ordering && await renumberEmployeeIds(userId)) {
+      const fresh = await Staff.findOne({ _id: id, userId });
+      return res.status(200).json({ message: 'Staff updated. Employee IDs follow the joining dates.', staff: fresh || updated, idsChanged: true });
+    }
     res.status(200).json({ message: 'Staff updated.', staff: updated });
   } catch (err) {
     sendSaveError(res, err, 'Failed updating staff.');
@@ -454,6 +480,8 @@ router.delete('/delete/:id', async (req, res) => {
       Project.updateMany({ userId, assignedStaff: deleted._id }, { $pull: { assignedStaff: deleted._id } }),
       ProjectAttendance.deleteMany({ userId, staffId: deleted._id }),
     ]);
+    // Close the gap so the numbers stay 1001, 1002, … in joining order
+    await renumberEmployeeIds(userId);
 
     res.status(200).json({ message: 'Staff deleted successfully.', id });
   } catch (err) {

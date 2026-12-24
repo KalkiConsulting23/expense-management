@@ -48,6 +48,10 @@ const inrPayNow = (p) => {
 
 function billingText(p) {
   const type = (p.projectType || 'monthly').toLowerCase()
+  if (type === 'milestone') {
+    const n = (p.milestones || []).length
+    return `${money(p.expectedAmount, p)} · ${n} milestone${n !== 1 ? 's' : ''}`
+  }
   const inr = inrPayNow(p)
   if (inr) return `${fmt(inr.amount)} / ${type === 'hourly' ? 'hr' : type === 'daily' ? 'day' : 'month'} · paid in ₹`
   if (type === 'hourly') return `${money(p.defaultHourlyRate, p)} / hr`
@@ -83,6 +87,7 @@ const TYPES = [
   { value: 'hourly', label: '⏱ Hourly' },
   { value: 'daily', label: '☀️ Daily' },
   { value: 'monthly', label: '📅 Monthly' },
+  { value: 'milestone', label: '🎯 Milestone' },
 ]
 const INTL_CURRENCIES = ['USD', 'EUR', 'GBP', 'AED', 'SGD']
 
@@ -161,6 +166,8 @@ const projectToForm = (p) => ({
   staffFrom: Object.fromEntries((p.staffRates || []).filter(r => r.active !== false).map(r => [String(r.staffId), toInputDate(r.from)])),
   // Month a changed rate starts from, per person ("YYYY-MM"; empty = this month). Earlier months keep the old rate.
   staffRateFrom: {},
+  // Milestone projects: % of the project amount + due date (the saved _id keeps its invoice linked)
+  milestones: (p.milestones || []).map(m => ({ _id: String(m._id), name: m.name || '', percent: numStr(m.percent), dueDate: String(m.dueDate || '').slice(0, 10) })),
 })
 
 const NUMBER_FIELDS = ['daysCycle', 'expectedAmount', 'defaultHourlyRate', 'defaultDailyRate', 'lateWindowMinutes', 'tdsPercent']
@@ -266,7 +273,15 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
   const removePayChange = (from) => set('inrPay', form.inrPay.filter(x => x.from !== from))
 
   // Projects with staff are billed from each person's rate; the amount is their total
-  const staffMode = form.assignedStaff.length > 0
+  const isMilestone = form.projectType === 'milestone'
+  const staffMode = !isMilestone && form.assignedStaff.length > 0
+  const msPercent = (form.milestones || []).reduce((t, m) => t + (Number(m.percent) || 0), 0)
+  const setMilestone = (i, field, value) => {
+    set('milestones', form.milestones.map((m, j) => (j === i ? { ...m, [field]: value } : m)))
+    setErrors(e => ({ ...e, milestones: undefined }))
+  }
+  const addMilestone = () => set('milestones', [...form.milestones, { _id: '', name: '', percent: '', dueDate: '' }])
+  const removeMilestone = (i) => set('milestones', form.milestones.filter((_, j) => j !== i))
   const teamTotal = Math.round(form.assignedStaff.reduce((t, id) => t + (Number(form.staffRates[id]) || 0), 0) * 100) / 100
 
   const changedKeys = Object.keys(form).filter(k => {
@@ -342,7 +357,13 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
     if (!form.endDate) e.endDate = 'End date is required'
     if (form.startDate && form.endDate && form.endDate < form.startDate) e.endDate = 'End date must be after start date'
     if (!form.daysCycle || Number(form.daysCycle) <= 0) e.daysCycle = 'Enter a valid days cycle'
-    if (inrMode) {
+    if (isMilestone) {
+      if (!(Number(form.expectedAmount) > 0)) e.expectedAmount = 'Project amount is required'
+      if (!form.milestones.length) e.milestones = 'Add at least one milestone'
+      else if (form.milestones.some(m => !(Number(m.percent) > 0) || Number(m.percent) > 100)) e.milestones = 'Give every milestone a percentage above 0'
+      else if (form.milestones.some(m => !m.dueDate)) e.milestones = 'Pick a due date for every milestone'
+      else if (msPercent > 100.0001) e.milestones = `The milestones add up to ${Math.round(msPercent * 100) / 100}% — they can't be more than 100%`
+    } else if (inrMode) {
       // Paid in ₹: the ₹ pay is the amount; staff rates aren't needed
       if (form.inrPay.length === 0) e.inrPay = 'Add the pay you receive in ₹ (month + amount)'
       if (!(Number(form.defaultFxRate) > 0)) e.defaultFxRate = `Enter the rate to show your ₹ pay in ${form.currency}`
@@ -356,7 +377,7 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
     if (form.assignedStaff.some(id => form.staffFrom[id] && ((form.startDate && form.staffFrom[id] < form.startDate) || (form.endDate && form.staffFrom[id] > form.endDate)))) {
       e.staffRates = 'Each "billed from" date must be within the project dates (leave it empty to bill from the start)'
     }
-    if (form.assignedStaff.length > 0 && !form.loginTime) e.loginTime = 'Set a login time for the assigned staff'
+    if (!isMilestone && form.assignedStaff.length > 0 && !form.loginTime) e.loginTime = 'Set a login time for the assigned staff'
     if (!inrMode && form.projectScope === 'international' && form.amountsInForeignCurrency &&
         form.defaultFxRate !== '' && !(Number(form.defaultFxRate) > 0)) e.defaultFxRate = 'Enter a rate above 0'
     if (form.projectType === 'monthly' && form.fullPayDays !== '') {
@@ -382,12 +403,18 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
       if (k === 'staffRates' || k === 'assignedStaff' || k === 'staffFrom' || k === 'staffRateFrom') return // sent together below
       const v = form[k]
       if (k === 'customerId') { payload.customerId = v || null; return }
+      if (k === 'milestones') return // sent below
       if (OPTIONAL_NUMBER_FIELDS.includes(k)) payload[k] = v === '' ? null : Number(v)
       else if (NUMBER_FIELDS.includes(k)) payload[k] = v === '' ? (k === 'lateWindowMinutes' ? 30 : 0) : Number(v)
       else if (typeof v === 'string') payload[k] = v.trim()
       else payload[k] = v
     })
-    if (changedKeys.some(k => TEAM_KEYS.includes(k)) && (staffMode || (project.staffRates || []).length > 0 || changedKeys.includes('assignedStaff'))) {
+    // Milestone project: the whole list (the project amount is sent above when changed)
+    if (isMilestone && (changedKeys.includes('milestones') || changedKeys.includes('projectType'))) {
+      payload.milestones = form.milestones.map(m => ({ ...(m._id ? { _id: m._id } : {}), name: m.name.trim(), percent: Number(m.percent), dueDate: m.dueDate }))
+      if (changedKeys.includes('projectType')) payload.expectedAmount = Number(form.expectedAmount) || 0
+    }
+    if (!isMilestone && changedKeys.some(k => TEAM_KEYS.includes(k)) && (staffMode || (project.staffRates || []).length > 0 || changedKeys.includes('assignedStaff'))) {
       // Paid in ₹: each person's rate is their share of the latest ₹ pay in the project's currency (billing uses the ₹ pay)
       const fxN = Number(form.defaultFxRate) || 0
       const share = inrMode && fxN > 0 && form.assignedStaff.length
@@ -430,8 +457,8 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
     }
   }
 
-  const rateUnit = form.projectType === 'hourly' ? '/hr' : form.projectType === 'daily' ? '/day' : '/month'
-  const amountField = form.projectType === 'monthly' ? 'expectedAmount'
+  const rateUnit = form.projectType === 'hourly' ? '/hr' : form.projectType === 'daily' ? '/day' : form.projectType === 'milestone' ? '' : '/month'
+  const amountField = form.projectType === 'monthly' || form.projectType === 'milestone' ? 'expectedAmount'
     : form.projectType === 'hourly' ? 'defaultHourlyRate' : 'defaultDailyRate'
   // Currency the amount is entered in
   const foreignForm = form.projectScope === 'international' && (form.amountsInForeignCurrency || form.receiveInInr)
@@ -439,7 +466,8 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
   const amtSym = foreignForm ? (CUR_SYMBOL[form.currency] || `${form.currency} `).trim() : '₹'
   // Amount used for the GST / TDS preview: the team total, or the typed amount for projects without staff
   const billAmount = inrMode ? latestPay : staffMode ? teamTotal : (Number(form[amountField]) || 0)
-  const amountLabel = form.projectType === 'monthly' ? 'Expected Amount / month'
+  const amountLabel = form.projectType === 'milestone' ? 'Project Amount'
+    : form.projectType === 'monthly' ? 'Expected Amount / month'
     : form.projectType === 'hourly' ? 'Default Hourly Rate' : 'Default Daily Rate'
 
   const q = staffSearch.trim().toLowerCase()
@@ -728,6 +756,37 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
                 {errors[amountField] && <div className="epm-err">{errors[amountField]}</div>}
               </div>
             )}
+            {isMilestone && (
+              <div className="epm-field wide">
+                <label>Milestones <span className="epm-req">*</span> <span style={{ color: '#94a3b8', fontWeight: 500 }}>(% of the project amount · due date)</span></label>
+                {form.milestones.length > 0 && (
+                  <div className={`epm-rates${changedKeys.includes('milestones') ? ' changed' : ''}`}>
+                    {form.milestones.map((m, i) => {
+                      const amt = Math.round((Number(form.expectedAmount) || 0) * (Number(m.percent) || 0)) / 100
+                      return (
+                        <div key={m._id || `new-${i}`} className="epm-rate-row">
+                          <input className="epm-input" style={{ flex: '1 1 160px', minWidth: 120 }} value={m.name} placeholder={`Milestone ${i + 1}`}
+                            onChange={e => setMilestone(i, 'name', e.target.value)} disabled={saving} aria-label={`Milestone ${i + 1} name`} />
+                          <input type="number" min="0" max="100" step="any" className="epm-input" style={{ width: 80 }} value={m.percent} placeholder="%"
+                            onChange={e => setMilestone(i, 'percent', e.target.value)} disabled={saving} aria-label={`Milestone ${i + 1} percent`} />
+                          <span className="epm-meta" style={{ minWidth: 86, textAlign: 'right', fontWeight: 600, color: '#0f172a' }}>{amtSym}{amt.toLocaleString('en-IN')}</span>
+                          <input type="date" className="epm-input" style={{ width: 150 }} value={m.dueDate}
+                            onChange={e => setMilestone(i, 'dueDate', e.target.value)} disabled={saving} aria-label={`Milestone ${i + 1} due date`} />
+                          <button type="button" className="epm-rate-x" aria-label={`Remove milestone ${i + 1}`} onClick={() => removeMilestone(i)} disabled={saving}>×</button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <button type="button" className="epm-btn ghost" onClick={addMilestone} disabled={saving}>+ Add milestone</button>
+                  <span className="epm-meta">{form.milestones.length} milestone{form.milestones.length !== 1 ? 's' : ''} · {Math.round(msPercent * 100) / 100}% of the project
+                    {msPercent < 99.9999 && form.milestones.length > 0 ? ` · ${Math.round((100 - msPercent) * 100) / 100}% not in a milestone yet` : ''}</span>
+                </div>
+                {errors.milestones && <div className="epm-err">{errors.milestones}</div>}
+                <div className="epm-hint">Each milestone shows in the Project Tracker in its due date's month, where you raise its invoice. Changing the project amount works out each milestone's amount again; invoices already raised don't change.</div>
+              </div>
+            )}
             {foreignForm && (
               <div className="epm-field">
                 <label htmlFor="epm-fx">{inrMode ? <>Exchange rate (₹ for 1 {form.currency}) <span className="epm-req">*</span></> : <>Starting exchange rate (₹ for 1 {form.currency})</>}</label>
@@ -778,6 +837,7 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
             {(changedKeys.includes('projectType') || changedKeys.includes('gstApplicable') || changedKeys.includes('tdsPercent')) && <> Changing the billing type, GST or TDS only affects months you haven't configured yet (or configure them again).</>}
           </div>
 
+          {!isMilestone && <>
           <div className="epm-section">Team &amp; Attendance</div>
           <div className="epm-grid">
             <div className="epm-field">
@@ -885,6 +945,7 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
               })}
             </div>
           </div>
+          </>}
 
           {saveError && <div className="epm-save-err">{saveError}</div>}
         </div>

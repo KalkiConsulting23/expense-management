@@ -128,8 +128,16 @@ const readInvoice = async (userId, body = {}, { allowZero = false } = {}) => {
   if (dueDate && dueDate < invoiceDate) return { error: 'Due date is before the invoice date' }
 
   const projectId = isValidId(body.projectId) ? body.projectId : null
-  const project = projectId ? await Project.findOne({ _id: projectId, userId }).select('projectScope') : null
+  const project = projectId ? await Project.findOne({ _id: projectId, userId }).select('projectScope projectType milestones') : null
   if (projectId && !project) return { error: 'Project not found' }
+  // Milestone projects: the milestone this invoice bills (must be one of the project's milestones)
+  let milestoneId = null, milestoneName = ''
+  if (project && body.milestoneId) {
+    const m = (project.milestones || []).find(x => String(x._id) === String(body.milestoneId))
+    if (!m) return { error: 'Milestone not found on this project — reopen the Project Tracker and try again' }
+    milestoneId = m._id
+    milestoneName = m.name || ''
+  }
   const month = Number.isInteger(Number(body.month)) && body.month !== null && body.month !== '' ? Number(body.month) : null
   const year = Number.isInteger(Number(body.year)) && body.year !== null && body.year !== '' ? Number(body.year) : null
   if (month !== null && (month < 0 || month > 11)) return { error: 'Invalid month' }
@@ -151,7 +159,7 @@ const readInvoice = async (userId, body = {}, { allowZero = false } = {}) => {
   return {
     company, customer,
     values: {
-      companyId: company._id, customerId: customer._id, projectId, month, year,
+      companyId: company._id, customerId: customer._id, projectId, month, year, milestoneId, milestoneName,
       invoiceDate, dueDate, currency, fxRate,
       supplyType, taxMode, placeOfSupply: placeOfSupplyFor(customer), exportUnderLut, gstRate,
       // International → the invoice shows SWIFT code and ARN; domestic invoices don't
@@ -198,9 +206,13 @@ const receivedInr = (inv) => {
 const syncProjectReceived = async (userId, inv, before = null) => {
   try {
     if (!inv || !inv.projectId || inv.month === null || inv.month === undefined || !inv.year) return
-    const now = receivedInr(inv)
     const was = receivedInr(before)
-    if (now <= 0 && was <= 0) return
+    // Every invoice of the project month counts (a milestone project can have several milestones due in one month)
+    const sameMonth = await Invoice.find({ userId, projectId: inv.projectId, month: inv.month, year: inv.year, _id: { $ne: inv._id } }).lean()
+    const others = round2(sameMonth.reduce((t, x) => t + receivedInr(x), 0))
+    const own = receivedInr(inv)
+    const now = round2(own + others)
+    if (own <= 0 && was <= 0) return
     const month = CAL_MONTHS[Number(inv.month)], year = Number(inv.year)
     const hit = await Project.updateOne(
       { _id: inv.projectId, userId, monthlyBreakdowns: { $elemMatch: { month, year } } },
@@ -465,6 +477,8 @@ const runAutoRaise = async (userId) => {
     const skip = (project, year, month, reason) => skipped.push({ projectId: String(project._id), projectName: project.projectName, month: label(year, month), reason })
     for (const project of projects) {
      try {
+      // Milestone projects are invoiced milestone by milestone from the Project Tracker, not at month end
+      if (String(project.projectType || '').toLowerCase() === 'milestone') continue
       const months = dueMonths(project, today)
       if (!months.length) continue
       // Months already invoiced (any status) are left alone
@@ -617,10 +631,15 @@ router.post('/add', async (req, res) => {
     const { error, values, company } = await readInvoice(userId, req.body)
     if (error) return res.status(400).json({ error })
 
-    // One invoice per project per month (cancel the old one to raise it again)
-    if (values.projectId && values.month !== null && values.year !== null) {
+    // One invoice per milestone (milestone projects), else one per project per month (cancel the old one to raise it again)
+    if (values.milestoneId) {
+      const existing = await Invoice.findOne({ userId, projectId: values.projectId, milestoneId: values.milestoneId, status: { $ne: 'cancelled' } })
+      if (existing) {
+        return res.status(409).json({ error: `This milestone is already invoiced (${existing.invoiceNumber})`, invoice: existing })
+      }
+    } else if (values.projectId && values.month !== null && values.year !== null) {
       const existing = await Invoice.findOne({
-        userId, projectId: values.projectId, month: values.month, year: values.year, status: { $ne: 'cancelled' },
+        userId, projectId: values.projectId, month: values.month, year: values.year, milestoneId: null, status: { $ne: 'cancelled' },
       })
       if (existing) {
         return res.status(409).json({ error: `This month is already invoiced (${existing.invoiceNumber})`, invoice: existing })
@@ -670,6 +689,7 @@ router.patch('/update/:id', async (req, res) => {
     const { error, values, company } = await readInvoice(userId, {
       ...req.body,
       projectId: current.projectId, month: current.month, year: current.year, // stays on the same project month
+      milestoneId: current.milestoneId || null,                                // and the same milestone
     }, { allowZero: current.status === 'draft' })
     if (error) return res.status(400).json({ error })
 
@@ -714,11 +734,10 @@ router.patch('/status/:id', async (req, res) => {
     const before = current.toObject()
     // Re-opening a cancelled invoice: make sure the month wasn't invoiced again meanwhile
     if (current.status === 'cancelled' && status !== 'cancelled' && current.projectId && current.month !== null) {
-      const other = await Invoice.findOne({
-        userId, projectId: current.projectId, month: current.month, year: current.year,
-        status: { $ne: 'cancelled' }, _id: { $ne: current._id },
-      })
-      if (other) return res.status(409).json({ error: `This month is already invoiced again (${other.invoiceNumber})` })
+      const other = await Invoice.findOne(current.milestoneId
+        ? { userId, projectId: current.projectId, milestoneId: current.milestoneId, status: { $ne: 'cancelled' }, _id: { $ne: current._id } }
+        : { userId, projectId: current.projectId, month: current.month, year: current.year, milestoneId: null, status: { $ne: 'cancelled' }, _id: { $ne: current._id } })
+      if (other) return res.status(409).json({ error: `This ${current.milestoneId ? 'milestone' : 'month'} is already invoiced again (${other.invoiceNumber})` })
     }
     if (status === 'paid') {
       // Pays the rest: adds one payment for the balance still due ({ paidDate, amountPaid?, amountWithheld? }
@@ -889,10 +908,11 @@ router.post('/delete-many', async (req, res) => {
     if (!ids.length) return res.status(400).json({ error: 'Pick the invoices to delete' })
     if (ids.length > 500) return res.status(400).json({ error: 'Delete up to 500 invoices at a time' })
     const found = await Invoice.find({ _id: { $in: ids }, userId })
+    const result = await Invoice.deleteMany({ _id: { $in: found.map(x => x._id) }, userId })
+    // After deleting, so a month's Received counts only the invoices left
     for (const inv of found) {
       if (receivedInr(inv) > 0) await syncProjectReceived(userId, { ...inv.toObject(), status: 'cancelled' }, inv.toObject())
     }
-    const result = await Invoice.deleteMany({ _id: { $in: found.map(x => x._id) }, userId })
     res.json({ message: 'Invoices deleted', deleted: result.deletedCount || 0, ids: found.map(x => String(x._id)) })
   } catch (err) {
     res.status(500).json({ error: err.message })

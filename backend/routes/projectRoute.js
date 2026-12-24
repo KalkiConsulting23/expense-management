@@ -217,7 +217,9 @@ const mergeStaffRates = (existing, incoming, opts = {}) => {
 const activeStaffIds = (rates) => rates.filter(r => r.active !== false).map(r => String(r.staffId));
 
 // Total of the active team's rates → the project's expected amount / default rate
+// (milestone projects: the amount is typed, not the team total)
 const teamTotals = (rates, projectType) => {
+  if (projectType === 'milestone') return {};
   const total = round2(rates.filter(r => r.active !== false).reduce((s, r) => s + (Number(r.rate) || 0), 0));
   return {
     expectedAmount:    projectType === 'monthly' ? total : 0,
@@ -313,6 +315,45 @@ const withShadowStaff = (teamIds, shadows) => {
   return ids;
 };
 
+// ─── Milestones (milestone projects) ───
+// Body milestones: [{ _id?, name, percent, dueDate: "YYYY-MM-DD", note }] — the whole list.
+// amount = project amount × percent ÷ 100. Percentages can add up to 100% at most.
+// A milestone sent with its saved _id keeps it (its invoice stays linked).
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const readMilestones = (list, expectedAmount, current = null) => {
+  if (list === undefined) return {};
+  if (!Array.isArray(list)) return { error: 'Milestones must be a list.' };
+  const savedIds = new Set(((current && current.milestones) || []).map(m => String(m._id)));
+  const total = Number(expectedAmount) || 0;
+  const values = [];
+  let pct = 0;
+  for (const [i, item] of list.entries()) {
+    const n = i + 1;
+    const percent = Number(item && item.percent);
+    if (!Number.isFinite(percent) || percent <= 0 || percent > 100) return { error: `Milestone ${n}: enter a percentage above 0 and up to 100.` };
+    const dueDate = String((item && item.dueDate) || '').slice(0, 10);
+    if (!ISO_DAY.test(dueDate) || isNaN(new Date(dueDate))) return { error: `Milestone ${n}: pick a due date.` };
+    pct += percent;
+    const entry = {
+      name: String((item && item.name) || '').trim().slice(0, 120) || `Milestone ${n}`,
+      percent: round2(percent),
+      amount: round2(total * percent / 100),
+      dueDate,
+      note: String((item && item.note) || '').trim().slice(0, 300),
+    };
+    if (item && item._id && isValidId(item._id) && savedIds.has(String(item._id))) entry._id = String(item._id);
+    values.push(entry);
+  }
+  if (pct > 100.0001) return { error: `The milestones add up to ${round2(pct)}% — they can't be more than 100%.` };
+  values.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  return { values };
+};
+// Saved milestones with their amounts worked out again (after the project amount changes)
+const rescaleMilestones = (current, expectedAmount) => ((current && current.milestones) || []).map(m => ({
+  _id: m._id, name: m.name, percent: Number(m.percent) || 0, dueDate: m.dueDate, note: m.note || '',
+  amount: round2((Number(expectedAmount) || 0) * (Number(m.percent) || 0) / 100),
+}));
+
 // ─── ADD PROJECT ───
 // Team fields: loginTime ("09:00"), lateWindowMinutes (30),
 //   staffRates ([{ staffId, rate }]) — the project amount is the total of these rates.
@@ -345,6 +386,16 @@ router.post('/add', async (req, res) => {
     if (projectType !== 'monthly') fpd.values.fullPayDays = 0;
     // Paid in ₹ only for international projects
     if ((projectScope || 'domestic') !== 'international') { delete inr.values.receiveInInr; delete inr.values.inrPay; }
+
+    // Milestone project: the project amount and its milestones
+    let milestoneFields = {};
+    if (projectType === 'milestone') {
+      if (!(Number(expectedAmount) > 0)) return res.status(400).json({ message: "Enter the project amount." });
+      const ms = readMilestones(req.body.milestones || [], expectedAmount);
+      if (ms.error) return res.status(400).json({ message: ms.error });
+      if (!ms.values.length) return res.status(400).json({ message: "Add at least one milestone." });
+      milestoneFields = { milestones: ms.values };
+    }
 
     const teamSent = await readTeam(userId, req.body, null);
     if (teamSent.error) return res.status(400).json({ message: teamSent.error });
@@ -379,6 +430,7 @@ router.post('/add', async (req, res) => {
       ...fpd.values,
       assignedStaff: staffIds,
       ...rateFields,
+      ...milestoneFields,
       // Customer to invoice (pre-selected when raising an invoice for this project)
       customerId: cust.value || null,
       monthlyBreakdowns: []
@@ -410,7 +462,7 @@ router.get('/all', async (req, res) => {
 //   loginTime, lateWindowMinutes, assignedStaff
 //   gstApplicable, tdsPercent, amountsInForeignCurrency, defaultFxRate
 // Monthly breakdowns (amounts already entered / received) are kept as they are.
-const PROJECT_TYPES = ['hourly', 'daily', 'monthly'];
+const PROJECT_TYPES = ['hourly', 'daily', 'monthly', 'milestone'];
 const PROJECT_SCOPES = ['domestic', 'international'];
 const AMOUNT_FIELDS = ['expectedAmount', 'defaultHourlyRate', 'defaultDailyRate'];
 
@@ -433,7 +485,7 @@ const updateProject = async (req, res) => {
     }
     if (body.projectType !== undefined) {
       if (!PROJECT_TYPES.includes(body.projectType)) {
-        return res.status(400).json({ message: "Billing type must be hourly, daily or monthly." });
+        return res.status(400).json({ message: "Billing type must be hourly, daily, monthly or milestone." });
       }
       setFields.projectType = body.projectType;
     }
@@ -472,6 +524,21 @@ const updateProject = async (req, res) => {
         const n = body[field] === '' || body[field] === null ? 0 : Number(body[field]);
         if (!Number.isFinite(n) || n < 0) return res.status(400).json({ message: `Invalid amount for ${field}.` });
         setFields[field] = n;
+      }
+    }
+
+    // Milestones: sent as the whole list; a new project amount works out each milestone's amount again
+    const finalTypeM = setFields.projectType || current.projectType;
+    const finalExpected = setFields.expectedAmount !== undefined ? setFields.expectedAmount : current.expectedAmount;
+    if (finalTypeM === 'milestone') {
+      if (!(Number(finalExpected) > 0)) return res.status(400).json({ message: "Enter the project amount." });
+      if (body.milestones !== undefined) {
+        const ms = readMilestones(body.milestones, finalExpected, current);
+        if (ms.error) return res.status(400).json({ message: ms.error });
+        if (!ms.values.length) return res.status(400).json({ message: "Add at least one milestone." });
+        setFields.milestones = ms.values;
+      } else if (setFields.expectedAmount !== undefined) {
+        setFields.milestones = rescaleMilestones(current, finalExpected);
       }
     }
 

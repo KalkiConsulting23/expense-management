@@ -472,12 +472,13 @@ const STF_STYLES = `
   .stf-tabs button.on { background: #fff; color: #0f172a; box-shadow: 0 1px 3px rgba(15,23,42,0.12); }
 
   /* ─── Monthly payroll ─── */
-  .stf-pr-bar { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin-bottom: 18px; padding: 18px 22px; border-radius: 18px; color: #fff; background: linear-gradient(90deg, #312e81 0%, #3730a3 50%, #1e1b4b 100%); box-shadow: 0 12px 30px rgba(30,27,75,0.18); }
+  .stf-pr-bar { display: flex; align-items: center; justify-content: flex-start; gap: 18px clamp(20px, 3vw, 40px); flex-wrap: wrap; margin-bottom: 18px; padding: 18px 22px; border-radius: 18px; color: #fff; background: linear-gradient(90deg, #312e81 0%, #3730a3 50%, #1e1b4b 100%); box-shadow: 0 12px 30px rgba(30,27,75,0.18); }
   .stf-pr-month { display: flex; align-items: center; gap: 8px; }
   .stf-pr-month .stf-btn.small { font-size: 18px; width: 38px; padding: 0; height: 42px; }
   .stf-pr-month .stf-select { min-width: 170px; font-weight: 600; }
-  .stf-pr-stats { display: flex; gap: clamp(16px, 3vw, 40px); flex-wrap: wrap; }
-  .stf-pr-stats > div { display: flex; flex-direction: column; min-width: 0; }
+  /* Figures spread across the bar from left to right, each taking an equal share */
+  .stf-pr-stats { flex: 1 1 560px; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px clamp(16px, 2.4vw, 32px); }
+  .stf-pr-stats > div { display: flex; flex-direction: column; min-width: 0; padding-left: 16px; border-left: 2px solid rgba(165,180,252,0.35); }
   .stf-pr-stats span { font-size: 11.5px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; color: #c7d2fe; }
   .stf-pr-stats b { font-size: clamp(18px, 1.8vw, 24px); font-weight: 800; margin-top: 3px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .stf-pr-stats b.ok { color: #6ee7b7; }
@@ -497,6 +498,7 @@ const STF_STYLES = `
     .stf-tabs { display: flex; margin: 0 0 18px; }
     .stf-tabs button { flex: 1; }
     .stf-pr-bar { padding: 16px; border-radius: 12px; }
+    .stf-pr-stats { flex-basis: 100%; grid-template-columns: 1fr 1fr; }
     .stf-pr-month { width: 100%; }
     .stf-pr-month .stf-select-wrap { flex: 1; }
     .stf-pr-month .stf-select { width: 100%; max-width: none; }
@@ -648,7 +650,250 @@ const Avatar = ({ r, size = 36 }) => {
   )
 }
 
+// ═════════════════════════════════════════════════════════════
+//  YEARLY PAYROLL — what was paid over a year, to everyone or to one person
+//  Built from each month's payroll (the same figures as the Monthly view):
+//    Net payable = net pay for the month · Paid = months marked paid · Pending = the rest
+//  Financial year (Apr → Mar) or calendar year (Jan → Dec).
+// ═════════════════════════════════════════════════════════════
+const FY_MONTHS = [3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2]
+const PayrollYearly = ({ isMobile }) => {
+  const now = new Date()
+  const thisFy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1
+  const [mode, setMode] = useState('fy')               // 'fy' | 'cal'
+  const [year, setYear] = useState(thisFy)             // FY start year, or the calendar year
+  const [who, setWho] = useState('all')                // 'all' or a staffId
+  const [byMonth, setByMonth] = useState([])           // [{ y, m, rows, error }]
+  const [loading, setLoading] = useState(true)
+
+  const months = useMemo(() => (mode === 'fy'
+    ? FY_MONTHS.map(m => ({ y: m >= 3 ? year : year + 1, m }))
+    : Array.from({ length: 12 }, (_, m) => ({ y: year, m }))), [mode, year])
+  const label = mode === 'fy' ? `FY ${year}-${String((year + 1) % 100).padStart(2, '0')}` : `Jan–Dec ${year}`
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    Promise.all(months.map(async ({ y, m }) => {
+      try {
+        const res = await fetch(`${API_BASE}/staff/payroll/month?year=${y}&month=${m}`)
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.message || 'Could not load')
+        return { y, m, rows: Array.isArray(data.rows) ? data.rows : [] }
+      } catch (err) { return { y, m, rows: [], error: err.message } }
+    })).then(list => { if (!cancelled) { setByMonth(list); setLoading(false) } })
+    return () => { cancelled = true }
+  }, [months])
+
+  // Everyone on the payroll at some point in the year
+  const people = useMemo(() => {
+    const map = new Map()
+    byMonth.forEach(mo => mo.rows.forEach(r => { if (!map.has(r.staffId)) map.set(r.staffId, { staffId: r.staffId, name: r.name, employeeId: r.employeeId, designation: r.designation }) }))
+    return [...map.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)))
+  }, [byMonth])
+  const person = people.find(p => p.staffId === who) || null
+  const failed = byMonth.filter(mo => mo.error).length
+
+  const add = (t, r) => {
+    t.net += r.netPay || 0; t.bonus += r.bonus || 0; t.deductions += r.deductions || 0; t.earned += r.earned || 0
+    if (r.status === 'paid') { t.paid += r.netPay || 0; t.paidMonths++ } else { t.pending += r.netPay || 0; t.pendingMonths++ }
+    t.months++
+  }
+  const blank = () => ({ net: 0, paid: 0, pending: 0, bonus: 0, deductions: 0, earned: 0, months: 0, paidMonths: 0, pendingMonths: 0 })
+
+  // All employees → one row per person · one employee → one row per month
+  const perPerson = useMemo(() => {
+    const map = new Map()
+    byMonth.forEach(mo => mo.rows.forEach(r => {
+      const e = map.get(r.staffId) || { ...people.find(p => p.staffId === r.staffId), ...blank() }
+      add(e, r); map.set(r.staffId, e)
+    }))
+    return [...map.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)))
+  }, [byMonth, people])
+  const perMonth = useMemo(() => byMonth.map(mo => {
+    const r = mo.rows.find(x => x.staffId === who)
+    return { y: mo.y, m: mo.m, r, error: mo.error }
+  }), [byMonth, who])
+  const totals = useMemo(() => {
+    const t = blank()
+    if (person) perMonth.forEach(x => { if (x.r) add(t, x.r) })
+    else byMonth.forEach(mo => mo.rows.forEach(r => add(t, r)))
+    return t
+  }, [byMonth, perMonth, person])
+
+  const yearChoices = useMemo(() => {
+    const base = mode === 'fy' ? thisFy : now.getFullYear()
+    const list = []
+    for (let y = base + 1; y >= base - 5; y--) list.push(y)
+    if (!list.includes(year)) list.push(year)
+    return list
+  }, [mode, year]) // eslint-disable-line react-hooks/exhaustive-deps
+  const switchMode = (m) => {
+    if (m === mode) return
+    setYear(m === 'fy' ? (now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1) : now.getFullYear())
+    setMode(m)
+  }
+
+  const exportCSV = () => {
+    const esc = (v) => { const x = String(v ?? ''); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x }
+    let lines
+    if (person) {
+      lines = [['Month', 'Monthly Salary', 'Paid Days', 'Earned', 'Bonus', 'Deductions', 'Net Pay', 'Status', 'Paid On', 'Payment Mode']]
+      perMonth.forEach(({ y, m, r }) => lines.push(r
+        ? [`${PR_MONTHS[m]} ${y}`, r.salary, `${r.paidDays}/${r.daysInMonth}`, r.earned, r.bonus, r.deductions, r.netPay, r.status === 'paid' ? 'Paid' : 'Pending', r.paidDate, r.paymentMode]
+        : [`${PR_MONTHS[m]} ${y}`, '', '', '', '', '', '', 'Not on payroll', '', '']))
+      lines.push(['Total', '', '', totals.earned, totals.bonus, totals.deductions, totals.net, `Paid ${totals.paid}`, '', ''])
+    } else {
+      lines = [['Employee ID', 'Name', 'Designation', 'Months on Payroll', 'Months Paid', 'Bonus', 'Deductions', 'Net Payable', 'Paid', 'Pending']]
+      perPerson.forEach(e => lines.push([e.employeeId, e.name, e.designation, e.months, e.paidMonths, e.bonus, e.deductions, e.net, e.paid, e.pending]))
+      lines.push(['', 'Total', '', '', '', totals.bonus, totals.deductions, totals.net, totals.paid, totals.pending])
+    }
+    const blob = new Blob(['\ufeff' + lines.map(l => l.map(esc).join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a'); a.href = url
+    a.download = `Payroll_${label.replace(/[^a-z0-9]+/gi, '_')}${person ? `_${String(person.name).replace(/[^a-z0-9]+/gi, '_')}` : '_All'}.csv`
+    a.click(); URL.revokeObjectURL(url)
+  }
+
+  return (
+    <div className="stf-pr">
+      <div className="stf-pr-bar">
+        <div className="stf-pr-month" style={{ flexWrap: 'wrap' }}>
+          <div className="stf-view-toggle" role="group" aria-label="Year type" style={{ background: 'rgba(255,255,255,0.12)', borderColor: 'rgba(255,255,255,0.2)' }}>
+            <button type="button" className={mode === 'fy' ? 'on' : ''} style={{ width: 'auto', padding: '0 12px', fontWeight: 600, color: mode === 'fy' ? '#4338ca' : '#e0e7ff' }} onClick={() => switchMode('fy')}>FY</button>
+            <button type="button" className={mode === 'cal' ? 'on' : ''} style={{ width: 'auto', padding: '0 12px', fontWeight: 600, color: mode === 'cal' ? '#4338ca' : '#e0e7ff' }} onClick={() => switchMode('cal')}>Calendar</button>
+          </div>
+          <div className="stf-select-wrap">
+            <select className="stf-select" value={year} onChange={e => setYear(Number(e.target.value))} aria-label="Year">
+              {yearChoices.map(y => <option key={y} value={y}>{mode === 'fy' ? `FY ${y}-${String((y + 1) % 100).padStart(2, '0')}` : y}</option>)}
+            </select>
+            <span className="caret">{Icon.down}</span>
+          </div>
+        </div>
+        <div className="stf-pr-stats">
+          <div><span>Net payable</span><b>{prMoney(totals.net)}</b><i>{label}</i></div>
+          <div><span>Paid</span><b className="ok">{prMoney(totals.paid)}</b><i>{person ? `${totals.paidMonths} month${totals.paidMonths !== 1 ? 's' : ''}` : `${totals.paidMonths} salaries`}</i></div>
+          <div><span>Pending</span><b className="warn">{prMoney(totals.pending)}</b><i>{person ? `${totals.pendingMonths} month${totals.pendingMonths !== 1 ? 's' : ''}` : `${totals.pendingMonths} salaries`}</i></div>
+          {!isMobile && <div><span>Bonus / Deductions</span><b>{prMoney(totals.bonus)} / {prMoney(totals.deductions)}</b><i>{person ? person.name : `${people.length} staff`}</i></div>}
+        </div>
+      </div>
+
+      <div className="stf-pr-tools">
+        <div className="stf-select-wrap">
+          <select className="stf-select" style={{ maxWidth: 320 }} value={who} onChange={e => setWho(e.target.value)} aria-label="Employee">
+            <option value="all">All employees ({people.length})</option>
+            {people.map(p => <option key={p.staffId} value={p.staffId}>{p.name}{p.employeeId ? ` · ${p.employeeId}` : ''}</option>)}
+          </select>
+          <span className="caret">{Icon.down}</span>
+        </div>
+        <div className="stf-controls-right">
+          {failed > 0 && <span style={{ fontSize: 13, color: '#dc2626' }}>{failed} month{failed !== 1 ? 's' : ''} couldn't load</span>}
+          <button className="stf-btn ghost small" onClick={exportCSV} disabled={loading || (person ? false : perPerson.length === 0)}>{Icon.dl} CSV</button>
+        </div>
+      </div>
+
+      <div className="stf-card">
+        <div className="stf-card-head">
+          <div className="stf-card-title">{Icon.doc} {label} • {person ? `${person.name} — month-wise` : 'All employees — yearly'}</div>
+          <div className="stf-card-meta">{person ? `${totals.months} month${totals.months !== 1 ? 's' : ''} on payroll` : `${perPerson.length} staff`}</div>
+        </div>
+        {loading ? <div className="stf-state"><span className="stf-spin" /> Loading the year…</div>
+          : !person && perPerson.length === 0 ? <div className="stf-state">No one was on the payroll in {label}.</div>
+          : (
+          <div className="stf-table-wrap">
+            {person ? (
+              <table className="stf-table">
+                <thead><tr><th className="num">Month</th><th className="right">Salary</th><th>Paid days</th><th className="right">Bonus</th><th className="right">Deductions</th><th className="right">Net pay</th><th>Status</th></tr></thead>
+                <tbody>
+                  {perMonth.map(({ y, m, r, error }) => (
+                    <tr key={`${y}-${m}`}>
+                      <td className="num" style={{ width: 'auto', color: '#0f172a', fontFamily: 'inherit', fontWeight: 600 }}>{PR_MONTHS[m].slice(0, 3)} {y}</td>
+                      {!r ? <td colSpan={6} style={{ color: error ? '#dc2626' : '#94a3b8' }}>{error ? "Couldn't load" : 'Not on the payroll'}</td> : (<>
+                        <td className="right stf-pr-num">{prMoney(r.salary)}</td>
+                        <td className="stf-pr-num">{r.paidDays} / {r.daysInMonth}{r.lopDays > 0 && <div className="stf-sub">{r.lopDays} LOP</div>}</td>
+                        <td className="right stf-pr-num">{r.bonus > 0 ? '+' + prMoney(r.bonus) : <span className="stf-muted">—</span>}</td>
+                        <td className="right stf-pr-num">{r.deductions > 0 ? '−' + prMoney(r.deductions) : <span className="stf-muted">—</span>}</td>
+                        <td className="right stf-pr-num"><b>{prMoney(r.netPay)}</b></td>
+                        <td>
+                          <span className={`stf-pill ${r.status === 'paid' ? 'active' : 'pr-pending'}`}><span className="dot" />{r.status === 'paid' ? 'Paid' : 'Pending'}</span>
+                          {r.status === 'paid' && <div className="stf-sub">{prDate(r.paidDate)}{r.paymentMode ? ` · ${r.paymentMode}` : ''}</div>}
+                        </td>
+                      </>)}
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="stf-pr-total">
+                    <td className="num" style={{ width: 'auto', fontFamily: 'inherit' }}>Total</td>
+                    <td /><td />
+                    <td className="right stf-pr-num">{prMoney(totals.bonus)}</td>
+                    <td className="right stf-pr-num">{prMoney(totals.deductions)}</td>
+                    <td className="right stf-pr-num"><b>{prMoney(totals.net)}</b></td>
+                    <td>Paid <b style={{ color: '#059669' }}>{prMoney(totals.paid)}</b>{totals.pending > 0 && <> · pending <b style={{ color: '#b45309' }}>{prMoney(totals.pending)}</b></>}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            ) : (
+              <table className="stf-table">
+                <thead><tr><th className="num">#</th><th>Employee</th><th>Months</th><th className="right">Bonus</th><th className="right">Deductions</th><th className="right">Net payable</th><th className="right">Paid</th><th className="right">Pending</th></tr></thead>
+                <tbody>
+                  {perPerson.map((e, i) => (
+                    <tr key={e.staffId} className="stf-row" onClick={() => setWho(e.staffId)} title="See this person month by month">
+                      <td className="num">{i + 1}</td>
+                      <td>
+                        <div className="stf-person">
+                          <Avatar r={{ firstName: e.name }} />
+                          <div style={{ minWidth: 0 }}>
+                            <div className="stf-name">{e.name}</div>
+                            <div className="stf-sub">{[e.employeeId, e.designation].filter(Boolean).join(' · ') || '—'}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="stf-pr-num">{e.months}<div className="stf-sub">{e.paidMonths} paid</div></td>
+                      <td className="right stf-pr-num">{e.bonus > 0 ? '+' + prMoney(e.bonus) : <span className="stf-muted">—</span>}</td>
+                      <td className="right stf-pr-num">{e.deductions > 0 ? '−' + prMoney(e.deductions) : <span className="stf-muted">—</span>}</td>
+                      <td className="right stf-pr-num"><b>{prMoney(e.net)}</b></td>
+                      <td className="right stf-pr-num" style={{ color: '#059669', fontWeight: 600 }}>{prMoney(e.paid)}</td>
+                      <td className="right stf-pr-num" style={{ color: e.pending > 0 ? '#b45309' : '#cbd5e1' }}>{e.pending > 0 ? prMoney(e.pending) : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="stf-pr-total">
+                    <td className="num" />
+                    <td>Total · {perPerson.length} staff</td>
+                    <td />
+                    <td className="right stf-pr-num">{prMoney(totals.bonus)}</td>
+                    <td className="right stf-pr-num">{prMoney(totals.deductions)}</td>
+                    <td className="right stf-pr-num"><b>{prMoney(totals.net)}</b></td>
+                    <td className="right stf-pr-num" style={{ color: '#059669' }}><b>{prMoney(totals.paid)}</b></td>
+                    <td className="right stf-pr-num" style={{ color: '#b45309' }}>{prMoney(totals.pending)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// Monthly / Yearly switch on the payroll tab
 const PayrollPanel = ({ isMobile }) => {
+  const [view, setView] = useState('monthly')
+  return (
+    <>
+      <div className="stf-tabs" role="tablist" aria-label="Payroll view" style={{ margin: '0 0 16px', background: '#f1f5f9', borderColor: '#e2e8f0' }}>
+        <button role="tab" aria-selected={view === 'monthly'} className={view === 'monthly' ? 'on' : ''} onClick={() => setView('monthly')}>Monthly</button>
+        <button role="tab" aria-selected={view === 'yearly'} className={view === 'yearly' ? 'on' : ''} onClick={() => setView('yearly')}>Yearly · paid per employee</button>
+      </div>
+      {view === 'yearly' ? <PayrollYearly isMobile={isMobile} /> : <PayrollMonthly isMobile={isMobile} />}
+    </>
+  )
+}
+
+const PayrollMonthly = ({ isMobile }) => {
   const now = new Date()
   const [ym, setYm] = useState({ y: now.getFullYear(), m: now.getMonth() })
   const [rows, setRows] = useState([])

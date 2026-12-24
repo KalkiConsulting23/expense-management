@@ -242,7 +242,9 @@ const ModernTemplate = ({ invoice, logo, signature, pageHeight = 1123 }) => {
             <div><span style={{ color: '#71717a' }}>Date</span> <b>{fmtDate(invoice.invoiceDate)}</b></div>
             {invoice.dueDate && <div><span style={{ color: '#71717a' }}>Due</span> <b>{fmtDate(invoice.dueDate)}</b></div>}
             {invoice.placeOfSupply && <div><span style={{ color: '#71717a' }}>Place of supply</span> <b>{invoice.placeOfSupply}</b></div>}
-            {invoice.month !== null && invoice.month !== undefined && invoice.year && <div><span style={{ color: '#71717a' }}>Period</span> <b>{MONTH_FULL[invoice.month]} {invoice.year}</b></div>}
+            {invoice.milestoneName
+              ? <div><span style={{ color: '#71717a' }}>Milestone</span> <b>{invoice.milestoneName}</b></div>
+              : invoice.month !== null && invoice.month !== undefined && invoice.year && <div><span style={{ color: '#71717a' }}>Period</span> <b>{MONTH_FULL[invoice.month]} {invoice.year}</b></div>}
           </div>
         </div>
       </div>
@@ -395,7 +397,8 @@ const invoiceView = (invoice) => {
     taxRows.push(['IGST (export under LUT)', 0])
   }
   const due = balanceOf(invoice)
-  const period = invoice.month !== null && invoice.month !== undefined && invoice.year ? `${MONTH_FULL[invoice.month]} ${invoice.year}` : ''
+  const period = invoice.milestoneName ? `Milestone: ${invoice.milestoneName}`
+    : invoice.month !== null && invoice.month !== undefined && invoice.year ? `${MONTH_FULL[invoice.month]} ${invoice.year}` : ''
   // First line of a description = item name, the rest = details
   const items = (invoice.items || []).map(it => {
     const [title, ...rest] = String(it.description || '').split('\n')
@@ -987,7 +990,7 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
         </table>
 
         {/* Words + bank | totals + signature */}
-        <div style={{ display: 'flex', flex: 1 }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start' }}>
           <div style={{ flex: 1, padding: '12px 8px', fontSize: 13, lineHeight: '18px' }}>
             <div>Total In Words</div>
             <div style={{ fontWeight: 700, fontStyle: 'italic', lineHeight: '18px', marginBottom: 14 }}>{gstWords(invoice.total, cur)}</div>
@@ -1005,15 +1008,9 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
               </div>
             )}
             {invoice.notes && <div style={{ marginTop: 14, whiteSpace: 'pre-wrap' }}>{invoice.notes}</div>}
-            {termsWithPayment(invoice) && (
-              <div style={{ marginTop: 10, whiteSpace: 'pre-wrap', color: muted }}>
-                <div style={{ color: ink }}>Terms &amp; Conditions</div>
-                {termsWithPayment(invoice)}
-              </div>
-            )}
           </div>
-          {/* Full height, so its left line reaches the bottom of the page box */}
-          <div style={{ width: 350, borderLeft: B(), alignSelf: 'stretch' }}>
+          {/* Only as tall as the totals + signature, so its left line stops under the signature */}
+          <div style={{ width: 350, borderLeft: B(), alignSelf: 'flex-start' }}>
             <div style={{ padding: '6px 0', borderBottom: B() }}>
               {sumRow('Sub Total', num2(invoice.subtotal, cur))}
               {split && rate > 0 && <>{sumRow(taxLabel('CGST', half), num2(invoice.cgst, cur))}{sumRow(taxLabel('SGST', half), num2(invoice.sgst, cur))}</>}
@@ -1025,15 +1022,29 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
               {withheld > 0 && sumRow('Amount Withheld', `(-) ${num2(withheld, cur)}`, { red: true })}
               {sumRow('Balance Due', money(balance, cur), { bold: true, big: true })}
             </div>
-            <div style={{ borderTop: B(), marginTop: 8, borderBottom: B(), textAlign: 'center', padding: '6px 8px 8px', fontSize: 11 }}>
+            {/* One line between the totals and the signature (the totals' bottom line) */}
+            <div style={{ borderBottom: B(), textAlign: 'center', padding: '6px 8px 8px', fontSize: 11 }}>
               <div>For {s.name}</div>
-              <div style={{ height: 92, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                {signature && <img src={signature} alt="" style={{ maxHeight: 84, maxWidth: 220, objectFit: 'contain' }} />}
+              {/* Smaller signature → shorter box, so the terms start higher */}
+              <div style={{ height: 58, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                {signature && <img src={signature} alt="" style={{ maxHeight: 52, maxWidth: 150, objectFit: 'contain' }} />}
               </div>
               {s.signatory && <div style={{ fontWeight: 600 }}>{s.signatory}</div>}
               <div>Authorized Signature</div>
             </div>
           </div>
+        </div>
+        {/* Terms & Conditions: on the left, below the level of the line under "Authorized Signature"
+            (that line isn't drawn across). Kept clear of the 350px signature column, so the space
+            under the signature stays empty */}
+        {/* Black text, a little larger, left side only (the space under the signature stays empty) */}
+        <div style={{ flex: 1, padding: '12px 358px 12px 8px', fontSize: 12.5, lineHeight: '17px', textAlign: 'left' }}>
+          {termsWithPayment(invoice) && (
+            <div style={{ whiteSpace: 'pre-wrap', color: '#000' }}>
+              <div style={{ color: '#000', marginBottom: 2 }}>Terms &amp; Conditions</div>
+              {termsWithPayment(invoice)}
+            </div>
+          )}
         </div>
       </div>
       <div style={{ position: 'absolute', right: 52, bottom: 16, fontSize: 10, color: muted }}>1</div>
@@ -1332,6 +1343,18 @@ const ScaledPreview = ({ invoice, logo, signature }) => {
   )
 }
 
+// Milestone invoice: one line for the milestone — its % of the project amount (in the project's currency)
+const itemsForMilestone = (project, m, sac) => {
+  const total = Number(project && project.expectedAmount) || 0
+  const pct = Math.round((Number(m.percent) || 0) * 100) / 100
+  const amount = Number(m.amount) > 0 ? Number(m.amount) : total * pct / 100
+  const cur = (project && project.projectScope === 'international' && project.amountsInForeignCurrency && project.currency) || 'INR'
+  return [{
+    description: `${project?.projectName ? `${project.projectName} — ` : ''}${m.name || 'Milestone'}\n${pct}% of the project amount ${money(total, cur)}`,
+    sac, qty: 1, unit: 'Lump sum', rate: round2(amount),
+  }]
+}
+
 // Line items to start with, from the project's month in the Projects table
 const itemsFromProject = (project, month, year, row, sac) => {
   if (!project) return [{ description: '', sac, qty: 1, unit: 'Nos', rate: 0 }]
@@ -1549,7 +1572,11 @@ const invoiceToForm = (inv) => ({
 //   New:  <RaiseInvoiceModal project={p} month={9} year={2026} row={r} onClose onSaved />
 //   Edit: <RaiseInvoiceModal invoice={inv} onClose onSaved />
 // ═════════════════════════════════════════════════════════════
-export const RaiseInvoiceModal = ({ project, month = null, year = null, row = null, invoice: existing = null, onClose, onSaved }) => {
+export const RaiseInvoiceModal = ({ project, month = null, year = null, row = null, invoice: existing = null, milestone: milestoneProp = null, onClose, onSaved }) => {
+  // Milestone project: the milestone billed (from the Project Tracker, or the saved invoice's milestone)
+  const milestone = milestoneProp || (existing && existing.milestoneId && project
+    ? (project.milestones || []).find(m => String(m._id) === String(existing.milestoneId)) || null : null)
+  const isMs = Boolean(milestone) || Boolean(existing && existing.milestoneId)
   const [companies, setCompanies] = useState([])
   const [customers, setCustomers] = useState([])
   const [loading, setLoading] = useState(true)
@@ -1574,13 +1601,14 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
   const [form, setForm] = useState(() => existing ? invoiceToForm(existing) : {
     companyId: project?.billingCompanyId ? String(project.billingCompanyId) : '',
     customerId: project?.customerId ? String(project.customerId) : '',
-    // A project month is invoiced on the first working day of the next month; anything else today
-    invoiceNumber: '', invoiceDate: isProjectMonth(month, year) ? firstWorkingDayAfter(month, year) : todayISO(), dueDate: '',
+    // A project month is invoiced on the first working day of the next month; a milestone or anything else today
+    invoiceNumber: '', invoiceDate: !milestone && isProjectMonth(month, year) ? firstWorkingDayAfter(month, year) : todayISO(), dueDate: '',
     currency: foreign ? projectCurrency : 'INR',
     fxRate: foreign && projectFx > 0 ? projectFx : '',
     gstRate: project?.gstApplicable && project?.projectScope !== 'international' ? 18 : 0,
     template: '',
-    subject: month !== null && month !== undefined && year ? `Invoice for the month of ${MONTH_FULL[month]} ${year}` : '',
+    subject: milestone ? `Invoice for milestone: ${milestone.name || 'Milestone'}${project?.projectName ? ` — ${project.projectName}` : ''}`
+      : month !== null && month !== undefined && year ? `Invoice for the month of ${MONTH_FULL[month]} ${year}` : '',
     amountPaid: 0, amountWithheld: 0, paidDate: '',
     exportUnderLut: true, items: [], notes: '', terms: '',
     taxMode: 'intra', // 'intra' (CGST + SGST, default) | 'inter' (IGST) | 'auto' (from the two states)
@@ -1600,7 +1628,7 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
         const [co, cu] = await Promise.all([coRes.json().catch(() => []), cuRes.json().catch(() => [])])
         // One line per person (falls back to the single project line if it can't be worked out)
         const firstCompany = co.find?.(c => c._id === form.companyId) || co.find?.(c => c.isDefault) || co[0]
-        const [staffLines, nextHolidays] = existing ? [null, []] : await Promise.all([
+        const [staffLines, nextHolidays] = existing || milestone ? [null, []] : await Promise.all([
           staffLinesFromProject(project, month, year, row, firstCompany?.defaultSac || '998311').catch(() => null),
           isProjectMonth(month, year) ? holidaysAfter(month, year) : Promise.resolve([]),
         ])
@@ -1613,14 +1641,17 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
             const company = co.find(c => c._id === f.companyId) || co.find(c => c.isDefault) || co[0]
             const customerOk = cu.some(c => c._id === f.customerId)
             // First working day of the next month, skipping company holidays too
-            const invoiceDate = isProjectMonth(month, year) ? firstWorkingDayAfter(month, year, nextHolidays) : f.invoiceDate
+            const invoiceDate = !milestone && isProjectMonth(month, year) ? firstWorkingDayAfter(month, year, nextHolidays) : f.invoiceDate
+            // Milestone: due on the milestone's due date (or the usual terms if that date has passed)
+            const msDue = milestone && String(milestone.dueDate || '').slice(0, 10)
             return {
               ...f,
               companyId: company ? company._id : '',
               customerId: customerOk ? f.customerId : '',
               invoiceDate,
-              dueDate: company ? addDaysISO(invoiceDate, termDaysFor(project, company)) : f.dueDate,
-              items: staffLines || itemsFromProject(project, month, year, row, company?.defaultSac || '998311'),
+              dueDate: msDue && msDue >= invoiceDate ? msDue : company ? addDaysISO(invoiceDate, termDaysFor(project, company)) : f.dueDate,
+              items: milestone ? itemsForMilestone(project, milestone, company?.defaultSac || '998311')
+                : staffLines || itemsFromProject(project, month, year, row, company?.defaultSac || '998311'),
               notes: company?.notes || '',
               template: f.template || company?.invoiceTemplate || 'gst',
               terms: termsFor(company, project?.projectScope === 'international'),
@@ -1748,6 +1779,8 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
         ...form,
         invoiceNumber: form.invoiceNumber.trim(),
         projectId: project?._id || null, month, year,
+        // Milestone projects: one invoice per milestone
+        ...(milestone ? { milestoneId: milestone._id } : {}),
         fxRate: cur === 'INR' ? 1 : Number(form.fxRate),
       }
       const res = await fetch(`${API_BASE}/invoices/${isEdit ? `update/${saved._id}` : 'add'}`, {
@@ -1784,7 +1817,7 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
         <div className="iv-mhead">
           <div>
             <div className="iv-mtitle">{saved ? `Invoice ${saved.invoiceNumber}` : 'Raise Invoice'}</div>
-            <div className="iv-msub">{[project?.projectName, periodText].filter(Boolean).join(' · ') || 'Invoice'}</div>
+            <div className="iv-msub">{[project?.projectName, isMs ? `🎯 ${(milestone && milestone.name) || existing?.milestoneName || 'Milestone'}` : '', isMs ? '' : periodText].filter(Boolean).join(' · ') || 'Invoice'}</div>
           </div>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
             <div className="iv-tabs">
@@ -1929,7 +1962,7 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
                 <TemplatePicker value={form.template} onChange={v => set('template', v)} accent={company?.accentColor} disabled={saving} />
 
                 <div className="iv-section">
-                  <span>Items {row && project ? '(filled in from the project)' : ''}</span>
+                  <span>Items {milestone && !existing ? '(the milestone amount)' : row && project ? '(filled in from the project)' : ''}</span>
                   <button type="button" className="iv-link" onClick={addItem} disabled={saving}>+ Add line</button>
                 </div>
                 <table className="iv-items">
@@ -2796,7 +2829,7 @@ const Invoices = () => {
                           </td>
                           <td>
                             <div style={{ fontWeight: 500 }}>{projectName(inv) || <span style={{ color: '#cbd5e1' }}>—</span>}</div>
-                            <span className="ivp-small">{inv.month !== null && inv.month !== undefined ? `${MONTH_FULL[inv.month]} ${inv.year}` : ''}</span>
+                            <span className="ivp-small">{inv.milestoneName ? `🎯 ${inv.milestoneName} · due ${MONTH_FULL[inv.month]} ${inv.year}` : inv.month !== null && inv.month !== undefined ? `${MONTH_FULL[inv.month]} ${inv.year}` : ''}</span>
                           </td>
                           <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                             <div className="ivp-total">{rs(totalInr(inv))}</div>
