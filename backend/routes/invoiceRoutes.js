@@ -335,7 +335,7 @@ const workedDays = (sheet, y, m, span = null) => {
   let n = 0
   const plainDays = sheet.days && !(sheet.days instanceof Map) && typeof sheet.days.toObject !== 'function'
   Object.entries(plainDays ? sheet.days : daysObject(sheet.days)).forEach(([d, v]) => {
-    if (isWeekend(y, m, Number(d))) return
+    // Weekends count when marked (someone worked on a Saturday / Sunday)
     if (span && !inSpanDay(span, ymdOf(y, m, Number(d)))) return
     const st = typeof v === 'string' ? v : v && v.status
     n += WORKED[st] || 0

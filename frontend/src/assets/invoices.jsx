@@ -232,7 +232,9 @@ const ModernTemplate = ({ invoice, logo, signature, pageHeight = 1123 }) => {
             {addr(s.address).map((l, i) => <div key={i}>{l}</div>)}
             {s.gstin && <div><b style={{ color: '#18181b' }}>GSTIN :</b> {s.gstin}</div>}
             {s.pan && <div><b style={{ color: '#18181b' }}>PAN:</b> {s.pan}</div>}
-            {[s.email, fmtPhone(s.phone), s.website].filter(Boolean).join(' · ') && <div>{[s.email, fmtPhone(s.phone), s.website].filter(Boolean).join(' · ')}</div>}
+            {s.phone && <div><b style={{ color: '#18181b' }}>Phone :</b> {fmtPhone(s.phone)}</div>}
+            {s.email && <div><b style={{ color: '#18181b' }}>Email :</b> {s.email}</div>}
+            {s.website && <div>{s.website}</div>}
           </div>
         </div>
         <div style={{ textAlign: 'right', minWidth: 230 }}>
@@ -327,7 +329,7 @@ const ModernTemplate = ({ invoice, logo, signature, pageHeight = 1123 }) => {
           <div style={{ flex: 1, border: '1px solid #ececec', borderRadius: 10, padding: '12px 16px', fontSize: 11.5, lineHeight: 1.65, color: '#3f3f46' }}>
             <div style={label}>Payment details</div>
             {s.bank.accountName && <div>Account name: <b style={{ color: '#18181b' }}>{s.bank.accountName}</b></div>}
-            {s.bank.bankName && <div>Bank: <b style={{ color: '#18181b' }}>{s.bank.bankName}{s.bank.branch ? `, ${s.bank.branch}` : ''}</b></div>}
+            {s.bank.bankName && <div>Bank: <b style={{ color: '#18181b' }}>{s.bank.bankName}</b></div>}
             {s.bank.accountNumber && <div>A/c no.: <b style={{ color: '#18181b' }}>{s.bank.accountNumber}</b></div>}
             {s.bank.ifsc && <div>IFSC: <b style={{ color: '#18181b' }}>{s.bank.ifsc}</b></div>}
             {isIntlInvoice(invoice) && s.bank.swift && <div>SWIFT: <b style={{ color: '#18181b' }}>{s.bank.swift}</b></div>}
@@ -407,7 +409,7 @@ const invoiceView = (invoice) => {
   return {
     s, b, accent, cur, isExport, taxRows, due, period, items, addr, noTax,
     title: isExport ? 'EXPORT INVOICE' : noTax ? 'INVOICE' : s.gstin ? 'TAX INVOICE' : 'INVOICE',
-    contact: [s.email, fmtPhone(s.phone), s.website].filter(Boolean).join(' · '),
+    contact: [s.phone ? `Phone : ${fmtPhone(s.phone)}` : '', s.email ? `Email : ${s.email}` : '', s.website].filter(Boolean).join(' · '),
     terms: paymentTermsOf(invoice),
   }
 }
@@ -520,7 +522,7 @@ const Cancelled = () => (
 const BankLines = ({ bank = {}, strong = '#18181b', intl = false, arn = '', purposeCode = '' }) => (
   <>
     {bank.accountName && <div>Account name: <b style={{ color: strong }}>{bank.accountName}</b></div>}
-    {bank.bankName && <div>Bank: <b style={{ color: strong }}>{bank.bankName}{bank.branch ? `, ${bank.branch}` : ''}</b></div>}
+    {bank.bankName && <div>Bank: <b style={{ color: strong }}>{bank.bankName}</b></div>}
     {bank.accountNumber && <div>A/c no.: <b style={{ color: strong }}>{bank.accountNumber}</b></div>}
     {bank.ifsc && <div>IFSC: <b style={{ color: strong }}>{bank.ifsc}</b></div>}
     {intl && bank.swift && <div>SWIFT: <b style={{ color: strong }}>{bank.swift}</b></div>}
@@ -879,8 +881,8 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
               {sellerAddr.map((l, i) => <div key={i}>{l}</div>)}
               {s.address?.country && s.address.country === 'India' && <div>India</div>}
               {s.gstin && <div>GSTIN : {s.gstin}</div>}
-              {s.phone && <div>{fmtPhone(s.phone)}</div>}
-              {s.email && <div>{s.email}</div>}
+              {s.phone && <div>Phone : {fmtPhone(s.phone)}</div>}
+              {s.email && <div>Email : {s.email}</div>}
               {s.website && <div>{s.website}</div>}
             </div>
           </div>
@@ -998,7 +1000,7 @@ const GstTemplate = ({ invoice, logo, signature, pageHeight }) => {
               <div style={{ fontSize: 13, lineHeight: '18px' }}>
                 <div style={{ fontWeight: 700, fontStyle: 'italic', textDecoration: 'underline', marginBottom: 2 }}>Banking Details:</div>
                 {s.bank.accountName && <div>Name: {s.bank.accountName.toUpperCase()}</div>}
-                {s.bank.bankName && <div>Bank: {s.bank.bankName}{s.bank.branch ? `, ${s.bank.branch}` : ''}</div>}
+                {s.bank.bankName && <div>Bank: {s.bank.bankName}</div>}
                 {s.bank.accountNumber && <div>A/c number: {s.bank.accountNumber}</div>}
                 {s.bank.ifsc && <div>IFSC code: {s.bank.ifsc}</div>}
                 {isIntlInvoice(invoice) && s.bank.swift && <div>SWIFT Code: {s.bank.swift}</div>}
@@ -1222,6 +1224,9 @@ const STYLES = `
   .iv-fxbox b { color: #0f172a; font-variant-numeric: tabular-nums; }
   .iv-fxbox .neg b { color: #dc2626; } .iv-fxbox .pos b { color: #047857; }
   .iv-hint { font-size: 11.5px; color: #94a3b8; margin-top: 5px; }
+  .iv-wd { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 18px; padding: 12px 14px; border: 1px solid #e0e7ff; background: #f5f7ff; border-radius: 12px; }
+  .iv-wd label { font-size: 12.5px; font-weight: 600; color: #475569; }
+  .iv-wd .iv-input { width: 90px; background: #fff; }
   .iv-hint a { color: #4338ca; font-weight: 600; }
   .iv-link { border: none; background: none; color: #4338ca; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 0; text-transform: none; letter-spacing: 0; }
   .iv-link:hover { text-decoration: underline; }
@@ -1384,7 +1389,7 @@ const itemsFromProject = (project, month, year, row, sac) => {
 //   daily   → rate × days worked
 //   hourly  → rate × hours a day × days worked
 // Days worked come from the project attendance sheet: Present / Late = 1, Half Day = ½
-// (weekends left out, a holiday counts only if they were marked as working).
+// (a weekend or holiday counts only if they were marked as working on it).
 
 // Adds the Clerk login token when one is available (other calls in this file work without it)
 const authFetch = async (url) => {
@@ -1442,7 +1447,7 @@ const inSpanDay = (span, key) => (!span.from || key >= span.from) && (!span.to |
 const daysWorked = (sheet, year, month, span = null) => {
   let n = 0
   Object.entries((sheet && sheet.days) || {}).forEach(([d, v]) => {
-    if (isWeekendDay(year, month, Number(d))) return
+    // Weekends count when marked (someone worked on a Saturday / Sunday)
     if (span && !inSpanDay(span, ymdOf(year, month, Number(d)))) return
     const st = typeof v === 'string' ? v : v && v.status
     n += WORKED_VALUE[st] || 0
@@ -1462,7 +1467,8 @@ const rateFor = (r, year, m0) => {
   return Number((hit || list[0]).rate) || 0
 }
 
-const staffLinesFromProject = async (project, month, year, row, sac) => {
+// workingOverride: working days typed in the invoice popup (monthly rates are divided by it)
+const staffLinesFromProject = async (project, month, year, row, sac, workingOverride = 0) => {
   const rates = (project && project.staffRates) || []
   if (!rates.length || month === null || month === undefined || !year) return null
   const [stRes, atRes] = await Promise.all([
@@ -1491,7 +1497,8 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
   // Working days: the number set for this month in the Project Tracker, else Mon–Fri minus holidays
   const calWorking = workingDaysIn(year, month, monthData.holidays)
   const bdWd = ((project.monthlyBreakdowns || []).find(b => b.month === MONTH_FULL[month].slice(0, 3) && Number(b.year) === Number(year)) || {}).workingDaysOverride
-  const working = Number(bdWd) > 0 ? Number(bdWd) : r.workingDays > 0 ? r.workingDays : calWorking
+  const working = Number(workingOverride) > 0 ? Number(workingOverride)
+    : Number(bdWd) > 0 ? Number(bdWd) : r.workingDays > 0 ? r.workingDays : calWorking
   const hoursPerDay = r.hoursPerDay || 8
   const anyMarked = [...daysOf.values()].some(d => d > 0)
 
@@ -1547,7 +1554,12 @@ const staffLinesFromProject = async (project, month, year, row, sac) => {
       }
     }
   })
-  return lines.length ? lines : null
+  if (!lines.length) return null
+  // The working days used, for the popup's Working days box
+  lines.workingDays = working
+  lines.calWorking = calWorking
+  lines.byWorkingDays = type === 'monthly' && !fullPayDays
+  return lines
 }
 
 // The company's terms for this kind of invoice
@@ -1590,6 +1602,9 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
   const [autoNumber, setAutoNumber] = useState('')
 
   const [justSaved, setJustSaved] = useState(false)
+  // Working days (monthly projects billed per person): { value: typed, used: in the lines, cal: Mon–Fri minus holidays, saved: on the project }
+  const [wd, setWd] = useState(null)
+  const [wdBusy, setWdBusy] = useState(false)
   // Customer chosen on the project (Add Project) → billed automatically; "Change" opens the list
   const [pickCustomer, setPickCustomer] = useState(false)
   const [termsTouched, setTermsTouched] = useState(Boolean(existing)) // typed by hand → stop filling them in
@@ -1636,6 +1651,10 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
         if (!cuRes.ok) throw new Error(cu.error || 'Could not load customers')
         if (cancelled) return
         setCompanies(co); setCustomers(cu)
+        if (staffLines && staffLines.byWorkingDays) {
+          const savedWd = ((project?.monthlyBreakdowns || []).find(b => b.month === MONTH_FULL[month].slice(0, 3) && Number(b.year) === Number(year)) || {}).workingDaysOverride
+          setWd({ value: String(staffLines.workingDays), used: staffLines.workingDays, cal: staffLines.calWorking, saved: Number(savedWd) > 0 ? Number(savedWd) : null })
+        }
         if (!existing) {
           setForm(f => {
             const company = co.find(c => c._id === f.companyId) || co.find(c => c.isDefault) || co[0]
@@ -1718,6 +1737,19 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
     }))
     setError(''); setDupInvoice(null)
   }
+  // New working days → work the per-person lines out again (rate ÷ working days × days worked)
+  const applyWorkingDays = async (value) => {
+    const n = Number(value)
+    if (!(Number.isInteger(n) && n >= 1 && n <= 31)) { setError('Working days must be a whole number from 1 to 31'); return }
+    setWdBusy(true); setError('')
+    try {
+      const lines = await staffLinesFromProject(project, month, year, row, company?.defaultSac || '998311', n)
+      if (!lines) throw new Error('Could not work out the lines — check the attendance for this month')
+      setForm(f => ({ ...f, items: lines }))
+      setWd(w => ({ ...w, value: String(n), used: n }))
+      setJustSaved(false)
+    } catch (err) { setError(err.message) } finally { setWdBusy(false) }
+  }
   const setItem = (i, k, v) => setForm(f => ({ ...f, items: f.items.map((it, j) => (j === i ? { ...it, [k]: v } : it)) }))
   const addItem = () => setForm(f => ({ ...f, items: [...f.items, { description: '', sac: company?.defaultSac || '', qty: 1, unit: 'Nos', rate: 0 }] }))
   const removeItem = (i) => setForm(f => ({ ...f, items: f.items.filter((_, j) => j !== i) }))
@@ -1795,6 +1827,14 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
       }
       setSaved(data)
       forgetProjectCache()
+      // Working days changed here → the Project Tracker uses them for this month too
+      if (wd && project?._id && wd.used !== (wd.saved || wd.cal)) {
+        const n = wd.used === wd.cal ? null : wd.used
+        fetch(`${API_BASE}/project/sync-month/${project._id}`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ month: MONTH_FULL[month].slice(0, 3), year, metrics: { workingDaysOverride: n } }),
+        }).then(r => { if (r.ok) setWd(w => w && { ...w, saved: n }) }).catch(() => {})
+      }
       setJustSaved(true)
       setForm(f => ({ ...f, invoiceNumber: data.invoiceNumber }))
       setTab('preview')
@@ -1804,7 +1844,11 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
 
   const download = async () => {
     setDownloading(true); setError('')
-    try { await downloadInvoicePdf(saved || draft, company?.logo || '', company?.signature || '') } catch (err) { setError(err.message) } finally { setDownloading(false) }
+    // A saved invoice missing the website / email / phone (saved before they were filled in) takes them from the company
+    const base = saved || draft
+    const fill = { ...(base.seller || {}) }
+    ;['website', 'email', 'phone'].forEach(k => { if (!String(fill[k] || '').trim() && company && String(company[k] || '').trim()) fill[k] = company[k] })
+    try { await downloadInvoicePdf({ ...base, seller: fill }, company?.logo || '', company?.signature || '') } catch (err) { setError(err.message) } finally { setDownloading(false) }
   }
 
   const periodText = (existing ? existing.month : month) !== null && (existing ? existing.month : month) !== undefined
@@ -1960,6 +2004,21 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
                   <button type="button" className="iv-link" onClick={() => setTab('preview')}>Preview →</button>
                 </div>
                 <TemplatePicker value={form.template} onChange={v => set('template', v)} accent={company?.accentColor} disabled={saving} />
+
+                {wd && (
+                  <div className="iv-wd">
+                    <label htmlFor="iv-wd-input">Working days in {MONTH_FULL[month]} {year}</label>
+                    <input id="iv-wd-input" type="number" min="1" max="31" step="1" className="iv-input" value={wd.value} disabled={saving || wdBusy}
+                      onChange={e => setWd({ ...wd, value: e.target.value })}
+                      onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); applyWorkingDays(wd.value) } }} />
+                    <button type="button" className="iv-btn sm" onClick={() => applyWorkingDays(wd.value)}
+                      disabled={saving || wdBusy || String(wd.value) === String(wd.used)}>{wdBusy ? 'Working out…' : 'Apply'}</button>
+                    {wd.used !== wd.cal && <button type="button" className="iv-link" onClick={() => applyWorkingDays(String(wd.cal))} disabled={saving || wdBusy}>Back to {wd.cal}</button>}
+                    <span className="iv-hint" style={{ flexBasis: '100%', marginTop: 0 }}>
+                      Each person's monthly rate ÷ {wd.used} working days × the days they worked (calendar: {wd.cal}). Apply works the lines out again; saving the invoice keeps this number for the month in the Project Tracker.
+                    </span>
+                  </div>
+                )}
 
                 <div className="iv-section">
                   <span>Items {milestone && !existing ? '(the milestone amount)' : row && project ? '(filled in from the project)' : ''}</span>
@@ -2191,6 +2250,15 @@ const Invoices = () => {
   }
 
   const logoFor = (inv) => (companies.find(c => c._id === String(inv.companyId)) || {}).logo || ''
+  // Older invoices were saved before some company details were filled in (e.g. the website):
+  // the PDF / preview fills those blanks from the company as it is now. Details already on the invoice stay.
+  const withCompany = (inv) => {
+    const c = companies.find(x => x._id === String(inv.companyId))
+    if (!c) return inv
+    const seller = { ...(inv.seller || {}) }
+    ;['website', 'email', 'phone'].forEach(k => { if (!String(seller[k] || '').trim() && String(c[k] || '').trim()) seller[k] = c[k] })
+    return { ...inv, seller }
+  }
   const signatureFor = (inv) => (companies.find(c => c._id === String(inv.companyId)) || {}).signature || ''
   const projectName = (inv) => (projects.find(p => p._id === String(inv.projectId)) || {}).projectName || ''
   const replace = (inv) => setInvoices(list => list.map(x => (x._id === inv._id ? inv : x)))
@@ -2342,7 +2410,7 @@ const Invoices = () => {
 
   const download = async (inv) => {
     setBusy(inv._id)
-    try { await downloadInvoicePdf(inv, logoFor(inv), signatureFor(inv)) } catch (err) { showToast('error', err.message) } finally { setBusy('') }
+    try { await downloadInvoicePdf(withCompany(inv), logoFor(inv), signatureFor(inv)) } catch (err) { showToast('error', err.message) } finally { setBusy('') }
   }
   // Record payment: one payment at a time (part or full), each with its own date
   const [paying, setPaying] = useState(null) // { invoice, date, amount, withheld, note, error, removing }
@@ -2990,7 +3058,7 @@ const Invoices = () => {
               <div><div className="iv-mtitle">{viewing.invoiceNumber}</div><div className="iv-msub">{viewing.buyer?.legalName}</div></div>
               <button className="iv-x" onClick={() => setViewing(null)} aria-label="Close">×</button>
             </div>
-            <div className="iv-mbody"><ScaledPreview invoice={viewing} logo={logoFor(viewing)} signature={signatureFor(viewing)} /></div>
+            <div className="iv-mbody"><ScaledPreview invoice={withCompany(viewing)} logo={logoFor(viewing)} signature={signatureFor(viewing)} /></div>
             <div className="iv-mfoot">
               <span />
               <div style={{ display: 'flex', gap: 8 }}>

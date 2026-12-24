@@ -362,9 +362,8 @@ const Attendance = () => {
   }, [menu])
 
   // ── Open the status dropdown under the clicked cell ──
-  // Holidays can be clicked too — to mark someone who worked on the holiday
+  // Holidays and weekends can be clicked too — to mark someone who worked that day
   const openMenu = (e, staffId, day, projectId = null) => {
-    if (isWeekend(year, month, day)) return
     if (bulkSaving === staffId || (projectId && bulkSaving === `${staffId}_${projectId}`)) return
     const rect = e.currentTarget.getBoundingClientRect()
     const left = Math.min(
@@ -855,7 +854,7 @@ const Attendance = () => {
     const days = attMap[staffId] || {}
     Object.keys(days).forEach(dStr => {
       const d = Number(dStr)
-      if (isWeekend(year, month, d)) return // holiday days only count if someone was marked (worked)
+      // Weekends and holidays count only when someone was marked on them (they worked)
       if (counts[days[dStr]] !== undefined) counts[days[dStr]] += 1
     })
     return counts
@@ -867,7 +866,7 @@ const Attendance = () => {
     const days = projMap[`${staffId}_${projectId}`] || {}
     Object.keys(days).forEach(dStr => {
       const d = Number(dStr)
-      if (isWeekend(year, month, d)) return // holiday days only count if someone was marked (worked)
+      // Weekends and holidays count only when someone was marked on them (they worked)
       const st = days[dStr]?.status
       if (counts[st] !== undefined) counts[st] += 1
     })
@@ -892,8 +891,9 @@ const Attendance = () => {
       else if (status === 'leave') leave++
       else if (status === 'absent') absent++
     }
-    Object.values(attMap).forEach(days => Object.entries(days).forEach(([d, st]) => { if (!isWeekend(year, month, Number(d))) tally(st) }))
-    projectAtt.forEach(rec => Object.entries(rec.days || {}).forEach(([d, v]) => { if (!isWeekend(year, month, Number(d))) tally(v && v.status) }))
+    // Marked weekends count too (someone worked on a Saturday / Sunday)
+    Object.values(attMap).forEach(days => Object.values(days).forEach(st => tally(st)))
+    projectAtt.forEach(rec => Object.values(rec.days || {}).forEach(v => tally(v && v.status)))
     return { workingDays, present, leave, absent }
   }, [dim, year, month, holidaySet, attMap, projectAtt])
   const isToday = (day) => year === today.getFullYear() && month === today.getMonth() && day === today.getDate()
@@ -1044,6 +1044,9 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
         /* Holiday cells are clickable: ★ = holiday (nobody marked), chip with a ★ corner = worked on the holiday */
         .att-cell .box.hol-box { background: #fff; border: 1.5px dashed #a5b4fc; color: #4f46e5; position: relative; font-size: 12px; }
         .att-cell .box.hol-box:hover { background: #e0e7ff; color: #4338ca; }
+        .att-cell .box.wk-box { background: #f8fafc; border: 1.5px dashed #cbd5e1; color: #cbd5e1; font-size: 12px; }
+        .att-cell .box.wk-box:hover { background: #fff; border-color: #94a3b8; color: #64748b; }
+        .att-cell .box.wk-box.worked { border-style: solid; font-size: 11px; }
         .att-cell .box.hol-box.worked { border-style: solid; font-size: 11px; }
         .att-cell .box.hol-box.worked::after {
           content: '★'; position: absolute; top: -6px; right: -5px; font-size: 8px; line-height: 1;
@@ -1403,25 +1406,27 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
                             const wknd = isWeekend(year, month, day)
                             const hol = holidaySet.has(day)
                             const key = `${s._id}-${day}`
-                            if (wknd) return <td key={day} className="att-cell weekend">—</td>
                             const status = days[String(day)]
                             const meta = status ? STATUS_META[status] : null
                             const isOpen = menu && !menu.projectId && menu.staffId === s._id && menu.day === day
+                            // Saturday / Sunday: click to mark if they worked (counts only when marked)
+                            const off = hol || wknd
+                            const offName = wknd ? (new Date(year, month, day).getDay() === 6 ? 'Saturday' : 'Sunday') : 'Holiday'
                             return (
-                              <td key={day} className={`att-cell${hol ? ' holiday' : ''}${savingKey === key || isBulk ? ' saving' : ''}`}>
+                              <td key={day} className={`att-cell${hol ? ' holiday' : ''}${wknd && !hol ? ' weekend' : ''}${savingKey === key || isBulk ? ' saving' : ''}`}>
                                 <button
                                   type="button"
-                                  className={`box${isOpen ? ' open' : ''}${hol ? ' hol-box' : ''}${hol && meta ? ' worked' : ''}`}
+                                  className={`box${isOpen ? ' open' : ''}${hol ? ' hol-box' : ''}${wknd && !hol ? ' wk-box' : ''}${off && meta ? ' worked' : ''}`}
                                   onClick={(e) => (isOpen ? setMenu(null) : openMenu(e, s._id, day))}
                                   disabled={isBulk}
-                                  title={hol
-                                    ? (meta ? `Holiday — worked: ${meta.name} — click to change` : 'Holiday — click to mark if they worked')
+                                  title={off
+                                    ? (meta ? `${offName} — worked: ${meta.name} — click to change` : `${offName} — click to mark if they worked`)
                                     : (meta ? `${meta.name} — click to change` : 'Not marked — click to choose')}
                                   aria-haspopup="menu"
                                   aria-expanded={Boolean(isOpen)}
-                                  style={meta ? { background: meta.bg, color: meta.color, borderColor: meta.border } : hol ? undefined : { background: '#fff', color: '#cbd5e1', borderColor: '#e2e8f0' }}
+                                  style={meta ? { background: meta.bg, color: meta.color, borderColor: meta.border } : off ? undefined : { background: '#fff', color: '#cbd5e1', borderColor: '#e2e8f0' }}
                                 >
-                                  {meta ? meta.label : hol ? '★' : ''}
+                                  {meta ? meta.label : hol ? '★' : wknd ? '—' : ''}
                                 </button>
                               </td>
                             )
@@ -1480,7 +1485,8 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
                               const wknd = isWeekend(year, month, day)
                               const hol = holidaySet.has(day)
                               const key = `${s._id}-${p._id}-${day}`
-                              if (wknd) return <td key={day} className="att-cell weekend">—</td>
+                              const off = hol || wknd
+                              const offName = wknd ? (new Date(year, month, day).getDay() === 6 ? 'Saturday' : 'Sunday') : 'Holiday'
                               const dstr = ymd(year, month, day)
                               const entry = pdays[String(day)]
                               if (((start && dstr < start) || (end && dstr > end)) && !entry) {
@@ -1499,20 +1505,20 @@ const goNext = () => { if (bulkSaving) return; if (month === 11) { setMonth(0); 
                                     : entry.by === 'employee' ? ' (self)' : ' (admin)')
                                 : ''
                               return (
-                                <td key={day} className={`att-cell${hol ? ' holiday' : ''}${savingKey === key || isPBulk ? ' saving' : ''}`}>
+                                <td key={day} className={`att-cell${hol ? ' holiday' : ''}${wknd && !hol ? ' weekend' : ''}${savingKey === key || isPBulk ? ' saving' : ''}`}>
                                   <button
                                     type="button"
-                                    className={`box${isOpen ? ' open' : ''}${hol ? ' hol-box' : ''}${hol && meta ? ' worked' : ''}`}
+                                    className={`box${isOpen ? ' open' : ''}${hol ? ' hol-box' : ''}${wknd && !hol ? ' wk-box' : ''}${off && meta ? ' worked' : ''}`}
                                     onClick={(e) => (isOpen ? setMenu(null) : openMenu(e, s._id, day, p._id))}
                                     disabled={isPBulk}
-                                    title={hol
-                                      ? (meta ? `Holiday — ${p.projectName}: worked (${meta.name})${loggedAt} — click to change` : `Holiday — ${p.projectName}: click to mark if they worked`)
+                                    title={off
+                                      ? (meta ? `${offName} — ${p.projectName}: worked (${meta.name})${loggedAt} — click to change` : `${offName} — ${p.projectName}: click to mark if they worked`)
                                       : (meta ? `${p.projectName}: ${meta.name}${loggedAt}${byWho} — click to change` : `${p.projectName}: not marked — click to choose`)}
                                     aria-haspopup="menu"
                                     aria-expanded={Boolean(isOpen)}
-                                    style={meta ? { background: meta.bg, color: meta.color, borderColor: meta.border, fontSize: meta.label.length > 1 ? 8.5 : undefined } : hol ? undefined : { background: '#fff', color: '#cbd5e1', borderColor: '#e2e8f0' }}
+                                    style={meta ? { background: meta.bg, color: meta.color, borderColor: meta.border, fontSize: meta.label.length > 1 ? 8.5 : undefined } : off ? undefined : { background: '#fff', color: '#cbd5e1', borderColor: '#e2e8f0' }}
                                   >
-                                    {meta ? meta.label : hol ? '★' : ''}
+                                    {meta ? meta.label : hol ? '★' : wknd ? '—' : ''}
                                   </button>
                                 </td>
                               )
