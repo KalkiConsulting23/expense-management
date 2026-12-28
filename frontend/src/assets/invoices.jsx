@@ -2268,7 +2268,7 @@ const Invoices = () => {
         if (data.created > 0) showToast('success', `${data.created} month-end invoice${data.created > 1 ? 's' : ''} raised as draft — check and Confirm`)
         else if (manual) showToast('success', `${data.updated} draft${data.updated > 1 ? 's' : ''} updated from attendance`)
       } else if (manual) {
-        showToast('success', data.running ? 'Already checking — try again in a moment' : 'No new month-end invoices to raise')
+        showToast('success', data.running ? 'Already checking — try again in a moment' : new Date().getDate() < 23 ? "No new month-end invoices to raise — this month's are raised on the 23rd" : 'No new month-end invoices to raise')
       }
     } catch (err) {
       setAutoError(err.message === 'Failed to fetch' ? 'Could not reach the server to raise month-end invoices' : err.message)
@@ -2799,7 +2799,7 @@ const Invoices = () => {
         <button type="button" className="iv-btn" style={{ height: 'auto', whiteSpace: 'nowrap' }} onClick={openRenumber} disabled={Boolean(renum)}
           title="Number every invoice INV-000001, INV-000002, … in order of invoice date">Renumber by date</button>
         <button type="button" className="iv-btn" style={{ height: 'auto', whiteSpace: 'nowrap' }} onClick={() => raiseMonthEnd(true)} disabled={autoBusy}
-          title="Raise draft invoices for every finished month that has none">{autoBusy ? 'Checking…' : 'Raise month-end drafts'}</button>
+          title="Raise draft invoices for every month that has none — this month's are raised from the 23rd">{autoBusy ? 'Checking…' : 'Raise month-end drafts'}</button>
         <div className="ivp-status-wrap ivp-month-wrap">
           <select className="ivp-status" value={monthFilter} onChange={e => setMonthFilter(e.target.value)} aria-label="Filter by month">
             <option value="all">All months</option>

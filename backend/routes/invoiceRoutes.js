@@ -422,13 +422,17 @@ const linesForMonth = async (userId, project, year, month, sac, cache = makeRunC
 // Months that should have an invoice by now: from the project's start month to the last
 // finished month (this month too once its last day has come), within the project's end date.
 const inIST = (d) => { const x = d ? new Date(d) : null; return x && !isNaN(x) ? new Date(x.getTime() + 330 * 60 * 1000) : null }
+// Day of the month on which that month's month-end drafts are raised (India time)
+const RAISE_DAY = 23
 const dueMonths = (project, todayIso) => {
   const s = inIST(project.startDate)
   if (!s) return []
   const e = inIST(project.endDate)
   const [ty, tm, td] = todayIso.split('-').map(Number)
   const lastToday = new Date(Date.UTC(ty, tm, 0)).getUTCDate()
-  const upto = td >= lastToday ? mKey(ty, tm - 1) : mKey(ty, tm - 1) - 1
+  // This month's draft is raised from the RAISE_DAY (23rd) on; earlier months are always due.
+  // The draft keeps following attendance until you edit or confirm it, so days marked after the 23rd still count.
+  const upto = td >= Math.min(RAISE_DAY, lastToday) ? mKey(ty, tm - 1) : mKey(ty, tm - 1) - 1
   const end = e && !isNaN(e) ? Math.min(upto, mKey(e.getUTCFullYear(), e.getUTCMonth())) : upto
   const out = []
   for (let k = mKey(s.getUTCFullYear(), s.getUTCMonth()); k <= end; k++) out.push({ year: Math.floor(k / 12), month: k % 12 })
