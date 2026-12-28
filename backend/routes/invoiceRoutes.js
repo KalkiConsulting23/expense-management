@@ -20,19 +20,23 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 // Today in India, as "YYYY-MM-DD"
 const todayIST = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
 
-// "KC" + "2026-11-17" → "KC/2026-27"
-const seriesFor = (company, invoiceDate) => `${company.invoicePrefix || 'INV'}/${fyLabel(fyStartOf(invoiceDate))}`
+// ─── Invoice numbers: one running series INV-000001, INV-000002, … ───
+// Not reset each financial year, shared by all your companies (numbers are unique per account).
+// POST /renumber puts every invoice in invoice-date order: the earliest is INV-000001.
+const SERIES = 'INV'
+const numberFor = (seq) => `${SERIES}-${String(seq).padStart(6, '0')}`
+const seriesFor = () => SERIES
 
-// Next free number in a series: KC/2026-27/001, 002 …
-const nextNumber = async (userId, series) => {
-  const last = await Invoice.findOne({ userId, series, seq: { $ne: null } }).sort({ seq: -1 }).select('seq')
+// Next free number: one after the highest so far
+const nextNumber = async (userId) => {
+  const last = await Invoice.findOne({ userId, series: SERIES, seq: { $ne: null } }).sort({ seq: -1 }).select('seq')
   const seq = (last ? last.seq : 0) + 1
-  return { seq, invoiceNumber: `${series}/${String(seq).padStart(3, '0')}` }
+  return { seq, invoiceNumber: numberFor(seq) }
 }
 
-// If a typed number fits the series (KC/2026-27/012), remember its position so auto-numbering continues after it
-const seqFromNumber = (invoiceNumber, series) => {
-  const m = new RegExp(`^${escapeRe(series)}/(\\d+)$`).exec(invoiceNumber)
+// A typed number like INV-000012 → 12, so automatic numbers carry on after it
+const seqFromNumber = (invoiceNumber) => {
+  const m = /^INV-(\d+)$/.exec(String(invoiceNumber || ''))
   return m ? Number(m[1]) : null
 }
 
@@ -583,6 +587,8 @@ router.get('/all', async (req, res) => {
   try {
     const { userId } = getAuth(req)
     await fixSameStateIgst(userId)
+    // Previous invoices still on the old numbers → INV-000001, INV-000002, … by invoice date (once)
+    await renumberOldInvoices(userId)
     // Drafts are brought up to date in the background (the Invoices page also calls /auto-raise),
     // so the list comes back straight away instead of waiting for every month to be recalculated
     refreshDrafts(userId).catch(() => {})
@@ -590,6 +596,55 @@ router.get('/all', async (req, res) => {
     if (isValidId(req.query.projectId)) filter.projectId = req.query.projectId
     const invoices = await Invoice.find(filter).sort({ invoiceDate: -1, createdAt: -1 }).lean()
     res.json(invoices)
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ─── Renumbering: every invoice except drafts (cancelled ones too, so no number is skipped),
+// oldest invoice date first (same date → the one created first) → INV-000001, INV-000002, …
+// The number an invoice had before the first renumbering is kept in previousNumber.
+const renumberInvoices = async (userId, dryRun = false) => {
+  const list = await Invoice.find({ userId, status: { $ne: 'draft' } })
+    .select('invoiceNumber invoiceDate createdAt previousNumber').lean()
+  list.sort((a, b) => String(a.invoiceDate || '').localeCompare(String(b.invoiceDate || ''))
+    || (new Date(a.createdAt || 0) - new Date(b.createdAt || 0)) || String(a._id).localeCompare(String(b._id)))
+  const plan = list.map((inv, i) => ({ _id: inv._id, from: inv.invoiceNumber, to: numberFor(i + 1), seq: i + 1, date: inv.invoiceDate, previousNumber: inv.previousNumber }))
+  const changes = plan.filter(x => x.from !== x.to)
+  if (dryRun) return { total: plan.length, changed: changes.length, changes: changes.slice(0, 200).map(({ from, to, date }) => ({ from, to, date })) }
+  // Two steps so no number is ever used twice on the way: first a temporary number, then the new one
+  if (changes.length) {
+    await Invoice.bulkWrite(changes.map(x => ({ updateOne: { filter: { _id: x._id, userId }, update: { $set: { invoiceNumber: `RENUMBER-${x._id}` } } } })))
+  }
+  if (plan.length) {
+    await Invoice.bulkWrite(plan.map(x => ({
+      updateOne: {
+        filter: { _id: x._id, userId },
+        update: { $set: { invoiceNumber: x.to, series: SERIES, seq: x.seq, ...(x.from !== x.to && !x.previousNumber ? { previousNumber: x.from } : {}) } },
+      },
+    })))
+  }
+  return { total: plan.length, changed: changes.length }
+}
+
+// Older invoices (KC/2026-27/006 …) switch to INV-000001 … by date automatically, once:
+// whenever an invoice that isn't a draft has a number outside the INV-000000 pattern
+const renumbering = new Map() // userId → running promise (two page loads at once don't both renumber)
+const renumberOldInvoices = async (userId) => {
+  if (renumbering.has(userId)) return renumbering.get(userId)
+  const run = (async () => {
+    const old = await Invoice.exists({ userId, status: { $ne: 'draft' }, invoiceNumber: { $not: /^INV-\d{6}$/ } })
+    if (old) await renumberInvoices(userId)
+  })().finally(() => renumbering.delete(userId))
+  renumbering.set(userId, run)
+  return run
+}
+
+// ─── POST /api/invoices/renumber   { dryRun?: true } — put every invoice in date order again ───
+router.post('/renumber', async (req, res) => {
+  try {
+    const { userId } = getAuth(req)
+    res.json(await renumberInvoices(userId, Boolean(req.body && req.body.dryRun)))
   } catch (err) {
     res.status(500).json({ error: err.message })
   }
@@ -604,7 +659,8 @@ router.get('/next-number', async (req, res) => {
     if (!company) return res.status(404).json({ error: 'Company not found' })
     const date = ISO_DATE.test(str(req.query.date)) ? str(req.query.date) : todayIST()
     const series = seriesFor(company, date)
-    res.json({ series, ...(await nextNumber(userId, series)) })
+    await renumberOldInvoices(userId)
+    res.json({ series, ...(await nextNumber(userId)) })
   } catch (err) {
     res.status(500).json({ error: err.message })
   }
@@ -660,6 +716,7 @@ router.post('/add', async (req, res) => {
     }
 
     // Automatic number — retry if two invoices are saved at the same moment
+    await renumberOldInvoices(userId) // older invoices first, so this one comes after them
     for (let attempt = 0; attempt < 5; attempt++) {
       const { seq, invoiceNumber } = await nextNumber(userId, series)
       try {
@@ -791,6 +848,7 @@ router.post('/confirm/:id', async (req, res) => {
       await syncProjectReceived(userId, updated, current)
       return res.json(updated)
     }
+    await renumberOldInvoices(userId)
     for (let attempt = 0; attempt < 5; attempt++) {
       const { seq, invoiceNumber } = await nextNumber(userId, series)
       try {

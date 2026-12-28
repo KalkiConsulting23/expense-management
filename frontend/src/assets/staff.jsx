@@ -282,6 +282,9 @@ const STF_STYLES = `
   .stf-search input::placeholder { color: #94a3b8; }
   .stf-search input:focus { border-color: #4f46e5; box-shadow: 0 0 0 3px rgba(79,70,229,0.14); }
   .stf-search .clear { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: none; background: #f1f5f9; color: #64748b; width: 22px; height: 22px; border-radius: 6px; cursor: pointer; font-size: 15px; line-height: 1; }
+  .stf-sort { all: unset; cursor: pointer; font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; white-space: nowrap; }
+  .stf-sort:hover { color: #4338ca; }
+  .stf-sort:focus-visible { outline: 2px solid #a5b4fc; border-radius: 4px; }
   .stf-controls-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .stf-select-wrap { position: relative; display: inline-flex; }
   .stf-select {
@@ -484,6 +487,16 @@ const STF_STYLES = `
   .stf-pr-stats b.ok { color: #6ee7b7; }
   .stf-pr-stats b.warn { color: #fcd34d; }
   .stf-pr-stats i { font-style: normal; font-size: 12.5px; color: #a5b4fc; margin-top: 2px; }
+  .stf-pr-carry { margin-bottom: 18px; border: 1px solid #fde68a; background: #fffdf5; border-radius: 16px; overflow: hidden; }
+  .stf-pr-carry-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; padding: 12px 18px; background: #fffbeb; border-bottom: 1px solid #fde68a; }
+  .stf-pr-carry-head b { color: #92400e; font-size: 14.5px; }
+  .stf-pr-carry-head span { color: #a16207; font-size: 12.5px; }
+  .stf-pr-carry-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 18px; border-top: 1px solid #fef3c7; font-size: 13.5px; }
+  .stf-pr-carry-row:first-of-type { border-top: 0; }
+  .stf-pr-carry-row .mon { flex: 0 0 82px; font-weight: 700; color: #0f172a; }
+  .stf-pr-carry-row .who { flex: 1 1 220px; min-width: 0; color: #64748b; }
+  .stf-pr-carry-row .who b { color: #0f172a; }
+  .stf-pr-carry-row .amt { font-weight: 700; color: #b45309; font-variant-numeric: tabular-nums; }
   .stf-pr-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
   .stf-pr-date { display: inline-flex; align-items: center; gap: 8px; height: 42px; padding: 0 10px 0 12px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; font-size: 13px; color: #64748b; }
   .stf-pr-date input { border: none; outline: none; font-family: inherit; font-size: 13.5px; color: #0f172a; background: transparent; }
@@ -693,6 +706,39 @@ const PayrollYearly = ({ isMobile }) => {
   }, [byMonth])
   const person = people.find(p => p.staffId === who) || null
   const failed = byMonth.filter(mo => mo.error).length
+  // ─── Mark the whole year paid: every pending month (with something to pay) for this person, or everyone ───
+  const [yearPaidOn, setYearPaidOn] = useState(prToday())
+  const [yearBusy, setYearBusy] = useState(false)
+  const [yearMsg, setYearMsg] = useState('')
+  const pendingInYear = useMemo(() => byMonth.map(mo => ({
+    y: mo.y, m: mo.m,
+    rows: mo.rows.filter(r => r.status !== 'paid' && Number(r.netPay) > 0 && (who === 'all' || r.staffId === who)),
+  })).filter(mo => mo.rows.length), [byMonth, who])
+  const yearPendingCount = pendingInYear.reduce((t, mo) => t + mo.rows.length, 0)
+  const yearPendingAmt = pendingInYear.reduce((t, mo) => t + mo.rows.reduce((a, r) => a + (Number(r.netPay) || 0), 0), 0)
+  const payWholeYear = async () => {
+    if (!yearPendingCount) return
+    const whoText = person ? person.name : `${new Set(pendingInYear.flatMap(mo => mo.rows.map(r => r.staffId))).size} employees`
+    if (!window.confirm(`Mark ${yearPendingCount} pending salar${yearPendingCount === 1 ? 'y' : 'ies'} in ${label} (${whoText}, ${prMoney(yearPendingAmt)}) as paid on ${prDate(yearPaidOn || prToday())}?`)) return
+    setYearBusy(true); setYearMsg('')
+    let done = 0, failedMonths = 0
+    for (const mo of pendingInYear) {
+      try {
+        const res = await fetch(`${API_BASE}/staff/payroll-month/pay`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ year: mo.y, month: mo.m, paidDate: yearPaidOn || prToday(), ids: mo.rows.map(r => r.staffId) }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.message || 'Could not mark as paid')
+        const got = new Map((data.rows || []).map(r => [r.staffId, r]))
+        done += got.size
+        setByMonth(list => list.map(x => (x.y === mo.y && x.m === mo.m ? { ...x, rows: x.rows.map(r => got.get(r.staffId) || r) } : x)))
+      } catch (err) { failedMonths++ }
+    }
+    setYearBusy(false)
+    setYearMsg(failedMonths ? `${done} marked paid · ${failedMonths} month${failedMonths !== 1 ? 's' : ''} failed, try again` : `${done} salar${done === 1 ? 'y' : 'ies'} marked paid`)
+    setTimeout(() => setYearMsg(''), 3500)
+  }
 
   const add = (t, r) => {
     t.net += r.netPay || 0; t.bonus += r.bonus || 0; t.deductions += r.deductions || 0; t.earned += r.earned || 0
@@ -788,6 +834,14 @@ const PayrollYearly = ({ isMobile }) => {
         </div>
         <div className="stf-controls-right">
           {failed > 0 && <span style={{ fontSize: 13, color: '#dc2626' }}>{failed} month{failed !== 1 ? 's' : ''} couldn't load</span>}
+          {yearMsg && <span style={{ fontSize: 13, color: '#047857', fontWeight: 600 }}>{yearMsg}</span>}
+          <label className="stf-pr-date" title="Date used when marking the year paid">
+            Paid on <input type="date" value={yearPaidOn} onChange={e => setYearPaidOn(e.target.value)} />
+          </label>
+          <button className="stf-btn primary small" onClick={payWholeYear} disabled={loading || yearBusy || !yearPendingCount}
+            title={person ? `Mark every pending month of ${label} paid for ${person.name}` : `Mark every pending month of ${label} paid for all employees`}>
+            {yearBusy ? 'Saving…' : yearPendingCount ? `Mark full year paid (${yearPendingCount})` : 'Full year paid ✓'}
+          </button>
           <button className="stf-btn ghost small" onClick={exportCSV} disabled={loading || (person ? false : perPerson.length === 0)}>{Icon.dl} CSV</button>
         </div>
       </div>
@@ -919,6 +973,32 @@ const PayrollMonthly = ({ isMobile }) => {
   }
   useEffect(() => { load() }, [ym.y, ym.m]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ─── Salary not paid in earlier months → shown in this month until it's paid ───
+  const [carried, setCarried] = useState([])
+  const loadCarried = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/staff/payroll/carried?year=${ym.y}&month=${ym.m}`)
+      const data = await res.json().catch(() => ({}))
+      setCarried(res.ok && Array.isArray(data.rows) ? data.rows : [])
+    } catch { setCarried([]) }
+  }
+  useEffect(() => { loadCarried() }, [ym.y, ym.m]) // eslint-disable-line react-hooks/exhaustive-deps
+  const carriedTotal = carried.reduce((t, r) => t + (Number(r.netPay) || 0), 0)
+  const payCarried = async (r) => {
+    const key = `c-${r.staffId}-${r.year}-${r.month}`
+    setBusy(key)
+    try {
+      const res = await fetch(`${API_BASE}/staff/payroll/${r.staffId}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ year: r.year, month: r.month, status: 'paid', paidDate: bulkDate || prToday() }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.message || 'Could not mark as paid')
+      setCarried(list => list.filter(x => !(x.staffId === r.staffId && x.year === r.year && x.month === r.month)))
+      say(`${r.name} — ${PR_MONTHS[r.month]} ${r.year} marked paid`)
+    } catch (err) { say(err.message) } finally { setBusy('') }
+  }
+
   const shift = (d) => setYm(({ y, m }) => { const k = y * 12 + m + d; return { y: Math.floor(k / 12), m: k % 12 } })
   // Month picker: the last 24 months and the next 2
   const monthChoices = useMemo(() => {
@@ -1049,9 +1129,31 @@ const PayrollMonthly = ({ isMobile }) => {
           <div><span>Net payable</span><b>{prMoney(totals.net)}</b><i>{totals.count} staff</i></div>
           <div><span>Paid</span><b className="ok">{prMoney(totals.paid)}</b><i>{totals.paidCount} of {totals.count}</i></div>
           <div><span>Pending</span><b className="warn">{prMoney(totals.pending)}</b><i>{totals.pendingCount} to pay</i></div>
+          {carried.length > 0 && <div><span>Due from earlier</span><b className="warn">{prMoney(carriedTotal)}</b><i>{carried.length} unpaid · total to pay {prMoney(totals.pending + carriedTotal)}</i></div>}
           {!isMobile && <div><span>Bonus / Deductions</span><b>{prMoney(totals.bonus)} / {prMoney(totals.deductions)}</b><i>{monthName}</i></div>}
         </div>
       </div>
+
+      {/* Salary from earlier months not paid yet — shown here until it is paid */}
+      {carried.length > 0 && (
+        <div className="stf-pr-carry">
+          <div className="stf-pr-carry-head">
+            <b>Salary not paid from earlier months ({carried.length})</b>
+            <span>{prMoney(carriedTotal)} still to pay · marked paid on the "Paid on" date below</span>
+          </div>
+          {carried.map(r => {
+            const key = `c-${r.staffId}-${r.year}-${r.month}`
+            return (
+              <div key={key} className="stf-pr-carry-row">
+                <span className="mon">{PR_MONTHS[r.month]} {r.year}</span>
+                <span className="who"><b>{r.name}</b>{r.employeeId ? ` · ${r.employeeId}` : ''}{r.designation ? ` · ${r.designation}` : ''}</span>
+                <span className="amt">{prMoney(r.netPay)}</span>
+                <button className="stf-btn primary small" onClick={() => payCarried(r)} disabled={busy === key}>{busy === key ? 'Saving…' : 'Mark paid'}</button>
+              </div>
+            )
+          })}
+        </div>
+      )}
 
       {/* Tools */}
       <div className="stf-pr-tools">
@@ -1272,6 +1374,13 @@ const Staff = () => {
   const [deptFilter, setDeptFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState('all')
   const [viewMode, setViewMode] = useState('list')   // 'list' | 'grid'
+  // Sort: by employee ID, name or date of joining, ascending or descending
+  const [sortBy, setSortBy] = useState({ key: 'employeeId', dir: 'asc' }) // key: 'employeeId' | 'name' | 'joining'
+  const sortValue = `${sortBy.key}:${sortBy.dir}`
+  const setSortValue = (v) => { const [key, dir] = v.split(':'); setSortBy({ key, dir }) }
+  // Click a column header: same column flips the order, another column starts ascending
+  const sortOn = (key) => setSortBy(cur => (cur.key === key ? { key, dir: cur.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }))
+  const sortArrow = (key) => (sortBy.key === key ? (sortBy.dir === 'asc' ? ' ▲' : ' ▼') : '')
   const [page, setPage] = useState(1)
   const PAGE_SIZE = 10
 
@@ -1292,7 +1401,7 @@ const Staff = () => {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return records.filter(r => {
+    const list = records.filter(r => {
       if (deptFilter !== 'all' && String(r.department || '').trim() !== deptFilter) return false
       if (statusFilter !== 'all' && String(r.employeeStatus || '').trim() !== statusFilter) return false
       if (!q) return true
@@ -1300,9 +1409,24 @@ const Staff = () => {
         .filter(Boolean).join(' ').toLowerCase()
       return hay.includes(q)
     })
-  }, [records, search, deptFilter, statusFilter])
+    // Sorted: employee ID (1001, 1002 …) / name A→Z / date of joining — or the other way round
+    const idNum = (r) => { const n = parseInt(String(r.employeeId || '').replace(/\D/g, ''), 10); return Number.isFinite(n) ? n : Infinity }
+    const nameOf = (r) => `${r.firstName || ''} ${r.lastName || ''}`.replace(/\s+/g, ' ').trim().toLowerCase()
+    const joinOf = (r) => { const t = r.dateOfJoining ? new Date(r.dateOfJoining).getTime() : NaN; return Number.isFinite(t) ? t : Infinity }
+    const dir = sortBy.dir === 'desc' ? -1 : 1
+    const cmp = (a, b) => {
+      let d = 0
+      if (sortBy.key === 'name') d = nameOf(a).localeCompare(nameOf(b), 'en', { sensitivity: 'base' })
+      else if (sortBy.key === 'joining') { const x = joinOf(a), y = joinOf(b); d = x === y ? 0 : x === Infinity ? 1 : y === Infinity ? -1 : (x - y) * dir }
+      else { const x = idNum(a), y = idNum(b); d = x === y ? 0 : x === Infinity ? 1 : y === Infinity ? -1 : (x - y) * dir }
+      if (sortBy.key === 'name') d *= dir
+      // Ties: by employee ID, then name (always ascending)
+      return d || (idNum(a) - idNum(b) || 0) || nameOf(a).localeCompare(nameOf(b))
+    }
+    return list.sort(cmp)
+  }, [records, search, deptFilter, statusFilter, sortBy])
 
-  useEffect(() => { setPage(1) }, [search, deptFilter, statusFilter])
+  useEffect(() => { setPage(1) }, [search, deptFilter, statusFilter, sortBy])
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
   const safePage  = Math.min(page, pageCount)
@@ -1756,6 +1880,18 @@ const Staff = () => {
         {search && <button className="clear" onClick={() => setSearch('')} aria-label="Clear search">×</button>}
       </div>
 
+      <div className="stf-select-wrap" style={{ margin: '0 0 12px' }}>
+        <select className="stf-select" style={{ width: '100%' }} value={sortValue} onChange={e => setSortValue(e.target.value)} aria-label="Sort staff">
+          <option value="employeeId:asc">Sort: Emp ID ↑ (1001 first)</option>
+          <option value="employeeId:desc">Sort: Emp ID ↓</option>
+          <option value="name:asc">Sort: Name A → Z</option>
+          <option value="name:desc">Sort: Name Z → A</option>
+          <option value="joining:asc">Sort: Joining — oldest first</option>
+          <option value="joining:desc">Sort: Joining — newest first</option>
+        </select>
+        <span className="caret">{Icon.down}</span>
+      </div>
+
       {departments.length > 0 && (
         <div className="stf-m-chips" role="group" aria-label="Filter by department">
           <button className={`stf-m-chip${deptFilter === 'all' ? ' on' : ''}`} onClick={() => setDeptFilter('all')}>All</button>
@@ -1924,6 +2060,17 @@ const Staff = () => {
             </select>
             <span className="caret">{Icon.down}</span>
           </div>
+          <div className="stf-select-wrap">
+            <select className="stf-select" value={sortValue} onChange={e => setSortValue(e.target.value)} aria-label="Sort staff">
+              <option value="employeeId:asc">Sort: Emp ID ↑ (1001 first)</option>
+              <option value="employeeId:desc">Sort: Emp ID ↓</option>
+              <option value="name:asc">Sort: Name A → Z</option>
+              <option value="name:desc">Sort: Name Z → A</option>
+              <option value="joining:asc">Sort: Joining — oldest first</option>
+              <option value="joining:desc">Sort: Joining — newest first</option>
+            </select>
+            <span className="caret">{Icon.down}</span>
+          </div>
           <div className="stf-view-toggle" role="group" aria-label="View">
             <button className={viewMode === 'list' ? 'on' : ''} onClick={() => setViewMode('list')} aria-label="List view" title="List view">{Icon.list}</button>
             <button className={viewMode === 'grid' ? 'on' : ''} onClick={() => setViewMode('grid')} aria-label="Grid view" title="Grid view">{Icon.grid}</button>
@@ -1957,12 +2104,12 @@ const Staff = () => {
               <thead>
                 <tr>
                   <th className="num">#</th>
-                  <th>Employee ID</th>
-                  <th>Name</th>
+                  <th><button type="button" className="stf-sort" onClick={() => sortOn('employeeId')} aria-label="Sort by employee ID">Employee ID{sortArrow('employeeId')}</button></th>
+                  <th><button type="button" className="stf-sort" onClick={() => sortOn('name')} aria-label="Sort by name">Name{sortArrow('name')}</button></th>
                   <th>Department</th>
                   <th>Designation</th>
                   <th>Work Email / Phone</th>
-                  <th>Date of Joining</th>
+                  <th><button type="button" className="stf-sort" onClick={() => sortOn('joining')} aria-label="Sort by date of joining">Date of Joining{sortArrow('joining')}</button></th>
                   <th>Status</th>
                   <th className="right">Actions</th>
                 </tr>

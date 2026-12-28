@@ -118,7 +118,17 @@ const timeOr = (d, fallback) => {
 const joinDay = (s) => { const t = timeOr(s.dateOfJoining, NaN); return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : '9999-99-99'; };
 const fullName = (s) => `${s.firstName || ''} ${s.lastName || ''}`.replace(/\s+/g, ' ').trim();
 const byName = (a, b) => fullName(a).localeCompare(fullName(b), 'en', { sensitivity: 'base' });
-const renumberEmployeeIds = async (userId) => {
+// Renumbering runs one at a time per admin: two at once (e.g. adding someone while the list loads) could each
+// write from a different snapshot and leave two people with the same ID. Each run waits for the one before it.
+const renumberQueue = new Map(); // userId → promise of the last run
+const renumberEmployeeIds = (userId) => {
+  const prev = renumberQueue.get(userId) || Promise.resolve();
+  const run = prev.catch(() => {}).then(() => renumberOnce(userId));
+  renumberQueue.set(userId, run);
+  run.finally(() => { if (renumberQueue.get(userId) === run) renumberQueue.delete(userId); }).catch(() => {});
+  return run;
+};
+const renumberOnce = async (userId) => {
   const staff = await Staff.find({ userId }).select('_id firstName lastName dateOfJoining dateOfBirth createdAt employeeId').lean();
   staff.sort((a, b) =>
     joinDay(a).localeCompare(joinDay(b)) ||
@@ -132,6 +142,14 @@ const renumberEmployeeIds = async (userId) => {
     if (s.employeeId !== id) ops.push({ updateOne: { filter: { _id: s._id, userId }, update: { $set: { employeeId: id } } } });
   });
   if (ops.length) await Staff.bulkWrite(ops);
+  // Safety check: if anything still shares an ID (e.g. a second server process wrote at the same time), go again
+  const after = await Staff.find({ userId }).select('employeeId').lean();
+  const seen = new Set();
+  const dup = after.some(x => { const k = String(x.employeeId || ''); if (!k || seen.has(k)) return true; seen.add(k); return false; });
+  if (dup && !renumberOnce.retrying) {
+    renumberOnce.retrying = true;
+    try { return ops.length + await renumberOnce(userId); } finally { renumberOnce.retrying = false; }
+  }
   return ops.length;
 };
 
@@ -311,6 +329,42 @@ router.get('/payroll/month', async (req, res) => {
     res.status(200).json({ year: y, month: m, rows });
   } catch (err) {
     res.status(500).json({ message: 'Could not load payroll.', error: err.message });
+  }
+});
+
+// ─── GET /api/staff/payroll/carried?year=2026&month=11 ───
+// Salary still not paid from earlier months, to show in this month: every person's month before this one
+// (up to 12 months back) that is pending with something to pay. It starts from the first month you used payroll
+// (the earliest saved month), so months from before you started using it don't all show as unpaid.
+router.get('/payroll/carried', async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const when = readMonth(req.query);
+    if (!when) return res.status(400).json({ message: 'year and month (0–11) are required.' });
+    const { y, m } = when;
+    const staff = await Staff.find({ userId });
+    let first = null;
+    staff.forEach(s => (s.payroll || []).forEach(p => { const k = p.year * 12 + p.month; if (first === null || k < first) first = k; }));
+    const here = y * 12 + m;
+    if (first === null || first >= here) return res.status(200).json({ year: y, month: m, rows: [] });
+    const from = Math.max(first, here - 12);
+    const rows = [];
+    for (let k = from; k < here; k++) {
+      const yy = Math.floor(k / 12), mm = k % 12;
+      staff.forEach(s => {
+        const hasRow = (s.payroll || []).some(p => p.year === yy && p.month === mm);
+        if (!hasRow) {
+          if (String(s.employeeStatus || '').trim().toLowerCase() === 'inactive' && !s.dateOfExit) return;
+          if (eligibleDaysFor(s, yy, mm).eligibleDays <= 0) return;
+        }
+        const row = payrollRow(s, yy, mm);
+        if (row.status !== 'paid' && Number(row.netPay) > 0) rows.push(row);
+      });
+    }
+    rows.sort((a, b) => (a.year * 12 + a.month) - (b.year * 12 + b.month) || a.name.localeCompare(b.name));
+    res.status(200).json({ year: y, month: m, rows });
+  } catch (err) {
+    res.status(500).json({ message: 'Could not load earlier months.', error: err.message });
   }
 });
 

@@ -2174,11 +2174,37 @@ const Invoices = () => {
   const [autoSkipped, setAutoSkipped] = useState([]) // other months not raised, with the reason
   const [autoError, setAutoError] = useState('')
   const [autoBusy, setAutoBusy] = useState(false)
+  // Renumber every invoice by date → INV-000001, INV-000002, … ({ busy, preview: { total, changed, changes }, error })
+  const [renum, setRenum] = useState(null)
   const [view, setView] = useState('invoices') // 'invoices' | 'tracking' (early / late payments)
   const [timingFilter, setTimingFilter] = useState('all') // all | early | ontime | late | overdue | due | partial
   const [projectFilter, setProjectFilter] = useState('all') // payment tracking: 'all' or a project id
 
   const showToast = (type, msg) => { setToast({ type, msg }); setTimeout(() => setToast(null), 2800) }
+
+  // Renumber: first a preview of what changes, then (after you confirm) the real thing
+  const openRenumber = async () => {
+    setRenum({ busy: true, preview: null, error: '' })
+    try {
+      const res = await fetch(`${API_BASE}/invoices/renumber`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dryRun: true }) })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(res.status === 404 && !data.error ? 'The server does not have renumbering yet — replace routes/invoiceRoutes.js and models/invoice.js and restart it' : data.error || 'Could not check the numbers')
+      setRenum({ busy: false, preview: data, error: '' })
+    } catch (err) { setRenum({ busy: false, preview: null, error: err.message }) }
+  }
+  const runRenumber = async () => {
+    setRenum(r => ({ ...r, busy: true, error: '' }))
+    try {
+      const res = await fetch(`${API_BASE}/invoices/renumber`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Could not renumber')
+      const again = await fetch(`${API_BASE}/invoices/all`)
+      const list = await again.json().catch(() => null)
+      if (again.ok && Array.isArray(list)) setInvoices(list)
+      setRenum(null)
+      showToast('success', data.changed ? `${data.changed} invoice number${data.changed !== 1 ? 's' : ''} changed — INV-000001 to ${`INV-${String(data.total).padStart(6, '0')}`}` : 'Every invoice already has its number in date order')
+    } catch (err) { setRenum(r => ({ ...r, busy: false, error: err.message })) }
+  }
 
   // Load each list on its own: the invoices show as soon as they arrive, without waiting for
   // companies (logos, used only for PDFs) or projects (names only)
@@ -2770,6 +2796,8 @@ const Invoices = () => {
           <input placeholder="Search invoice no., customer, project…" value={search} onChange={e => setSearch(e.target.value)} aria-label="Search invoices" />
           {search && <button className="clear" onClick={() => setSearch('')} aria-label="Clear search">×</button>}
         </div>
+        <button type="button" className="iv-btn" style={{ height: 'auto', whiteSpace: 'nowrap' }} onClick={openRenumber} disabled={Boolean(renum)}
+          title="Number every invoice INV-000001, INV-000002, … in order of invoice date">Renumber by date</button>
         <button type="button" className="iv-btn" style={{ height: 'auto', whiteSpace: 'nowrap' }} onClick={() => raiseMonthEnd(true)} disabled={autoBusy}
           title="Raise draft invoices for every finished month that has none">{autoBusy ? 'Checking…' : 'Raise month-end drafts'}</button>
         <div className="ivp-status-wrap ivp-month-wrap">
@@ -3240,6 +3268,42 @@ const Invoices = () => {
                   onClick={() => (confirm.type === 'cancel' ? setStatus(confirm.invoice, 'cancelled') : confirm.type === 'bulk' ? removeMany(confirm.invoices) : remove(confirm.invoice))}>
                   {confirm.type === 'cancel' ? 'Cancel invoice' : confirm.type === 'bulk' ? (busy === 'bulk' ? 'Deleting…' : `Delete ${confirm.invoices.length}`) : 'Delete'}
                 </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {renum && (
+        <div className="iv-overlay" onMouseDown={e => { if (e.target === e.currentTarget && !renum.busy) setRenum(null) }}>
+          <div className="iv-modal" style={{ maxWidth: 560 }} role="dialog" aria-modal="true">
+            <div className="iv-mhead">
+              <div><div className="iv-mtitle">Renumber invoices by date</div><div className="iv-msub">INV-000001 = your earliest invoice, then INV-000002, …</div></div>
+              <button className="iv-x" onClick={() => setRenum(null)} disabled={renum.busy} aria-label="Close">×</button>
+            </div>
+            <div className="iv-mbody" style={{ paddingTop: 14, fontSize: 13.5, color: '#475569', lineHeight: 1.55 }}>
+              {!renum.preview && !renum.error && <div>Checking…</div>}
+              {renum.preview && (renum.preview.changed === 0 ? (
+                <div className="iv-note ok">✓ All {renum.preview.total} invoices already run INV-000001 → {`INV-${String(renum.preview.total).padStart(6, '0')}`} in date order.</div>
+              ) : (<>
+                <div>{renum.preview.changed} of {renum.preview.total} invoices get a new number, in order of invoice date (same date → the one raised first). Cancelled invoices keep a number so none is skipped; drafts get theirs when you confirm them.</div>
+                <div className="iv-paylist" style={{ marginTop: 12, maxHeight: 260, overflowY: 'auto' }}>
+                  {renum.preview.changes.map((c, i) => (
+                    <div key={i}><span>{fmtDate(c.date)}</span><span className="iv-mono" style={{ fontSize: 12.5 }}>{c.from} → <b style={{ color: '#0f172a' }}>{c.to}</b></span></div>
+                  ))}
+                  {renum.preview.changed > renum.preview.changes.length && <div><span>…and {renum.preview.changed - renum.preview.changes.length} more</span><span /></div>}
+                </div>
+                <div className="iv-note" style={{ marginTop: 12 }}>Invoices you already sent to clients will show the new number when you view or download them again. Each invoice keeps its old number on record.</div>
+              </>))}
+              {renum.error && <div className="iv-note err">{renum.error}</div>}
+            </div>
+            <div className="iv-mfoot">
+              <span />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="iv-btn" onClick={() => setRenum(null)} disabled={renum.busy}>Close</button>
+                {renum.preview && renum.preview.changed > 0 && (
+                  <button className="iv-btn primary" onClick={runRenumber} disabled={renum.busy}>{renum.busy ? 'Renumbering…' : `Renumber ${renum.preview.changed} invoice${renum.preview.changed !== 1 ? 's' : ''}`}</button>
+                )}
               </div>
             </div>
           </div>

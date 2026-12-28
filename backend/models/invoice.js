@@ -61,6 +61,8 @@ const invoiceSchema = new mongoose.Schema(
     milestoneName: { type: String, trim: true, default: '' },
 
     invoiceNumber: { type: String, required: true, trim: true },
+    // The number it had before invoices were renumbered to INV-000001… (POST /invoices/renumber)
+    previousNumber: { type: String, trim: true, default: '' },
     series: { type: String, trim: true, default: '' },  // "KC/2026-27" — numbers count up within a series
     seq: { type: Number, default: null },               // 7 in KC/2026-27/007
 
