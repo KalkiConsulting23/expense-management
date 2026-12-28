@@ -640,6 +640,27 @@ const renumberOldInvoices = async (userId) => {
   return run
 }
 
+// ─── A typed number another invoice already has ───
+// That other invoice gives the number up and takes `giveBack` (the edited invoice's old number) or, when there
+// isn't one to give (a new invoice, or a draft), the next free number. Returns { from, to } for the other invoice.
+const moveAside = async (userId, other, giveBack) => {
+  await Invoice.updateOne({ _id: other._id, userId }, { $set: { invoiceNumber: `SWAP-${other._id}` } })
+  let to = giveBack
+  if (!to) {
+    for (let attempt = 0; attempt < 5 && !to; attempt++) {
+      const n = await nextNumber(userId)
+      if (!(await Invoice.exists({ userId, invoiceNumber: n.invoiceNumber }))) to = n.invoiceNumber
+    }
+    if (!to) to = `${SERIES}-${Date.now()}`
+  }
+  return { other, from: other.invoiceNumber, to }
+}
+const finishMove = async (userId, move) => {
+  if (!move) return null
+  await Invoice.updateOne({ _id: move.other._id, userId }, { $set: { invoiceNumber: move.to, series: SERIES, seq: seqFromNumber(move.to) } })
+  return { invoiceNumber: move.from, now: move.to }
+}
+
 // ─── POST /api/invoices/renumber   { dryRun?: true } — put every invoice in date order again ───
 router.post('/renumber', async (req, res) => {
   try {
@@ -706,13 +727,20 @@ router.post('/add', async (req, res) => {
     const typed = str(req.body.invoiceNumber)
 
     if (typed) {
-      if (await Invoice.exists({ userId, invoiceNumber: typed })) {
-        return res.status(409).json({ error: `Invoice number ${typed} is already used` })
+      // Number already on another invoice → that one moves to the next free number, this one takes it
+      const other = await Invoice.findOne({ userId, invoiceNumber: typed })
+      const move = other ? await moveAside(userId, other, '') : null
+      let invoice
+      try {
+        invoice = await Invoice.create({ userId, ...values, invoiceNumber: typed, series, seq: seqFromNumber(typed, series), ...settleState(firstPayment(values), values.total) })
+      } catch (err) {
+        if (move) await Invoice.updateOne({ _id: other._id, userId }, { $set: { invoiceNumber: move.from } }) // put it back
+        throw err
       }
-      const invoice = await Invoice.create({ userId, ...values, invoiceNumber: typed, series, seq: seqFromNumber(typed, series), ...settleState(firstPayment(values), values.total) })
+      const moved = await finishMove(userId, move)
       await rememberOnProject(values)
       await syncProjectReceived(userId, invoice)
-      return res.status(201).json(invoice)
+      return res.status(201).json(moved ? { ...invoice.toObject(), movedInvoice: moved } : invoice)
     }
 
     // Automatic number — retry if two invoices are saved at the same moment
@@ -751,9 +779,12 @@ router.patch('/update/:id', async (req, res) => {
     if (error) return res.status(400).json({ error })
 
     const invoiceNumber = str(req.body.invoiceNumber) || current.invoiceNumber
-    if (invoiceNumber !== current.invoiceNumber && await Invoice.exists({ userId, invoiceNumber, _id: { $ne: current._id } })) {
-      return res.status(409).json({ error: `Invoice number ${invoiceNumber} is already used` })
-    }
+    // Number already on another invoice → swap: that invoice takes this one's old number
+    // (a draft has no real number to give, so the other one gets the next free number)
+    const other = invoiceNumber !== current.invoiceNumber
+      ? await Invoice.findOne({ userId, invoiceNumber, _id: { $ne: current._id } }) : null
+    const giveBack = current.status === 'draft' || isDraftNumber(current.invoiceNumber) ? '' : current.invoiceNumber
+    const move = other ? await moveAside(userId, other, giveBack) : null
     const series = invoiceNumber === current.invoiceNumber ? current.series : seriesFor(company, values.invoiceDate)
     const seq = invoiceNumber === current.invoiceNumber ? current.seq : seqFromNumber(invoiceNumber, series)
 
@@ -764,14 +795,26 @@ router.patch('/update/:id', async (req, res) => {
     const statusPart = current.status === 'cancelled' ? { status: 'cancelled', paidDate: '' }
       : current.status === 'draft' ? { status: 'draft', autoLines: false } // stays a draft until confirmed; edited by hand → no longer follows attendance
       : {}
-    const updated = await Invoice.findOneAndUpdate(
-      { _id: current._id, userId },
-      { $set: { ...values, invoiceNumber, series, seq, ...pay, ...statusPart } },
-      { returnDocument: 'after', runValidators: true }
-    )
+    let updated
+    try {
+      // The old number is freed first so the other invoice can take it
+      if (move && giveBack) await Invoice.updateOne({ _id: current._id, userId }, { $set: { invoiceNumber: `SWAP-${current._id}` } })
+      updated = await Invoice.findOneAndUpdate(
+        { _id: current._id, userId },
+        { $set: { ...values, invoiceNumber, series, seq, ...pay, ...statusPart } },
+        { returnDocument: 'after', runValidators: true }
+      )
+    } catch (err) {
+      if (move) {
+        await Invoice.updateOne({ _id: current._id, userId }, { $set: { invoiceNumber: current.invoiceNumber } })
+        await Invoice.updateOne({ _id: other._id, userId }, { $set: { invoiceNumber: move.from } })
+      }
+      throw err
+    }
+    const moved = await finishMove(userId, move)
     await rememberOnProject(values)
     await syncProjectReceived(userId, updated, current)
-    res.json(updated)
+    res.json(moved ? { ...updated.toObject(), movedInvoice: moved } : updated)
   } catch (err) {
     if (err && err.code === 11000) return res.status(409).json({ error: 'This invoice number is already used' })
     res.status(400).json({ error: err.message })

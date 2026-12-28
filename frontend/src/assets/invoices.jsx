@@ -1963,7 +1963,7 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
                   <div className="iv-field">
                     <label>Invoice number</label>
                     <input className="iv-input" value={form.invoiceNumber} onChange={e => set('invoiceNumber', e.target.value)} placeholder={autoNumber || 'Automatic'} disabled={saving} />
-                    <span className="iv-hint">{existing || saved ? 'Change only if needed' : `Leave empty for ${autoNumber || 'the next number'}`}</span>
+                    <span className="iv-hint">{existing || saved ? 'Change only if needed — if another invoice has this number, the two swap' : `Leave empty for ${autoNumber || 'the next number'} · a number already used moves that invoice to the next free one`}</span>
                   </div>
                   <div className="iv-field">
                     <label>Invoice date</label>
@@ -2123,7 +2123,7 @@ export const RaiseInvoiceModal = ({ project, month = null, year = null, row = nu
             )}
 
           {justSaved && saved && !saving && !error && (
-            <div className="iv-note ok">✓ Saved as <b>{saved.invoiceNumber}</b>. Download the PDF below — you can also find it any time on the <b>Invoices</b> page.</div>
+            <div className="iv-note ok">✓ Saved as <b>{saved.invoiceNumber}</b>.{saved.movedInvoice ? <> The invoice that had this number is now <b>{saved.movedInvoice.now}</b>.</> : null} Download the PDF below — you can also find it any time on the <b>Invoices</b> page.</div>
           )}
           {error && (
             <div className="iv-note err">
@@ -3104,7 +3104,15 @@ const Invoices = () => {
           project={projects.find(p => p._id === String(editing.projectId)) || null}
           month={editing.month} year={editing.year}
           onClose={() => setEditing(null)}
-          onSaved={(inv) => { replace(inv); showToast('success', `${inv.invoiceNumber} saved`) }}
+          onSaved={async (inv) => {
+            if (inv.movedInvoice) {
+              // Another invoice gave up this number → reload so it shows its new one
+              const again = await fetch(`${API_BASE}/invoices/all`)
+              const list = await again.json().catch(() => null)
+              if (again.ok && Array.isArray(list)) setInvoices(list); else replace(inv)
+              showToast('success', `${inv.invoiceNumber} saved · the invoice that had it is now ${inv.movedInvoice.now}`)
+            } else { replace(inv); showToast('success', `${inv.invoiceNumber} saved`) }
+          }}
         />
       )}
 
