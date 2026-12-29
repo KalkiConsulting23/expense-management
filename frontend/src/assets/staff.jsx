@@ -3,6 +3,18 @@ import { useNavigate, useLocation } from 'react-router-dom'
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:5000/api'
 
+// Every call to the server carries the signed-in user's Clerk token (Authorization: Bearer …).
+// Without it a server that checks the header answers "Missing or invalid Clerk authentication token"
+// — e.g. when the browser doesn't send the Clerk cookie to the API's domain.
+const getClerkToken = async () => {
+  try { return (await window.Clerk?.session?.getToken()) || null } catch { return null }
+}
+const apiFetch = async (url, options = {}) => {
+  const token = await getClerkToken()
+  const headers = { ...(options.headers || {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) }
+  return fetch(url, { ...options, headers })
+}
+
 const DETAIL_FIELDS = [
   ['fatherName', "Father's Name"],
   ['dateOfBirth', 'Date of Birth'],
@@ -694,7 +706,7 @@ const PayrollYearly = ({ isMobile }) => {
     setLoading(true)
     Promise.all(months.map(async ({ y, m }) => {
       try {
-        const res = await fetch(`${API_BASE}/staff/payroll/month?year=${y}&month=${m}`)
+        const res = await apiFetch(`${API_BASE}/staff/payroll/month?year=${y}&month=${m}`)
         const data = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(data.message || 'Could not load')
         return { y, m, rows: Array.isArray(data.rows) ? data.rows : [] }
@@ -729,7 +741,7 @@ const PayrollYearly = ({ isMobile }) => {
     let done = 0, failedMonths = 0
     for (const mo of pendingInYear) {
       try {
-        const res = await fetch(`${API_BASE}/staff/payroll-month/pay`, {
+        const res = await apiFetch(`${API_BASE}/staff/payroll-month/pay`, {
           method: 'PATCH', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ year: mo.y, month: mo.m, paidDate: yearPaidOn || prToday(), ids: mo.rows.map(r => r.staffId) }),
         })
@@ -970,7 +982,7 @@ const PayrollMonthly = ({ isMobile }) => {
   const load = async () => {
     setLoading(true); setError('')
     try {
-      const res = await fetch(`${API_BASE}/staff/payroll/month?year=${ym.y}&month=${ym.m}`)
+      const res = await apiFetch(`${API_BASE}/staff/payroll/month?year=${ym.y}&month=${ym.m}`)
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(res.status === 404 ? 'The server does not have payroll yet — replace routes/staffRoutes.js and models/staff.js and restart it' : (data.message || 'Could not load payroll'))
       setRows(Array.isArray(data.rows) ? data.rows : [])
@@ -982,7 +994,7 @@ const PayrollMonthly = ({ isMobile }) => {
   const [carried, setCarried] = useState([])
   const loadCarried = async () => {
     try {
-      const res = await fetch(`${API_BASE}/staff/payroll/carried?year=${ym.y}&month=${ym.m}`)
+      const res = await apiFetch(`${API_BASE}/staff/payroll/carried?year=${ym.y}&month=${ym.m}`)
       const data = await res.json().catch(() => ({}))
       setCarried(res.ok && Array.isArray(data.rows) ? data.rows : [])
     } catch { setCarried([]) }
@@ -993,7 +1005,7 @@ const PayrollMonthly = ({ isMobile }) => {
     const key = `c-${r.staffId}-${r.year}-${r.month}`
     setBusy(key)
     try {
-      const res = await fetch(`${API_BASE}/staff/payroll/${r.staffId}`, {
+      const res = await apiFetch(`${API_BASE}/staff/payroll/${r.staffId}`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ year: r.year, month: r.month, status: 'paid', paidDate: bulkDate || prToday() }),
       })
@@ -1032,7 +1044,7 @@ const PayrollMonthly = ({ isMobile }) => {
 
   const putRow = (row) => setRows(rs => rs.map(r => (r.staffId === row.staffId ? row : r)))
   const save = async (row, body) => {
-    const res = await fetch(`${API_BASE}/staff/payroll/${row.staffId}`, {
+    const res = await apiFetch(`${API_BASE}/staff/payroll/${row.staffId}`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ year: ym.y, month: ym.m, ...body }),
     })
@@ -1054,7 +1066,7 @@ const PayrollMonthly = ({ isMobile }) => {
     if (!window.confirm(`Mark ${ids.length} salar${ids.length === 1 ? 'y' : 'ies'} for ${monthName} as paid on ${prDate(bulkDate || prToday())}?`)) return
     setBusy('all')
     try {
-      const res = await fetch(`${API_BASE}/staff/payroll-month/pay`, {
+      const res = await apiFetch(`${API_BASE}/staff/payroll-month/pay`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ year: ym.y, month: ym.m, paidDate: bulkDate || prToday(), ids }),
       })
@@ -1089,7 +1101,7 @@ const PayrollMonthly = ({ isMobile }) => {
     if (!window.confirm(`Clear the saved ${monthName} figures for ${row.name} and start again from the salary?`)) return
     setBusy(row.staffId)
     try {
-      const res = await fetch(`${API_BASE}/staff/payroll/${row.staffId}?year=${ym.y}&month=${ym.m}`, { method: 'DELETE' })
+      const res = await apiFetch(`${API_BASE}/staff/payroll/${row.staffId}?year=${ym.y}&month=${ym.m}`, { method: 'DELETE' })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.message || 'Could not reset')
       putRow(data.row); setEdit(null); say('Reset to the salary')
@@ -1520,7 +1532,7 @@ const Staff = () => {
     setLoading(true)
     setError('')
     try {
-      const res = await fetch(`${API_BASE}/staff/all`)
+      const res = await apiFetch(`${API_BASE}/staff/all`)
       if (!res.ok) throw new Error('Failed to fetch staff records')
       const data = await res.json()
       setRecords(Array.isArray(data) ? data : [])
@@ -1541,7 +1553,7 @@ const Staff = () => {
     setRecords(records.filter(r => r._id !== id))
     if (expandedId === id) setExpandedId(null)
     try {
-      const res = await fetch(`${API_BASE}/staff/delete/${id}`, { method: 'DELETE' })
+      const res = await apiFetch(`${API_BASE}/staff/delete/${id}`, { method: 'DELETE' })
       if (!res.ok) throw new Error('Delete failed')
     } catch (err) {
       setRecords(prev)
@@ -1639,7 +1651,7 @@ const Staff = () => {
     setSaving(true)
     setSaveError('')
     try {
-      const res = await fetch(`${API_BASE}/staff/update/${editing._id}`, {
+      const res = await apiFetch(`${API_BASE}/staff/update/${editing._id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
