@@ -67,6 +67,8 @@ const staffSchema = new mongoose.Schema(
     sourceOfHire: { type: String, trim: true },
     employeeStatus: { type: String, trim: true },
     employmentType: { type: String, trim: true },
+    // Contractors: take leave / absent days and half days off their project pay (Monthly Payroll)
+    deductLeave: { type: Boolean, default: false },
     age: { type: Number },
     currentExperience: { type: Number },
     totalExperience: { type: Number },

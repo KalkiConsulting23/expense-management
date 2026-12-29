@@ -49,6 +49,8 @@ const EDIT_SECTIONS = [
       { key: 'reportingManager', hidden: true }, // the manager's name, filled in from the picker
       { key: 'employeeStatus', label: 'Employee Status', type: 'choice' },
       { key: 'employmentType', label: 'Employment Type', type: 'choice' },
+      // Contractors only: leave / absent days and half days come off their project pay in Monthly Payroll
+      { key: 'deductLeave', label: 'Deduct leave & half days from project pay', type: 'toggle', wide: true, showIf: (f) => /contract/i.test(String(f.employmentType || '')) },
       { key: 'sourceOfHire', label: 'Source of Hire', type: 'choice' },
       { key: 'dateOfExit', label: 'Date of Exit', type: 'date' },
     ],
@@ -282,6 +284,9 @@ const STF_STYLES = `
   .stf-search input::placeholder { color: #94a3b8; }
   .stf-search input:focus { border-color: #4f46e5; box-shadow: 0 0 0 3px rgba(79,70,229,0.14); }
   .stf-search .clear { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: none; background: #f1f5f9; color: #64748b; width: 22px; height: 22px; border-radius: 6px; cursor: pointer; font-size: 15px; line-height: 1; }
+  .stf-toggle { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; cursor: pointer; font-size: 13.5px; color: #0f172a; }
+  .stf-toggle.changed { border-color: #f59e0b; }
+  .stf-toggle input { width: 18px; height: 18px; margin-top: 1px; accent-color: #4f46e5; flex-shrink: 0; }
   .stf-sort { all: unset; cursor: pointer; font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; white-space: nowrap; }
   .stf-sort:hover { color: #4338ca; }
   .stf-sort:focus-visible { outline: 2px solid #a5b4fc; border-radius: 4px; }
@@ -1207,7 +1212,8 @@ const PayrollMonthly = ({ isMobile }) => {
                     <StatusPill r={r} />
                   </div>
                   <div className="stf-m-rows">
-                    <div className="stf-m-row"><span className="k">Salary</span><span className="v">{prMoney(r.salary)}</span></div>
+                    <div className="stf-m-row"><span className="k">{r.contractor && (r.projectPay || []).length ? 'Project pay' : 'Salary'}</span><span className="v">{prMoney(r.salary)}</span></div>
+                    {r.contractor && (r.projectPay || []).length > 0 && <div className="stf-m-row"><span className="k">Leave</span><span className="v">{r.deductLeave ? `Deducted${r.autoDeduction ? ` (−${prMoney(r.autoDeduction)})` : ''}` : 'Not deducted'}</span></div>}
                     <div className="stf-m-row"><span className="k">Paid days</span><span className="v">{daysText(r)}{daysSub(r) ? ` · ${daysSub(r)}` : ''}</span></div>
                     {(r.bonus > 0 || r.deductions > 0) && <div className="stf-m-row"><span className="k">Bonus / Deductions</span><span className="v">+{prMoney(r.bonus)} / −{prMoney(r.deductions)}</span></div>}
                     <div className="stf-m-row"><span className="k">Net pay</span><span className="v" style={{ fontWeight: 700 }}>{prMoney(r.netPay)}</span></div>
@@ -1244,7 +1250,15 @@ const PayrollMonthly = ({ isMobile }) => {
                           </div>
                         </div>
                       </td>
-                      <td className="right stf-pr-num">{prMoney(r.salary)}</td>
+                      <td className="right stf-pr-num">
+                        {prMoney(r.salary)}
+                        {r.contractor && (r.projectPay || []).length > 0 && (
+                          <div className="stf-sub" title="Contractor: pay set on each project">
+                            {(r.projectPay || []).map(l => <span key={l.projectId} style={{ display: 'block' }}>{l.projectName}: {prMoney(l.pay)}</span>)}
+                            <span style={{ display: 'block', color: r.deductLeave ? '#b45309' : '#94a3b8' }}>{r.deductLeave ? 'Leave deducted' : 'Leave not deducted'}</span>
+                          </div>
+                        )}
+                      </td>
                       <td>
                         <div className="stf-pr-num">{daysText(r)}</div>
                         {daysSub(r) && <div className="stf-sub">{daysSub(r)}</div>}
@@ -1604,6 +1618,7 @@ const Staff = () => {
       const field = EDIT_FIELDS.find(f => f.key === k)
       const v = typeof form[k] === 'string' ? form[k].trim() : form[k]
       if (field.type === 'number') payload[k] = v === '' ? '' : Number(v)
+      else if (field.type === 'toggle') payload[k] = v === 'true'
       else if (field.type === 'salaryHistory') {
         payload[k] = JSON.parse(form[k] || '[]').map(h => ({ amount: Number(h.amount), from: h.from || null, note: String(h.note || '').trim() }))
       }
@@ -1682,7 +1697,24 @@ const Staff = () => {
 
   const renderInput = (field) => {
     if (field.hidden) return null
+    if (field.showIf && !field.showIf(form)) return null
     const { key, label, type = 'text', required, upper } = field
+    if (type === 'toggle') {
+      const on = form[key] === 'true'
+      return (
+        <div className="stf-field wide" key={key}>
+          <label className={'stf-toggle' + (changedKeys.includes(key) ? ' changed' : '')}>
+            <input type="checkbox" checked={on} disabled={saving} onChange={e => setForm(f => ({ ...f, [key]: e.target.checked ? 'true' : 'false' }))} />
+            <span><b>{label}</b>
+              <span className="stf-field-hint" style={{ display: 'block', marginTop: 2 }}>
+                {on ? 'On — pay ÷ the project’s working days × (leave + absent days + ½ for each half day) is taken off, e.g. ₹20,000 ÷ 20 days, 3 leave + 1 half day → ₹3,500 off.'
+                  : 'Off — the full project pay is paid whatever the attendance.'}
+              </span>
+            </span>
+          </label>
+        </div>
+      )
+    }
     if (type === 'salaryHistory') {
       const list = (() => { try { return JSON.parse(form[key] || '[]') } catch { return [] } })()
       const put = (next) => setForm(f => ({ ...f, [key]: JSON.stringify(next) }))

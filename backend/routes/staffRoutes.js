@@ -3,6 +3,8 @@ const router = express.Router();
 const Staff = require('../models/staff');
 const Project = require('../models/project');
 const ProjectAttendance = require('../models/projectAttendance');
+let Holiday = null;
+try { Holiday = require('../models/holiday'); } catch { Holiday = null; } // company holidays (optional)
 const { getAuth } = require('@clerk/express');
 
 const isValidId = (id) => /^[0-9a-fA-F]{24}$/.test(id);
@@ -18,6 +20,7 @@ const STAFF_FIELDS = [
   'currentExperience', 'totalExperience', 'permanentAddress', 'aadhaar', 'pan',
   'fatherName', 'paymentMode', 'bankHolderName', 'bankName', 'accountNumber',
   'ifscCode', 'bankAccountType',
+  'deductLeave', // contractors: take leave / half days off their project pay
 ];
 
 // Dates and numbers can't be saved as "" — an empty value means "clear it".
@@ -36,6 +39,7 @@ const pickStaffFields = (body = {}, mode = 'add') => {
     if (body[field] === undefined) return;
     let value = body[field];
     if (typeof value === 'string') value = value.trim();
+    if (field === 'deductLeave') value = value === true || value === 'true';
     if (BLANK_TO_NULL_FIELDS.has(field) && (value === '' || value === null)) {
       if (mode === 'update') data[field] = null;
       return;
@@ -279,8 +283,84 @@ const salaryForMonth = (s, y, m) => {
   return round2(total / (last - first + 1));
 };
 
+// ─── Contractors: pay from their projects ───
+// A contractor's month = the pay set for them on each monthly project they are on (Projects → team → Pay).
+// With "Deduct leave & half days" on (deductLeave), each project takes off
+//   pay ÷ the project's working days × (leave + absent days + ½ for each half day)
+// e.g. ₹20,000 on a 20-working-day project, 3 leave + 1 half day → ₹1,000 × 3.5 = ₹3,500 off.
+// Working days = the number set for that month in the Project Tracker, else the Exceptional full-pay days,
+// else Mon–Fri minus company holidays.
+const isContractor = (s) => /contract/i.test(String(s.employmentType || ''));
+const CAL = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const OFF_DAYS = { leave: 1, absent: 1, halfday: 0.5 };
+const isoDay = (v) => { if (!v) return ''; const d = new Date(v); return isNaN(d) ? '' : d.toISOString().slice(0, 10); };
+const ymdKey = (y, m, d) => `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+// Loads the month's projects, project attendance and holidays once per request
+const payContext = (userId) => {
+  let projects = null;
+  const months = new Map();
+  return {
+    projects: () => projects || (projects = Project.find({ userId }).lean()),
+    month: (y, m) => {
+      const k = `${y}-${m}`;
+      if (!months.has(k)) {
+        months.set(k, Promise.all([
+          ProjectAttendance.find({ userId, year: y, month: m }).lean(),
+          Holiday ? Holiday.find({ userId, year: y, month: m }).select('day').lean().catch(() => []) : Promise.resolve([]),
+        ]).then(([sheets, holidays]) => ({ sheets, holidays: new Set((holidays || []).map(h => Number(h.day))) })));
+      }
+      return months.get(k);
+    },
+  };
+};
+
+const contractorPay = async (ctx, s, y, m) => {
+  const projects = await ctx.projects();
+  const { sheets, holidays } = await ctx.month(y, m);
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  const first = ymdKey(y, m, 1), end = ymdKey(y, m, last);
+  const lines = [];
+  projects.forEach(p => {
+    if (String(p.projectType || 'monthly').toLowerCase() !== 'monthly') return;
+    const r = (p.staffRates || []).find(x => String(x.staffId) === String(s._id));
+    const pay = Number(r && r.cost) || 0;
+    if (!r || !(pay > 0)) return;
+    // On the project this month (project dates and the person's from / to on it)
+    const pFrom = isoDay(p.startDate), pTo = isoDay(p.endDate), from = isoDay(r.from), to = isoDay(r.to);
+    if ((pFrom && pFrom > end) || (pTo && pTo < first) || (from && from > end) || (to && to < first)) return;
+    if (r.active === false && !to) return;
+    const bd = (p.monthlyBreakdowns || []).find(b => b.month === CAL[m] && Number(b.year) === y) || {};
+    let working = Number(bd.workingDaysOverride) > 0 ? Number(bd.workingDaysOverride)
+      : Number(p.fullPayDays) > 0 ? Number(p.fullPayDays) : 0;
+    if (!working) for (let d = 1; d <= last; d++) { const w = new Date(Date.UTC(y, m, d)).getUTCDay(); if (w !== 0 && w !== 6 && !holidays.has(d)) working++; }
+    const sheet = sheets.find(a => String(a.projectId) === String(p._id) && String(a.staffId) === String(s._id));
+    let leave = 0, half = 0;
+    Object.entries((sheet && sheet.days) || {}).forEach(([, v]) => {
+      const st = typeof v === 'string' ? v : v && v.status;
+      if (st === 'halfday') half++; else if (OFF_DAYS[st]) leave++;
+    });
+    const perDay = working > 0 ? pay / working : 0;
+    const off = leave + half * 0.5;
+    lines.push({ projectId: String(p._id), projectName: p.projectName || 'Project', pay, working, perDay: round2(perDay), leave, half, deduction: round2(Math.min(pay, perDay * off)) });
+  });
+  const total = round2(lines.reduce((t, l) => t + l.pay, 0));
+  const deduction = s.deductLeave ? round2(lines.reduce((t, l) => t + l.deduction, 0)) : 0;
+  const note = s.deductLeave
+    ? lines.filter(l => l.deduction > 0).map(l => `${l.projectName}: ${l.leave ? `${l.leave} leave` : ''}${l.leave && l.half ? ' + ' : ''}${l.half ? `${l.half} half day` : ''} × ₹${l.perDay} (₹${l.pay} ÷ ${l.working} days) = ₹${l.deduction}`).join('; ')
+    : '';
+  return { total, deduction, note, lines, deductLeave: Boolean(s.deductLeave) };
+};
+
+// payrollRow with a contractor's project pay worked out (everyone else: their salary)
+const rowFor = async (ctx, s, y, m) => {
+  if (!isContractor(s)) return payrollRow(s, y, m);
+  const extra = await contractorPay(ctx, s, y, m);
+  return payrollRow(s, y, m, extra);
+};
+
 // The month's row for one person: what is saved, or a fresh (unsaved) row from their salary
-const payrollRow = (s, y, m) => {
+const payrollRow = (s, y, m, contract = null) => {
   const saved = (s.payroll || []).find(p => p.year === y && p.month === m);
   const base = {
     staffId: String(s._id), employeeId: s.employeeId || '', name: staffName(s),
@@ -288,16 +368,24 @@ const payrollRow = (s, y, m) => {
     employeeStatus: s.employeeStatus || '', bankName: s.bankName || '', accountNumber: s.accountNumber || '', ifscCode: s.ifscCode || '',
     defaultPaymentMode: s.paymentMode || '',
   };
+  const contractInfo = contract ? { contractor: true, projectPay: contract.lines, deductLeave: contract.deductLeave, autoDeduction: contract.deduction } : {};
   if (saved) {
     const p = typeof saved.toObject === 'function' ? saved.toObject() : saved;
-    return { ...base, ...p, saved: true };
+    return { ...base, ...p, ...contractInfo, saved: true };
   }
   const { daysInMonth, eligibleDays } = eligibleDaysFor(s, y, m);
-  const salary = salaryForMonth(s, y, m);
+  // Contractors on projects: their project pay for the month (and the leave taken off, if switched on)
+  const fromProjects = contract && contract.total > 0;
+  const salary = fromProjects ? contract.total : salaryForMonth(s, y, m);
+  const deductions = fromProjects ? contract.deduction : 0;
+  const pay = computePay({ salary, daysInMonth, eligibleDays, lopDays: 0, bonus: 0, deductions });
+  // Never more off than the pay
+  if (pay.netPay < 0) pay.netPay = 0;
   return {
-    ...base, saved: false, year: y, month: m, salary, daysInMonth, eligibleDays,
-    bonus: 0, deductions: 0, deductionNote: '', status: 'pending', paidDate: '', paymentMode: s.paymentMode || '', note: '',
-    ...computePay({ salary, daysInMonth, eligibleDays, lopDays: 0, bonus: 0, deductions: 0 }),
+    ...base, ...contractInfo, saved: false, year: y, month: m, salary, daysInMonth, eligibleDays,
+    bonus: 0, deductions, deductionNote: fromProjects && deductions > 0 ? `Leave: ${contract.note}` : '',
+    status: 'pending', paidDate: '', paymentMode: s.paymentMode || '', note: '',
+    ...pay,
   };
 };
 
@@ -317,14 +405,15 @@ router.get('/payroll/month', async (req, res) => {
     if (!when) return res.status(400).json({ message: 'year and month (0–11) are required.' });
     const { y, m } = when;
     const staff = await Staff.find({ userId });
-    const rows = staff
+    const ctx = payContext(userId);
+    const rows = (await Promise.all(staff
       .filter(s => {
         const hasRow = (s.payroll || []).some(p => p.year === y && p.month === m);
         if (hasRow) return true;
         if (String(s.employeeStatus || '').trim().toLowerCase() === 'inactive' && !s.dateOfExit) return false;
         return eligibleDaysFor(s, y, m).eligibleDays > 0;
       })
-      .map(s => payrollRow(s, y, m))
+      .map(s => rowFor(ctx, s, y, m))))
       .sort((a, b) => a.name.localeCompare(b.name));
     res.status(200).json({ year: y, month: m, rows });
   } catch (err) {
@@ -349,17 +438,18 @@ router.get('/payroll/carried', async (req, res) => {
     if (first === null || first >= here) return res.status(200).json({ year: y, month: m, rows: [] });
     const from = Math.max(first, here - 12);
     const rows = [];
+    const ctx = payContext(userId);
     for (let k = from; k < here; k++) {
       const yy = Math.floor(k / 12), mm = k % 12;
-      staff.forEach(s => {
+      for (const s of staff) {
         const hasRow = (s.payroll || []).some(p => p.year === yy && p.month === mm);
         if (!hasRow) {
-          if (String(s.employeeStatus || '').trim().toLowerCase() === 'inactive' && !s.dateOfExit) return;
-          if (eligibleDaysFor(s, yy, mm).eligibleDays <= 0) return;
+          if (String(s.employeeStatus || '').trim().toLowerCase() === 'inactive' && !s.dateOfExit) continue;
+          if (eligibleDaysFor(s, yy, mm).eligibleDays <= 0) continue;
         }
-        const row = payrollRow(s, yy, mm);
+        const row = await rowFor(ctx, s, yy, mm);
         if (row.status !== 'paid' && Number(row.netPay) > 0) rows.push(row);
-      });
+      }
     }
     rows.sort((a, b) => (a.year * 12 + a.month) - (b.year * 12 + b.month) || a.name.localeCompare(b.name));
     res.status(200).json({ year: y, month: m, rows });
@@ -382,7 +472,8 @@ router.patch('/payroll/:id', async (req, res) => {
     if (!staff) return res.status(404).json({ message: 'Staff not found.' });
 
     const b = req.body;
-    const current = payrollRow(staff, y, m);
+    const ctx = payContext(userId);
+    const current = await rowFor(ctx, staff, y, m);
     const salary = b.salary !== undefined && b.salary !== '' ? num(b.salary) : current.salary;
     const { daysInMonth, eligibleDays } = current.saved ? current : eligibleDaysFor(staff, y, m);
     const bonus = b.bonus !== undefined ? num(b.bonus) : num(current.bonus);
@@ -406,7 +497,7 @@ router.patch('/payroll/:id', async (req, res) => {
     await Staff.updateOne({ _id: id, userId }, { $pull: { payroll: { year: y, month: m } } });
     await Staff.updateOne({ _id: id, userId }, { $push: { payroll: entry } }, { runValidators: true });
     const fresh = await Staff.findOne({ _id: id, userId });
-    res.status(200).json({ message: 'Payroll saved.', row: payrollRow(fresh, y, m) });
+    res.status(200).json({ message: 'Payroll saved.', row: await rowFor(ctx, fresh, y, m) });
   } catch (err) {
     sendSaveError(res, err, 'Failed saving payroll.');
   }
@@ -424,10 +515,11 @@ router.patch('/payroll-month/pay', async (req, res) => {
     const paidDate = ISO_DATE.test(String(req.body.paidDate || '')) ? req.body.paidDate : todayIST();
     const staff = await Staff.find({ _id: { $in: ids }, userId });
     const rows = [];
+    const ctx = payContext(userId);
     for (const s of staff) {
-      const row = payrollRow(s, y, m);
+      const row = await rowFor(ctx, s, y, m);
       if (row.status === 'paid') { rows.push(row); continue; }
-      const { staffId, employeeId, name, designation, department, employeeStatus, bankName, accountNumber, ifscCode, defaultPaymentMode, saved, createdAt, updatedAt, ...entry } = row;
+      const { staffId, employeeId, name, designation, department, employeeStatus, bankName, accountNumber, ifscCode, defaultPaymentMode, saved, createdAt, updatedAt, contractor, projectPay, deductLeave, autoDeduction, ...entry } = row;
       await Staff.updateOne({ _id: s._id, userId }, { $pull: { payroll: { year: y, month: m } } });
       await Staff.updateOne({ _id: s._id, userId }, { $push: { payroll: { ...entry, status: 'paid', paidDate } } });
       rows.push({ ...row, status: 'paid', paidDate, saved: true });
@@ -449,7 +541,7 @@ router.delete('/payroll/:id', async (req, res) => {
     await Staff.updateOne({ _id: id, userId }, { $pull: { payroll: { year: when.y, month: when.m } } });
     const fresh = await Staff.findOne({ _id: id, userId });
     if (!fresh) return res.status(404).json({ message: 'Staff not found.' });
-    res.status(200).json({ message: 'Payroll reset.', row: payrollRow(fresh, when.y, when.m) });
+    res.status(200).json({ message: 'Payroll reset.', row: await rowFor(payContext(userId), fresh, when.y, when.m) });
   } catch (err) {
     res.status(500).json({ message: 'Failed resetting payroll.', error: err.message });
   }
