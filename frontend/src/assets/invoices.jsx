@@ -2323,6 +2323,17 @@ const Invoices = () => {
     })
     return [...map.values()].sort((a, b) => (b.y - a.y) || (b.m - a.m))
   }, [invoices])
+  // Invoice number order: INV-000001, INV-000002, … (numbers compared as numbers).
+  // Drafts have no number yet → after the numbered invoices, oldest work month first.
+  // The list uses it reversed: drafts on top, then the highest number down to INV-000001 at the bottom.
+  const byInvoiceNumber = (a, b) => {
+    const draftA = a.status === 'draft' || String(a.invoiceNumber || '').startsWith('DRAFT-')
+    const draftB = b.status === 'draft' || String(b.invoiceNumber || '').startsWith('DRAFT-')
+    if (draftA !== draftB) return draftA ? 1 : -1
+    if (draftA) return (Number(a.year) - Number(b.year)) || (Number(a.month) - Number(b.month)) || String(a.invoiceDate || '').localeCompare(String(b.invoiceDate || ''))
+    return String(a.invoiceNumber || '').localeCompare(String(b.invoiceNumber || ''), 'en', { numeric: true, sensitivity: 'base' })
+      || String(a.invoiceDate || '').localeCompare(String(b.invoiceDate || ''))
+  }
   // Month-end drafts with nothing marked in the timesheet (₹0) — listed on their own, not with the invoices
   const isUnfilled = (inv) => inv.status === 'draft' && !(Number(inv.total) > 0)
   // The chosen customer's / month's invoices (all of them when nothing is picked)
@@ -2346,6 +2357,7 @@ const Invoices = () => {
     return scoped.filter(inv =>
       statusOk(inv) &&
       (!q || [inv.invoiceNumber, inv.buyer?.legalName, inv.buyer?.gstin, projectName(inv)].filter(Boolean).join(' ').toLowerCase().includes(q)))
+      .sort((a, b) => byInvoiceNumber(b, a)) // newest number first, INV-000001 last
   }, [scoped, search, statusFilter, projects]) // eslint-disable-line react-hooks/exhaustive-deps
   // Only invoices on screen stay ticked (changing a filter drops the rest)
   useEffect(() => {
