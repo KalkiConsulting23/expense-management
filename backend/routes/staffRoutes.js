@@ -301,7 +301,9 @@ const payContext = (userId) => {
   let projects = null;
   const months = new Map();
   return {
-    projects: () => projects || (projects = Project.find({ userId }).lean()),
+    // .exec() turns the query into a promise, so every contractor can await the same result
+    // (awaiting a stored query a second time runs it again → "Query was already executed")
+    projects: () => projects || (projects = Project.find({ userId }).lean().exec()),
     month: (y, m) => {
       const k = `${y}-${m}`;
       if (!months.has(k)) {
@@ -336,7 +338,8 @@ const contractorPay = async (ctx, s, y, m) => {
     if (!working) for (let d = 1; d <= last; d++) { const w = new Date(Date.UTC(y, m, d)).getUTCDay(); if (w !== 0 && w !== 6 && !holidays.has(d)) working++; }
     const sheet = sheets.find(a => String(a.projectId) === String(p._id) && String(a.staffId) === String(s._id));
     let leave = 0, half = 0;
-    Object.entries((sheet && sheet.days) || {}).forEach(([, v]) => {
+    const days = sheet && sheet.days ? (sheet.days instanceof Map ? Object.fromEntries(sheet.days) : sheet.days) : {};
+    Object.entries(days).forEach(([, v]) => {
       const st = typeof v === 'string' ? v : v && v.status;
       if (st === 'halfday') half++; else if (OFF_DAYS[st]) leave++;
     });
@@ -353,10 +356,17 @@ const contractorPay = async (ctx, s, y, m) => {
 };
 
 // payrollRow with a contractor's project pay worked out (everyone else: their salary)
+// If the project pay can't be worked out, the row still loads from the salary (with the reason),
+// so one contractor never stops the whole payroll from loading
 const rowFor = async (ctx, s, y, m) => {
   if (!isContractor(s)) return payrollRow(s, y, m);
-  const extra = await contractorPay(ctx, s, y, m);
-  return payrollRow(s, y, m, extra);
+  try {
+    const extra = await contractorPay(ctx, s, y, m);
+    return payrollRow(s, y, m, extra);
+  } catch (err) {
+    console.error(`Contractor pay for ${staffName(s)} (${y}-${m + 1}) could not be worked out:`, err);
+    return { ...payrollRow(s, y, m), contractor: true, projectPayError: err.message };
+  }
 };
 
 // The month's row for one person: what is saved, or a fresh (unsaved) row from their salary
@@ -417,7 +427,8 @@ router.get('/payroll/month', async (req, res) => {
       .sort((a, b) => a.name.localeCompare(b.name));
     res.status(200).json({ year: y, month: m, rows });
   } catch (err) {
-    res.status(500).json({ message: 'Could not load payroll.', error: err.message });
+    console.error('Could not load payroll:', err);
+    res.status(500).json({ message: `Could not load payroll: ${err.message}`, error: err.message });
   }
 });
 
