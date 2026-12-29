@@ -161,6 +161,8 @@ function computeRow(p, monthIndex, year, att, over = {}) {
 
 // Months as one number so they're easy to step through: 2026*12 + 10 = Nov 2026
 const mKey = (year, month) => year * 12 + month
+// Unpaid dues from up to this many months before are carried forward into a month
+const CARRY_MONTHS = 12
 const fromKey = (k) => ({ year: Math.floor(k / 12), month: k % 12 })
 
 // Paid invoice → ₹ received, and the month it came in
@@ -320,25 +322,50 @@ const Incometracker = () => {
     return [{ year: Number(y), month: Number(m) }]
   }, [view])
 
-  // Work months whose payment can fall in the months on screen (days cycles up to ~4 months back)
+  // Work months whose payment can fall in the months on screen (days cycles up to ~4 months back),
+  // plus the CARRY_MONTHS before them: dues from then that are still unpaid are carried forward
   const range = useMemo(() => {
     const keys = monthsInView.map(({ year, month }) => mKey(year, month))
-    return { start: Math.min(...keys) - 5, end: Math.max(...keys) }
+    return { start: Math.min(...keys) - CARRY_MONTHS - 5, end: Math.max(...keys) }
   }, [monthsInView])
 
   // ─── Attendance for work months without a saved amount (days worked → amount) ───
   useEffect(() => {
+    const todo = []
     for (let k = range.start; k <= range.end; k++) {
       const { year, month } = fromKey(k)
-      const key = `${year}-${month}`
-      if (attByMonth[key]) continue
+      if (attByMonth[`${year}-${month}`]) continue
       if (!projects.some(p => isMonthActive(p, month, year) && needsAttendance(p) && !findBreakdown(p, month, year))) continue
-      setAttByMonth(a => ({ ...a, [key]: { status: 'loading' } }))
-      fetch(`${API_BASE}/attendance/month?year=${year}&month=${month}`)
-        .then(r => { if (!r.ok) throw new Error('bad status'); return r.json() })
-        .then(data => setAttByMonth(a => ({ ...a, [key]: { status: 'ok', summary: summariseAttendance(data, year, month) } })))
-        .catch(() => setAttByMonth(a => ({ ...a, [key]: { status: 'error' } })))
+      todo.push({ year, month })
     }
+    if (!todo.length) return
+    setAttByMonth(a => { const out = { ...a }; todo.forEach(({ year, month }) => { out[`${year}-${month}`] = { status: 'loading' } }); return out })
+    const put = (year, month, value) => setAttByMonth(a => ({ ...a, [`${year}-${month}`]: value }))
+    const oneMonth = ({ year, month }) => fetch(`${API_BASE}/attendance/month?year=${year}&month=${month}`)
+      .then(r => { if (!r.ok) throw new Error('bad status'); return r.json() })
+      .then(data => put(year, month, { status: 'ok', summary: summariseAttendance(data, year, month) }))
+      .catch(() => put(year, month, { status: 'error' }))
+    if (todo.length === 1) { oneMonth(todo[0]); return }
+    // Many months (carried-forward dues go back a year) → one request; an older server → one per month
+    ;(async () => {
+      for (let i = 0; i < todo.length; i += 24) {
+        const part = todo.slice(i, i + 24)
+        try {
+          const r = await fetch(`${API_BASE}/attendance/months?list=${part.map(({ year, month }) => `${year}-${month}`).join(',')}`)
+          if (r.status === 404) { part.forEach(oneMonth); continue }
+          const data = await r.json().catch(() => null)
+          if (!r.ok || !data || !Array.isArray(data.months)) throw new Error('bad status')
+          setAttByMonth(a => {
+            const out = { ...a }
+            part.forEach(({ year, month }) => {
+              const got = data.months.find(x => x.year === year && x.month === month)
+              out[`${year}-${month}`] = got ? { status: 'ok', summary: summariseAttendance(got, year, month) } : { status: 'error' }
+            })
+            return out
+          })
+        } catch { part.forEach(({ year, month }) => put(year, month, { status: 'error' })) }
+      }
+    })()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range, projects])
 
@@ -449,39 +476,68 @@ const Incometracker = () => {
   const tables = monthsInView.map(({ year, month }) => {
     const rows = (ledger[mKey(year, month)] || []).slice()
       .sort((a, b) => a.e.name.localeCompare(b.e.name) || (mKey(a.workYear, a.workMonth) - mKey(b.workYear, b.workMonth)))
-    const sum = (f) => round2(rows.reduce((t, r) => t + (r[f] || 0), 0))
+    const sum = (f, list = rows) => round2(list.reduce((t, r) => t + (r[f] || 0), 0))
+    // Carried forward: due in the CARRY_MONTHS before this month and still not paid in full (as of now).
+    // Settling the invoice (or receiving the rest) takes it off.
+    const k = mKey(year, month)
+    const carry = []
+    for (let d = k - CARRY_MONTHS; d < k; d++) {
+      ;(ledger[d] || []).forEach(r => { if (!r.pending && r.balance > 0.5) carry.push({ ...r, dueKey: d }) })
+    }
+    carry.sort((a, b) => a.dueKey - b.dueKey || a.e.name.localeCompare(b.e.name))
+    const totals = { due: sum('due'), received: sum('received'), balance: sum('balance') }
+    const carryTotals = { due: sum('due', carry), received: sum('received', carry), balance: sum('balance', carry) }
+    // One table: each project's carried-forward dues go in the Carry Forward column of its row
+    // (a project with nothing due this month gets a row of its own for them)
+    const lines = rows.map(r => ({ ...r, carryItems: [], carry: 0 }))
+    carry.forEach(c => {
+      let line = lines.find(l => l.e.id === c.e.id && !l.carryOnly)
+      if (!line) line = lines.find(l => l.e.id === c.e.id)
+      if (!line) { line = { id: `carry-${c.e.id}`, e: c.e, carryOnly: true, carryItems: [], carry: 0, due: 0, received: 0, balance: 0, pays: [], typed: 0, rateDiff: 0, pending: false }; lines.push(line) }
+      line.carryItems.push(c)
+      line.carry = round2(line.carry + c.balance)
+    })
+    lines.sort((a, b) => a.e.name.localeCompare(b.e.name) || (a.carryOnly ? 1 : 0) - (b.carryOnly ? 1 : 0))
     return {
-      year, month, rows,
-      totals: { due: sum('due'), received: sum('received'), balance: sum('balance') },
+      year, month, rows, carry, lines, totals, carryTotals,
+      // What is left to collect: this month's balance + what is still owed from earlier months
+      grand: { collect: round2(totals.due + carryTotals.balance), received: totals.received, balance: round2(totals.balance + carryTotals.balance) },
       pending: rows.some(r => r.pending),
     }
-  }).filter(t => view.startsWith('m-') || t.rows.length > 0)
+  }).filter(t => view.startsWith('m-') || t.lines.length > 0)
 
   // Chips: for what's on screen
   const chips = {
     due: round2(tables.reduce((t, x) => t + x.totals.due, 0)),
     received: round2(tables.reduce((t, x) => t + x.totals.received, 0)),
     outstanding: round2(tables.reduce((t, x) => t + x.totals.balance, 0)),
+    // Still owed from before the period on screen (the first month's carried forward)
+    carried: tables.length ? tables[0].carryTotals.balance : 0,
   }
+  chips.total = round2(chips.outstanding + chips.carried)
 
   // Download what's on screen (opens in Excel): one line per payment due, with its work month
   const downloadExcel = () => {
     const esc = (v) => { const x = String(v ?? ''); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x }
-    const lines = [['Due Month', 'Project', 'Type', 'Days Cycle', 'Work Month', 'Due Date', 'Invoice', 'To Be Received (₹)', 'Received (₹)', 'Balance (₹)', 'Status', 'Payments']]
+    const lines = [['Due Month', 'Project', 'Type', 'Days Cycle', 'Work Month', 'Due Date', 'Invoice', 'This Month (₹)', 'Carry Forward (₹)', 'Carried From', 'Total (₹)', 'Received (₹)', 'Balance (₹)', 'Status', 'Payments']]
     tables.forEach(t => {
-      t.rows.forEach(r => {
-        const status = r.pending ? 'Loading' : Math.abs(r.balance) < 1 ? 'Settled' : r.balance < 0 ? 'Extra received' : r.received > 0 ? 'Part received' : 'Not received'
+      t.lines.forEach(r => {
+        const total = round2((r.due || 0) + r.carry)
+        const bal = round2((r.balance || 0) + r.carry)
+        const status = r.pending ? 'Loading' : Math.abs(bal) < 1 ? 'Settled' : bal < 0 ? 'Extra received' : r.received > 0 ? 'Part received' : 'Not received'
         const pays = [
-          ...r.pays.map(x => `${fmtDay(String(x.date || '').slice(0, 10))}: ₹${round2(x.inr)}${x.fxRate ? ` @ ₹${round2(x.fxRate)}` : ''}${x.note ? ` (${x.note})` : ''}`),
+          ...(r.pays || []).map(x => `${fmtDay(String(x.date || '').slice(0, 10))}: ₹${round2(x.inr)}${x.fxRate ? ` @ ₹${round2(x.fxRate)}` : ''}${x.note ? ` (${x.note})` : ''}`),
           ...(r.typed > 0 ? [`Project Tracker: ₹${r.typed}`] : []),
         ].join(' | ')
+        const from = r.carryItems.map(c => `${c.milestone ? c.milestone.name : c.workMonth !== null ? `${CAL_MONTHS[c.workMonth]} ${c.workYear}` : 'Earlier'}${c.inv && c.inv.invoiceNumber ? ` (${c.inv.invoiceNumber})` : ''}: ₹${c.balance}`).join(' | ')
         lines.push([
           `${MONTH_FULL[t.month]} ${t.year}`, r.e.name, r.e.type, r.cycle ? `${r.cycle} days` : '',
-          r.milestone ? `Milestone: ${r.milestone.name} (${round2(r.milestone.percent)}%)` : r.workMonth !== null ? `${MONTH_FULL[r.workMonth]} ${r.workYear}` : '', r.dueDay ? fmtDay(r.dueDay) : '',
-          r.inv ? (r.inv.invoiceNumber || 'Draft') : '', r.due, r.received, Math.abs(r.balance) < 1 ? 0 : r.balance, status, pays,
+          r.carryOnly ? '' : r.milestone ? `Milestone: ${r.milestone.name} (${round2(r.milestone.percent)}%)` : r.workMonth !== null ? `${MONTH_FULL[r.workMonth]} ${r.workYear}` : '',
+          !r.carryOnly && r.dueDay ? fmtDay(r.dueDay) : '', r.inv ? (r.inv.invoiceNumber || 'Draft') : '',
+          r.due || 0, r.carry, from, total, r.received || 0, Math.abs(bal) < 1 ? 0 : bal, status, pays,
         ])
       })
-      lines.push([`${MONTH_FULL[t.month]} ${t.year}`, 'Total', '', '', '', '', '', t.totals.due, t.totals.received, Math.abs(t.totals.balance) < 1 ? 0 : t.totals.balance, '', ''])
+      lines.push([`${MONTH_FULL[t.month]} ${t.year}`, 'Total', '', '', '', '', '', t.totals.due, t.carryTotals.balance, '', t.grand.collect, t.totals.received, Math.abs(t.grand.balance) < 1 ? 0 : t.grand.balance, '', ''])
     })
     const blob = new Blob(['\ufeff' + lines.map(l => l.map(esc).join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
@@ -502,7 +558,7 @@ const Incometracker = () => {
   const periodLabel = view.startsWith('fy-')
     ? `FY ${fyLabel(Number(view.slice(3)))}`
     : (() => { const [, y, m] = view.split('-'); return `${MONTH_FULL[Number(m)]} ${y}` })()
-  const projectCount = new Set(tables.flatMap(t => t.rows.map(r => r.e.id))).size
+  const projectCount = new Set(tables.flatMap(t => [...t.rows, ...t.carry].map(r => r.e.id))).size
 
   const balanceCell = (v) => (Math.abs(v) < 1
     ? <span className="it-ok">✓ Settled</span>
@@ -565,7 +621,22 @@ const Incometracker = () => {
         .it-card-sums { display: flex; gap: 8px; flex-wrap: wrap; }
         .it-sum { padding: 6px 12px; border-radius: 10px; border: 1px solid #e2e8f0; background: #f8fafc; font-size: 11px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: .4px; }
         .it-sum b { display: block; font-size: 13.5px; text-transform: none; letter-spacing: 0; color: #0f172a; margin-top: 1px; font-variant-numeric: tabular-nums; }
-        .it-sum.rec b { color: #15803d; } .it-sum.bal b { color: #b91c1c; }
+        .it-sum.rec b { color: #15803d; } .it-sum.bal b { color: #b91c1c; } .it-sum.carry b { color: #b45309; }
+        .it-sec { display: flex; align-items: baseline; gap: 10px; padding: 12px 22px 10px; font-size: 11.5px; font-weight: 800; letter-spacing: .7px; text-transform: uppercase; color: #4338ca; background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
+        .it-sec span { font-size: 12px; font-weight: 500; letter-spacing: 0; text-transform: none; color: #64748b; }
+        .it-sec.carry { color: #b45309; background: #fffbeb; border-top: 1px solid #fde68a; border-bottom-color: #fde68a; }
+        .it-tag.carry { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+        .it-empty.sm { padding: 18px 22px; text-align: left; font-size: 13px; }
+        .it-table th.it-cf-h, .it-table td.it-cf { background: #fffbeb; }
+        .it-table td.it-cf b { color: #b45309; font-variant-numeric: tabular-nums; }
+        .it-cf-item { display: block; margin: 3px 0 0 auto; padding: 0; border: 0; background: none; font: inherit; font-size: 11.5px; color: #92400e; cursor: pointer; text-align: right; white-space: nowrap; }
+        .it-cf-item:hover { text-decoration: underline; }
+        .it-grand { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; padding: 16px 22px; background: #eef2ff; border-top: 2px solid #c7d2fe; }
+        .it-grand > span { font-size: 11px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: #64748b; }
+        .it-grand > span b { display: block; font-size: 17px; font-weight: 800; letter-spacing: -.2px; text-transform: none; color: #0f172a; font-variant-numeric: tabular-nums; margin-top: 2px; }
+        .it-grand > span i { display: block; font-style: normal; font-size: 11.5px; font-weight: 500; letter-spacing: 0; text-transform: none; color: #64748b; }
+        .it-grand > span.lbl { color: #4338ca; font-weight: 800; letter-spacing: .7px; margin-right: auto; }
+        .it-grand > span.rec b { color: #15803d; } .it-grand > span.bal b { color: #b91c1c; }
         .it-scroll { overflow-x: auto; }
         .it-scroll::-webkit-scrollbar { height: 8px; }
         .it-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
@@ -644,7 +715,8 @@ const Incometracker = () => {
             <h2 className="it-title">Received vs To Be Received</h2>
             <p className="it-sub">
               Each month: the payments due in it — work done in an earlier month, paid after the project's days cycle —
-              what came in for them, and what is still to come. Nothing is carried forward.
+              what came in for them, and what is still to come. Anything due earlier and still unpaid shows in the
+              Carry Forward column until it is settled.
             </p>
           </div>
           <div className="it-filter">
@@ -663,7 +735,7 @@ const Incometracker = () => {
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
             </div>
             <button className="it-nav" onClick={() => stepMonth(1)} disabled={!view.startsWith('m-')} aria-label="Next month">›</button>
-            <button className="it-dl" onClick={downloadExcel} disabled={loading || tables.every(t => t.rows.length === 0)} title="Download this period (opens in Excel)">
+            <button className="it-dl" onClick={downloadExcel} disabled={loading || tables.every(t => t.lines.length === 0)} title="Download this period (opens in Excel)">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
               Download Excel
             </button>
@@ -685,7 +757,17 @@ const Incometracker = () => {
             <div className="it-kpi-item">
               <div className="it-kpi-lbl">Outstanding</div>
               <div className={`it-kpi-val ${chips.outstanding < 0 ? 'sky' : 'amber'}`}>{fmt(chips.outstanding)}</div>
-              <div className="it-kpi-note">still to come for these work months</div>
+              <div className="it-kpi-note">still to come for this period</div>
+            </div>
+            <div className="it-kpi-item">
+              <div className="it-kpi-lbl">Carried forward</div>
+              <div className="it-kpi-val amber">{fmt(chips.carried)}</div>
+              <div className="it-kpi-note">unpaid from earlier months</div>
+            </div>
+            <div className="it-kpi-item">
+              <div className="it-kpi-lbl">Total outstanding</div>
+              <div className={`it-kpi-val ${chips.total < 0 ? 'sky' : 'amber'}`}>{fmt(chips.total)}</div>
+              <div className="it-kpi-note">this period + carried forward</div>
             </div>
             <div className="it-kpi-pills">
               <span className="it-kpi-pill">🗓 {periodLabel}</span>
@@ -708,21 +790,23 @@ const Incometracker = () => {
                 <div>
                   <div className="it-card-title">{MONTH_FULL[t.month]} {t.year}</div>
                   <div className="it-card-sub">
-                    {t.rows.length} payment{t.rows.length !== 1 ? 's' : ''} due
+                    {t.rows.length} payment{t.rows.length !== 1 ? 's' : ''} due{t.carry.length > 0 ? ` · ${t.carry.length} unpaid from earlier months` : ''}
                     {t.pending && ' · loading attendance…'}
                   </div>
                 </div>
               </div>
-              {t.rows.length > 0 && (
+              {t.lines.length > 0 && (
                 <div className="it-card-sums">
-                  <span className="it-sum">To be received<b>{fmt(t.totals.due)}</b></span>
+                  <span className="it-sum">This month<b>{fmt(t.totals.due)}</b></span>
+                  <span className="it-sum carry">Carry forward<b>{fmt(t.carryTotals.balance)}</b></span>
+                  <span className="it-sum">Total<b>{fmt(t.grand.collect)}</b></span>
                   <span className="it-sum rec">Received<b>{fmt(t.totals.received)}</b></span>
-                  <span className="it-sum bal">Balance<b>{fmt(t.totals.balance)}</b></span>
+                  <span className="it-sum bal">Balance<b>{fmt(t.grand.balance)}</b></span>
                 </div>
               )}
             </div>
-            {t.rows.length === 0 ? (
-              <div className="it-empty">Nothing due or received in {MONTH_FULL[t.month]} {t.year}.</div>
+            {t.lines.length === 0 ? (
+              <div className="it-empty">Nothing due or received in {MONTH_FULL[t.month]} {t.year}, and nothing unpaid from earlier months.</div>
             ) : (
               <div className="it-scroll">
                 <table className="it-table">
@@ -730,52 +814,78 @@ const Incometracker = () => {
                     <tr>
                       <th className="left">Project</th>
                       <th className="left">Work Month<span className="sub">work done in · paid after the days cycle</span></th>
-                      <th>To Be Received<span className="sub">for that work month</span></th>
+                      <th>This Month<span className="sub">to be received</span></th>
+                      <th className="it-cf-h">Carry Forward<span className="sub">unpaid from earlier months</span></th>
+                      <th>Total<span className="sub">this month + carry forward</span></th>
                       <th>Received<span className="sub">₹ that came in</span></th>
                       <th>Balance<span className="sub">still to come</span></th>
                       <th className="center">Info</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {t.rows.map(r => (
-                      <tr key={r.id}>
-                        <td className="left">
-                          <div className="it-who">
-                            <div className="it-av" style={{ background: avatarOf(r.e.name)[0], color: avatarOf(r.e.name)[1] }}>{initialsOf(r.e.name)}</div>
-                            <div>
-                              <span className="it-name">{r.e.name}</span>
-                              <div className="it-tags">
-                                <span className="it-tag">{r.e.type}</span>
-                                {r.e.intl && <span className="it-tag intl">Intl</span>}
-                                {r.cycle && <span className="it-tag ended">{r.cycle}-day cycle</span>}
+                    {t.lines.map(r => {
+                      const total = round2((r.due || 0) + r.carry)
+                      const bal = round2((r.balance || 0) + r.carry)
+                      return (
+                        <tr key={r.id}>
+                          <td className="left">
+                            <div className="it-who">
+                              <div className="it-av" style={{ background: avatarOf(r.e.name)[0], color: avatarOf(r.e.name)[1] }}>{initialsOf(r.e.name)}</div>
+                              <div>
+                                <span className="it-name">{r.e.name}</span>
+                                <div className="it-tags">
+                                  <span className="it-tag">{r.e.type}</span>
+                                  {r.e.intl && <span className="it-tag intl">Intl</span>}
+                                  {r.cycle && <span className="it-tag ended">{r.cycle}-day cycle</span>}
+                                </div>
+                                {r.source && <span className="it-small">{r.source}</span>}
                               </div>
-                              {r.source && <span className="it-small">{r.source}</span>}
                             </div>
-                          </div>
-                        </td>
-                        <td className="left">
-                          {r.milestone ? <b>🎯 {r.milestone.name} · {round2(r.milestone.percent)}%</b>
-                            : r.workMonth !== null ? <b>{MONTH_FULL[r.workMonth]} {r.workYear}</b> : <span className="it-muted">Not set</span>}
-                          {r.dueDay && <span className="it-small">due {fmtDay(r.dueDay)}</span>}
-                        </td>
-                        <td>{r.pending ? '…' : r.due ? fmt(r.due) : <span className="it-muted">—</span>}</td>
-                        <td className={r.received ? 'it-rec' : ''}>
-                          {r.received ? fmt(r.received) : <span className="it-muted">—</span>}
-                          {r.rateDiff < -0.5 && <span className="it-small" style={{ color: '#dc2626' }}>rate difference −{fmt(-r.rateDiff)}</span>}
-                        </td>
-                        <td>{r.pending ? '…' : balanceCell(r.balance)}</td>
-                        <td className="center">
-                          <button type="button" className="it-info" onClick={() => setDetail({ r, year: t.year, month: t.month })}
-                            aria-label={`Details for ${r.e.name}, ${r.workMonth !== null ? MONTH_FULL[r.workMonth] : ''} work`} title="Which months these amounts are for">ⓘ</button>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td className="left">
+                            {r.carryOnly ? <span className="it-muted">Nothing due this month</span>
+                              : r.milestone ? <b>🎯 {r.milestone.name} · {round2(r.milestone.percent)}%</b>
+                              : r.workMonth !== null ? <b>{MONTH_FULL[r.workMonth]} {r.workYear}</b> : <span className="it-muted">Not set</span>}
+                            {!r.carryOnly && r.dueDay && <span className="it-small">due {fmtDay(r.dueDay)}</span>}
+                          </td>
+                          <td>{r.carryOnly ? <span className="it-muted">—</span> : r.pending ? '…' : r.due ? fmt(r.due) : <span className="it-muted">—</span>}</td>
+                          <td className="it-cf">
+                            {r.carry > 0 ? <>
+                              <b>{fmt(r.carry)}</b>
+                              {r.carryItems.map(c => (
+                                <button key={c.id} type="button" className="it-cf-item" onClick={() => setDetail({ r: c, year: fromKey(c.dueKey).year, month: fromKey(c.dueKey).month })}
+                                  title={`${c.inv && c.inv.invoiceNumber ? c.inv.invoiceNumber + ' · ' : ''}${fmt(c.due)} due, ${fmt(c.received)} received`}>
+                                  {c.milestone ? c.milestone.name : c.workMonth !== null ? `${CAL_MONTHS[c.workMonth]} ${c.workYear}` : 'Earlier'} work · {fmt(c.balance)}
+                                </button>
+                              ))}
+                            </> : <span className="it-muted">—</span>}
+                          </td>
+                          <td><b>{r.pending ? '…' : fmt(total)}</b></td>
+                          <td className={r.received ? 'it-rec' : ''}>
+                            {r.received ? fmt(r.received) : <span className="it-muted">—</span>}
+                            {r.rateDiff < -0.5 && <span className="it-small" style={{ color: '#dc2626' }}>rate difference −{fmt(-r.rateDiff)}</span>}
+                          </td>
+                          <td>{r.pending ? '…' : balanceCell(bal)}</td>
+                          <td className="center">
+                            {!r.carryOnly ? (
+                              <button type="button" className="it-info" onClick={() => setDetail({ r, year: t.year, month: t.month })}
+                                aria-label={`Details for ${r.e.name}, ${r.workMonth !== null ? MONTH_FULL[r.workMonth] : ''} work`} title="Which months these amounts are for">ⓘ</button>
+                            ) : (
+                              <button type="button" className="it-info" onClick={() => { const c = r.carryItems[0]; setDetail({ r: c, year: fromKey(c.dueKey).year, month: fromKey(c.dueKey).month }) }}
+                                aria-label={`Details for ${r.e.name}, carried forward`} title="Details of the earliest unpaid month">ⓘ</button>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })}
                     <tr className="it-foot">
                       <td className="left">Total</td>
                       <td></td>
                       <td>{fmt(t.totals.due)}</td>
+                      <td className="it-cf">{fmt(t.carryTotals.balance)}</td>
+                      <td>{fmt(t.grand.collect)}</td>
                       <td className="it-rec">{fmt(t.totals.received)}</td>
-                      <td>{balanceCell(t.totals.balance)}</td>
+                      <td>{balanceCell(t.grand.balance)}</td>
                       <td></td>
                     </tr>
                   </tbody>
@@ -789,7 +899,9 @@ const Incometracker = () => {
           Each month lists the payments due in it: last day of the work month + the project's days cycle; a due date after the 25th shows in the next month (due 26 Nov → December) ·
           To be received = the invoice for that work month (total − TDS), else the Project Tracker's amount ·
           Received = payments recorded on the invoice (₹ that came in), else "Received" in the Project Tracker ·
-          Balance = to be received − received, kept on that row — nothing is carried forward · ⓘ shows the months and payments
+          Balance = to be received − received ·
+          Carry Forward = what is still unpaid of payments due in the 12 months before (click one for its details); it goes away once the invoice is settled ·
+          Total = this month + carry forward · Balance = total − received · ⓘ shows the months and payments
         </p>
       </div>
 
