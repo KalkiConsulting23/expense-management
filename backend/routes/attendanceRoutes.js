@@ -18,6 +18,13 @@ const {
 
 const isValidId = (id) => /^[0-9a-fA-F]{24}$/.test(id)
 
+// Every admin route needs a signed-in user: without one, stop before touching the database
+router.use((req, res, next) => {
+  const { userId } = getAuth(req)
+  if (!userId) return res.status(401).json({ error: 'Please sign in again' })
+  next()
+})
+
 // Plain object of days with every value converted to a status word
 // (old numeric records are converted on the fly).
 const normalizedDays = (days) => {
@@ -67,16 +74,16 @@ router.get('/month', async (req, res) => {
     const { userId } = getAuth(req)
     const year = Number(req.query.year)
     const month = Number(req.query.month)
-    if (isNaN(year) || isNaN(month)) {
+    if (!Number.isInteger(year) || !Number.isInteger(month) || month < 0 || month > 11) {
       return res.status(400).json({ error: 'year and month are required' })
     }
 
     const [attendance, holidays, projects, projectAttendance, access] = await Promise.all([
-      Attendance.find({ userId, year, month }),
-      Holiday.find({ userId, year, month }),
-      projectsForMonth(userId, year, month),
+      Attendance.find({ userId, year, month }).lean(),   // .lean() = plain objects, much faster to read
+      Holiday.find({ userId, year, month }).lean(),
+      projectsForMonth(userId, year, month).lean(),
       ProjectAttendance.find({ userId, year, month }),
-      AttendanceAccess.find({ userId, expiresAt: { $gt: new Date() } }),
+      AttendanceAccess.find({ userId, expiresAt: { $gt: new Date() } }).lean(),
     ])
     res.json({
       attendance: attendance.map(toClient),
@@ -86,6 +93,55 @@ router.get('/month', async (req, res) => {
       projectAttendance: applyShadows(projects, projectAttendance.map(projectToClient), year, month),
       access, // active backdate-access grants (not tied to the month shown)
     })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+// ─── GET several months at once: /api/attendance/months?list=2026-3,2026-4,… (month 0–11, up to 24) ───
+// Returns { months: [{ year, month, attendance, holidays, projects, projectAttendance, access }] } — each month
+// is exactly what /month returns. One request and 5 queries in all, instead of one request (5 queries) per month:
+// the Project Tracker's financial-year and yearly views load 12 months.
+router.get('/months', async (req, res) => {
+  try {
+    const { userId } = getAuth(req)
+    const list = []
+    for (const part of String(req.query.list || '').split(',').filter(Boolean).slice(0, 24)) {
+      const [y, m] = part.split('-').map(Number)
+      if (!Number.isInteger(y) || y < 2000 || y > 2100 || !Number.isInteger(m) || m < 0 || m > 11) {
+        return res.status(400).json({ error: 'list must be year-month pairs, e.g. 2026-3,2026-4 (month 0–11)' })
+      }
+      if (!list.some(x => x.y === y && x.m === m)) list.push({ y, m })
+    }
+    if (!list.length) return res.status(400).json({ error: 'list is required' })
+    const or = list.map(({ y, m }) => ({ year: y, month: m }))
+    const keys = list.map(({ y, m }) => y * 12 + m)
+    const first = Math.min(...keys), last = Math.max(...keys)
+    const rangeStart = new Date(Date.UTC(Math.floor(first / 12), first % 12, 1))
+    const rangeEnd = new Date(Date.UTC(Math.floor(last / 12), last % 12 + 1, 0, 23, 59, 59))
+    const [attendance, holidays, projects, projectAttendance, access] = await Promise.all([
+      Attendance.find({ userId, $or: or }).lean(),
+      Holiday.find({ userId, $or: or }).lean(),
+      Project.find({ userId, startDate: { $lte: rangeEnd }, endDate: { $gte: rangeStart } })
+        .select('projectName loginTime lateWindowMinutes assignedStaff startDate endDate shadows').lean(),
+      ProjectAttendance.find({ userId, $or: or }),
+      AttendanceAccess.find({ userId, expiresAt: { $gt: new Date() } }).lean(),
+    ])
+    const months = list.map(({ y, m }) => {
+      const monthStart = new Date(Date.UTC(y, m, 1)), monthEnd = new Date(Date.UTC(y, m + 1, 0, 23, 59, 59))
+      const inMonth = (x) => Number(x.year) === y && Number(x.month) === m
+      // Same rule as /month: the project runs during the month
+      const prj = projects.filter(p => p.startDate && p.endDate && new Date(p.startDate) <= monthEnd && new Date(p.endDate) >= monthStart)
+      return {
+        year: y, month: m,
+        attendance: attendance.filter(inMonth).map(toClient),
+        holidays: holidays.filter(inMonth),
+        projects: prj,
+        projectAttendance: applyShadows(prj, projectAttendance.filter(inMonth).map(projectToClient), y, m),
+        access,
+      }
+    })
+    res.json({ months })
   } catch (err) {
     res.status(500).json({ error: err.message })
   }
@@ -283,7 +339,7 @@ router.post('/holiday', async (req, res) => {
 
     const holiday = await Holiday.findOneAndUpdate(
       { userId, year: y, month: m, day: d },
-      { $set: { label: (label || 'Holiday').trim() } },
+      { $set: { label: String(label || 'Holiday').trim().slice(0, 100) || 'Holiday' } },
       { new: true, upsert: true, setDefaultsOnInsert: true }
     )
     res.status(201).json(holiday)
@@ -317,7 +373,7 @@ router.delete('/holiday', async (req, res) => {
 router.get('/access', async (req, res) => {
   try {
     const { userId } = getAuth(req)
-    const access = await AttendanceAccess.find({ userId, expiresAt: { $gt: new Date() } })
+    const access = await AttendanceAccess.find({ userId, expiresAt: { $gt: new Date() } }).lean()
     res.json(access)
   } catch (err) {
     res.status(500).json({ error: err.message })
@@ -511,7 +567,7 @@ const workingDatesBetween = async (ownerId, fromDate, toDate) => {
     if (wd === 0 || wd === 6) continue
     const key = `${y}-${m}`
     if (!holidayCache[key]) {
-      holidayCache[key] = new Set((await Holiday.find({ userId: ownerId, year: y, month: m })).map(h => Number(h.day)))
+      holidayCache[key] = new Set((await Holiday.find({ userId: ownerId, year: y, month: m }).select('day').lean()).map(h => Number(h.day)))
     }
     if (!holidayCache[key].has(d)) out.push(cur)
   }
@@ -568,7 +624,7 @@ const leaveToClient = (l, names = {}) => {
 }
 const namesFor = async (ownerId) => {
   const Staff = mongoose.model('Staff')
-  const list = await Staff.find({ userId: ownerId }).select('firstName lastName')
+  const list = await Staff.find({ userId: ownerId }).select('firstName lastName').lean()
   return Object.fromEntries(list.map(s => [String(s._id), fullName(s)]))
 }
 

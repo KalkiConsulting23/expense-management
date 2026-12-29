@@ -2174,6 +2174,8 @@ const Invoices = () => {
   const [autoSkipped, setAutoSkipped] = useState([]) // other months not raised, with the reason
   const [autoError, setAutoError] = useState('')
   const [autoBusy, setAutoBusy] = useState(false)
+  // This month, project by project, from the last "Raise month-end drafts" click
+  const [monthReport, setMonthReport] = useState(null)
   // Renumber every invoice by date → INV-000001, INV-000002, … ({ busy, preview: { total, changed, changes }, error })
   const [renum, setRenum] = useState(null)
   const [view, setView] = useState('invoices') // 'invoices' | 'tracking' (early / late payments)
@@ -2254,9 +2256,10 @@ const Invoices = () => {
           ? 'The server does not have month-end invoices yet — replace routes/invoiceRoutes.js and models/invoice.js on the backend and restart it'
           : data.error || `Month-end invoices could not run (error ${res.status})`)
       }
-      if (!(Number(data.version) >= 3)) {
-        throw new Error('The server is still running an older routes/invoiceRoutes.js — that one bills a full month and never updates drafts. Replace it with the new file and restart the backend')
+      if (!(Number(data.version) >= 4)) {
+        throw new Error("The server is still running an older routes/invoiceRoutes.js — that one raises a month's drafts only on its last day. Replace it with the new file and restart the backend")
       }
+      if (manual && data.thisMonth) setMonthReport(data.thisMonth)
       setAutoError('')
       setMissingCustomer(Array.isArray(data.missingCustomer) ? data.missingCustomer : [])
       setAutoSkipped(Array.isArray(data.skipped) ? data.skipped : [])
@@ -2749,6 +2752,26 @@ const Invoices = () => {
           <span className="ivp-kpi-pill indigo">{currentFY}</span>
         </div>
       </div>
+
+      {/* ─── This month, project by project (after "Raise month-end drafts") ─── */}
+      {monthReport && (
+        <div className="ivp-remind" role="status" style={{ background: '#f8fafc', borderColor: '#e2e8f0', color: '#334155' }}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="17" rx="2" /><path d="M3 9h18M8 2v4M16 2v4" /></svg>
+          <div>
+            <b>{monthReport.label} — month-end drafts</b> (raised from the {monthReport.raiseDay}rd)
+            {monthReport.projects.length === 0 ? <div style={{ marginTop: 4 }}>No projects found.</div> : (
+              <ul>
+                {monthReport.projects.map(p => (
+                  <li key={p.projectId}>
+                    <b>{p.projectName || 'Project'}</b> — <span style={{ color: p.state === 'draft' || p.state === 'invoiced' ? '#047857' : p.state === 'error' || p.state === 'cancelled' ? '#b91c1c' : '#64748b' }}>{p.text}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <button type="button" className="iv-btn sm" onClick={() => setMonthReport(null)}>Close</button>
+        </div>
+      )}
 
       {/* ─── Month-end invoices: errors and months not raised (with the reason) ─── */}
       {autoError && (

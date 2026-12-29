@@ -13,6 +13,13 @@ const { projectDaysToObject } = require('../models/projectAttendance')
 const { getAuth } = require('@clerk/express')
 
 const isValidId = (id) => /^[0-9a-fA-F]{24}$/.test(String(id))
+
+// Every route here needs a signed-in user: without one, stop before touching the database
+router.use((req, res, next) => {
+  const { userId } = getAuth(req)
+  if (!userId) return res.status(401).json({ error: 'Please sign in again' })
+  next()
+})
 const str = (v) => (v === undefined || v === null ? '' : String(v).trim())
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -231,9 +238,9 @@ const syncProjectReceived = async (userId, inv, before = null) => {
 }
 
 // Remember the customer / company on the project for next time
-const rememberOnProject = (values) =>
+const rememberOnProject = (values, userId) =>
   values.projectId
-    ? Project.updateOne({ _id: values.projectId }, { $set: { customerId: values.customerId, billingCompanyId: values.companyId } })
+    ? Project.updateOne({ _id: values.projectId, userId }, { $set: { customerId: values.customerId, billingCompanyId: values.companyId } })
     : null
 
 // ═════════════════════════════════════════════════════════════
@@ -440,13 +447,13 @@ const dueMonths = (project, todayIso) => {
 }
 
 // Sent back to the Invoices page so it can tell when the server is still running an older copy of this file
-const MONTH_END_VERSION = 3
+const MONTH_END_VERSION = 4
 // Drafts are brought up to date from attendance whenever invoices are loaded (at most every 15 seconds a user)
 const lastRefresh = new Map()
 const lastResult = new Map() // userId → { at, result } of the last /auto-raise run
 const refreshDrafts = async (userId) => {
   const now = Date.now()
-  if (!userId || now - (lastRefresh.get(userId) || 0) < 15 * 1000) return
+  if (!userId || now - (lastRefresh.get(userId) || 0) < 2 * 60 * 1000) return
   lastRefresh.set(userId, now)
   try { await autoRaiseForUser(userId) } catch (err) { console.error('Could not update month-end drafts:', err.message) }
 }
@@ -465,11 +472,11 @@ const runAutoRaise = async (userId) => {
     const today = todayIST()
     const cache = makeRunCache(userId)
     const [projects, companies, allInvoices] = await Promise.all([
-      Project.find({ userId }),
+      Project.find({ userId }).lean(), // plain objects: nothing here saves the project document
       Company.find({ userId }).select('-logo -signature').lean(),
       // Every project-month invoice in one query (before: one query per project)
       Invoice.find({ userId, projectId: { $ne: null }, month: { $ne: null } })
-        .select('projectId year month status autoLines invoiceNumber items gstRate supplyType exportUnderLut tdsPercent invoiceDate companyId').lean(),
+        .select('projectId year month status autoLines invoiceNumber items gstRate supplyType exportUnderLut tdsPercent invoiceDate dueDate companyId milestoneId').lean(),
     ])
     const invoicesByProject = new Map()
     allInvoices.forEach(i => {
@@ -482,16 +489,36 @@ const runAutoRaise = async (userId) => {
     const missingCustomer = []
     const skipped = [] // { projectId, projectName, month, reason } — why a due month got no draft
     const label = (year, month) => `${MONTH_FULL[month].slice(0, 3)} ${year}`
+    // This month, project by project: raised / already has an invoice / why not (shown on the Invoices page)
+    const [cy, cm, cd] = today.split('-').map(Number)
+    const cur = { year: cy, month: cm - 1 }
+    const thisMonth = { label: `${MONTH_FULL[cur.month]} ${cur.year}`, raiseDay: RAISE_DAY, today: cd, projects: [] }
+    const note = (project, state, text) => thisMonth.projects.push({ projectId: String(project._id), projectName: project.projectName, state, text })
     const skip = (project, year, month, reason) => skipped.push({ projectId: String(project._id), projectName: project.projectName, month: label(year, month), reason })
     for (const project of projects) {
      try {
       // Milestone projects are invoiced milestone by milestone from the Project Tracker, not at month end
-      if (String(project.projectType || '').toLowerCase() === 'milestone') continue
+      if (String(project.projectType || '').toLowerCase() === 'milestone') { note(project, 'skip', 'Milestone project — raise each milestone from the Project Tracker'); continue }
       const months = dueMonths(project, today)
-      if (!months.length) continue
-      // Months already invoiced (any status) are left alone
-      const have = invoicesByProject.get(String(project._id)) || []
+      // Months already invoiced (any status) are left alone (milestone invoices don't count)
+      const have = (invoicesByProject.get(String(project._id)) || []).filter(i => !i.milestoneId)
       const done = new Set(have.map(i => `${i.year}-${i.month}`))
+      // This month's state for the report
+      {
+        const s0 = inIST(project.startDate), e0 = inIST(project.endDate)
+        const curK = mKey(cur.year, cur.month)
+        const inv = have.find(i => Number(i.year) === cur.year && Number(i.month) === cur.month)
+        if (!s0) note(project, 'skip', 'No start date on the project')
+        else if (mKey(s0.getUTCFullYear(), s0.getUTCMonth()) > curK) note(project, 'skip', `Starts later (${label(s0.getUTCFullYear(), s0.getUTCMonth())})`)
+        else if (e0 && !isNaN(e0) && mKey(e0.getUTCFullYear(), e0.getUTCMonth()) < curK) note(project, 'skip', `Project ended in ${label(e0.getUTCFullYear(), e0.getUTCMonth())}`)
+        else if (inv) note(project, inv.status === 'cancelled' ? 'cancelled' : inv.status === 'draft' ? 'draft' : 'invoiced',
+          inv.status === 'cancelled' ? `Its invoice ${isDraftNumber(inv.invoiceNumber) ? '(draft)' : inv.invoiceNumber} was cancelled — raise it again from the Project Tracker (⋯ → Raise invoice)`
+            : inv.status === 'draft' ? 'Draft raised — check it and Confirm' : `Already invoiced: ${inv.invoiceNumber}`)
+        else if (cd < Math.min(RAISE_DAY, new Date(Date.UTC(cy, cm, 0)).getUTCDate())) note(project, 'wait', `Raised on the ${RAISE_DAY}rd`)
+        else if (!project.customerId) note(project, 'skip', 'No customer set on the project (Projects → Edit)')
+        else note(project, 'todo', 'Raising now')
+      }
+      if (!months.length) continue
       // Drafts not edited by hand follow the attendance sheet: recalculate them every run
       for (const d of have) {
         if (d.status !== 'draft' || d.autoLines === false || !isDraftNumber(d.invoiceNumber)) continue
@@ -532,6 +559,8 @@ const runAutoRaise = async (userId) => {
         const items = await linesForMonth(userId, project, year, month, company.defaultSac || '998311', cache)
         if (!items.length) {
           skip(project, year, month, 'No rate to bill — set the staff rates (or the project amount) on the project')
+          const n = thisMonth.projects.find(x => x.projectId === String(project._id) && x.state === 'todo' && year === cur.year && month === cur.month)
+          if (n) { n.state = 'error'; n.text = 'No rate to bill — set the staff rates (or the project amount)' }
           continue
         }
         const invoiceDate = await firstWorkingDayAfter(userId, year, month, cache) // e.g. November → first working day of December
@@ -548,13 +577,22 @@ const runAutoRaise = async (userId) => {
           notes: company.notes || '', terms: (intl ? (company.termsInternational || company.terms) : company.terms) || '',
           template: company.invoiceTemplate || 'gst',
         }, { allowZero: true }) // ₹0 until attendance is marked
-        if (error) { skip(project, year, month, error); continue }
+        if (error) {
+          skip(project, year, month, error)
+          const n = thisMonth.projects.find(x => x.projectId === String(project._id) && x.state === 'todo' && year === cur.year && month === cur.month)
+          if (n) { n.state = 'error'; n.text = error }
+          continue
+        }
         try {
           await Invoice.create({
             userId, ...values, amountPaid: 0, amountWithheld: 0, paidDate: '',
             invoiceNumber: draftNumber(project._id, year, month), series: '', seq: null, status: 'draft', autoLines: true,
           })
           created++
+          if (year === cur.year && month === cur.month) {
+            const n = thisMonth.projects.find(x => x.projectId === String(project._id) && x.state === 'todo')
+            if (n) { n.state = 'draft'; n.text = items.every(it => !(Number(it.qty) > 0)) ? 'Draft raised at ₹0 — no attendance marked yet (listed under Unfilled timesheets)' : 'Draft raised — check it and Confirm' }
+          }
         } catch (err) {
           if (!(err && err.code === 11000)) throw err // already raised by another run
         }
@@ -566,7 +604,7 @@ const runAutoRaise = async (userId) => {
       skipped.push({ projectId: String(project._id), projectName: project.projectName, month: '', reason: `Could not check this project: ${err.message}` })
      }
     }
-    return { created, updated, missingCustomer, skipped, version: MONTH_END_VERSION }
+    return { created, updated, missingCustomer, skipped, thisMonth, version: MONTH_END_VERSION }
   }
 }
 
@@ -634,11 +672,17 @@ const renumberInvoices = async (userId, dryRun = false) => {
 // Older invoices (KC/2026-27/006 …) switch to INV-000001 … by date automatically, once:
 // whenever an invoice that isn't a draft has a number outside the INV-000000 pattern
 const renumbering = new Map() // userId → running promise (two page loads at once don't both renumber)
+// Checked once per user after the server starts (the check reads every invoice number); saving a number that
+// isn't INV-000000 style clears it, so the next load puts it in order again — same result as checking every time
+const numbersChecked = new Set()
+const INV_PATTERN = /^INV-\d{6}$/
 const renumberOldInvoices = async (userId) => {
+  if (numbersChecked.has(userId)) return
   if (renumbering.has(userId)) return renumbering.get(userId)
   const run = (async () => {
-    const old = await Invoice.exists({ userId, status: { $ne: 'draft' }, invoiceNumber: { $not: /^INV-\d{6}$/ } })
+    const old = await Invoice.exists({ userId, status: { $ne: 'draft' }, invoiceNumber: { $not: INV_PATTERN } })
     if (old) await renumberInvoices(userId)
+    numbersChecked.add(userId)
   })().finally(() => renumbering.delete(userId))
   renumbering.set(userId, run)
   return run
@@ -728,7 +772,8 @@ router.post('/add', async (req, res) => {
     }
 
     const series = seriesFor(company, values.invoiceDate)
-    const typed = str(req.body.invoiceNumber)
+    const typed = str(req.body.invoiceNumber).slice(0, 40)
+    if (typed && !INV_PATTERN.test(typed)) numbersChecked.delete(userId)
 
     if (typed) {
       // Number already on another invoice → that one moves to the next free number, this one takes it
@@ -742,7 +787,7 @@ router.post('/add', async (req, res) => {
         throw err
       }
       const moved = await finishMove(userId, move)
-      await rememberOnProject(values)
+      await rememberOnProject(values, userId)
       await syncProjectReceived(userId, invoice)
       return res.status(201).json(moved ? { ...invoice.toObject(), movedInvoice: moved } : invoice)
     }
@@ -753,7 +798,7 @@ router.post('/add', async (req, res) => {
       const { seq, invoiceNumber } = await nextNumber(userId, series)
       try {
         const invoice = await Invoice.create({ userId, ...values, invoiceNumber, series, seq, ...settleState(firstPayment(values), values.total) })
-        await rememberOnProject(values)
+        await rememberOnProject(values, userId)
         await syncProjectReceived(userId, invoice)
         return res.status(201).json(invoice)
       } catch (err) {
@@ -783,6 +828,7 @@ router.patch('/update/:id', async (req, res) => {
     if (error) return res.status(400).json({ error })
 
     const invoiceNumber = str(req.body.invoiceNumber) || current.invoiceNumber
+    if (!INV_PATTERN.test(invoiceNumber) && !isDraftNumber(invoiceNumber)) numbersChecked.delete(userId)
     // Number already on another invoice → swap: that invoice takes this one's old number
     // (a draft has no real number to give, so the other one gets the next free number)
     const other = invoiceNumber !== current.invoiceNumber
@@ -816,7 +862,7 @@ router.patch('/update/:id', async (req, res) => {
       throw err
     }
     const moved = await finishMove(userId, move)
-    await rememberOnProject(values)
+    await rememberOnProject(values, userId)
     await syncProjectReceived(userId, updated, current)
     res.json(moved ? { ...updated.toObject(), movedInvoice: moved } : updated)
   } catch (err) {

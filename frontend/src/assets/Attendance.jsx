@@ -259,6 +259,7 @@ const Attendance = () => {
     return res.json()
   }, [getToken])
 
+  const staffLoaded = useRef(false)
   useEffect(() => {
     let cancelled = false
     const load = async () => {
@@ -266,9 +267,10 @@ const Attendance = () => {
       setError('')
       setMenu(null)
       try {
-        const [staffData, monthData] = await Promise.all([fetchStaff(), fetchMonth(year, month)])
+        // The staff list is loaded once; changing month only loads that month's attendance
+        const [staffData, monthData] = await Promise.all([staffLoaded.current ? null : fetchStaff(), fetchMonth(year, month)])
         if (cancelled) return
-        setStaff(staffData)
+        if (staffData) { setStaff(staffData); staffLoaded.current = true }
         setAttendance(monthData.attendance || [])
         setHolidays(monthData.holidays || [])
         setProjects(monthData.projects || [])

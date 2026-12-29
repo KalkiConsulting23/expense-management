@@ -41,7 +41,7 @@ const DETAIL_FIELDS = [
   ['bankAccountType', 'Bank Account Type'],
 ]
 
-const DATE_FIELDS = new Set(['dateOfBirth', 'dateOfExit'])
+const DATE_FIELDS = new Set(['dateOfBirth', 'dateOfExit', 'dateOfJoining'])
 
 // ─── Edit form layout ───
 // type: text | email | tel | date | number | textarea | choice (text box with suggestions)
@@ -657,7 +657,10 @@ const prMoney = (n) => '₹' + (Number(n) || 0).toLocaleString('en-IN', { maximu
 const prToday = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
 const prDate = (iso) => {
   if (!iso) return ''
-  const [y, m, d] = String(iso).split('-').map(Number)
+  let str = String(iso)
+  // A full timestamp (e.g. 2024-02-29T18:30:00.000Z) → its date in India time, without the time
+  if (str.length > 10) { const t = new Date(str).getTime(); if (Number.isFinite(t)) str = new Date(t + 5.5 * 3600 * 1000).toISOString().slice(0, 10) }
+  const [y, m, d] = str.slice(0, 10).split('-').map(Number)
   return y && m && d ? `${String(d).padStart(2, '0')} ${PR_MONTHS[m - 1].slice(0, 3)} ${y}` : iso
 }
 const prNet = (f) => {
@@ -687,6 +690,27 @@ const Avatar = ({ r, size = 36 }) => {
 //  Financial year (Apr → Mar) or calendar year (Jan → Dec).
 // ═════════════════════════════════════════════════════════════
 const FY_MONTHS = [3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2]
+// Sort payroll rows by Emp ID (1001, 1002 …), name A→Z or date of joining — ascending or descending.
+// Rows with no ID / no joining date go last either way; ties fall back to Emp ID, then name.
+const prIdNum = (r) => { const n = parseInt(String(r.employeeId || '').replace(/\D/g, ''), 10); return Number.isFinite(n) ? n : Infinity }
+const prNameOf = (r) => String(r.name || '').replace(/\s+/g, ' ').trim().toLowerCase()
+const prJoinOf = (r) => { const t = r.dateOfJoining ? new Date(r.dateOfJoining).getTime() : NaN; return Number.isFinite(t) ? t : Infinity }
+const prSortRows = (list, sortBy) => {
+  const dir = sortBy.dir === 'desc' ? -1 : 1
+  const num = (x, y) => (x === y ? 0 : x === Infinity ? 1 : y === Infinity ? -1 : (x - y) * dir)
+  return [...list].sort((a, b) => {
+    const d = sortBy.key === 'name' ? prNameOf(a).localeCompare(prNameOf(b), 'en', { sensitivity: 'base' }) * dir
+      : sortBy.key === 'joining' ? num(prJoinOf(a), prJoinOf(b))
+      : num(prIdNum(a), prIdNum(b))
+    return d || (prIdNum(a) - prIdNum(b) || 0) || prNameOf(a).localeCompare(prNameOf(b))
+  })
+}
+const PR_SORT_OPTIONS = [
+  ['employeeId:asc', 'Sort: Emp ID ↑ (1001 first)'], ['employeeId:desc', 'Sort: Emp ID ↓'],
+  ['name:asc', 'Sort: Name A → Z'], ['name:desc', 'Sort: Name Z → A'],
+  ['joining:asc', 'Sort: Joining date (oldest first)'], ['joining:desc', 'Sort: Joining date (newest first)'],
+]
+
 const PayrollYearly = ({ isMobile }) => {
   const now = new Date()
   const thisFy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1
@@ -704,14 +728,26 @@ const PayrollYearly = ({ isMobile }) => {
   useEffect(() => {
     let cancelled = false
     setLoading(true)
-    Promise.all(months.map(async ({ y, m }) => {
+    // One request for the whole year; a server without that route yet → one request per month (slower)
+    const oneByOne = () => Promise.all(months.map(async ({ y, m }) => {
       try {
         const res = await apiFetch(`${API_BASE}/staff/payroll/month?year=${y}&month=${m}`)
         const data = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(data.message || 'Could not load')
         return { y, m, rows: Array.isArray(data.rows) ? data.rows : [] }
       } catch (err) { return { y, m, rows: [], error: err.message } }
-    })).then(list => { if (!cancelled) { setByMonth(list); setLoading(false) } })
+    }))
+    const together = async () => {
+      const res = await apiFetch(`${API_BASE}/staff/payroll/months?list=${months.map(({ y, m }) => `${y}-${m}`).join(',')}`)
+      if (res.status === 404) return oneByOne()
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !Array.isArray(data.months)) return months.map(({ y, m }) => ({ y, m, rows: [], error: data.message || 'Could not load' }))
+      return months.map(({ y, m }) => {
+        const got = data.months.find(x => x.year === y && x.month === m)
+        return got ? { y, m, rows: Array.isArray(got.rows) ? got.rows : [], ...(got.error ? { error: got.error } : {}) } : { y, m, rows: [], error: 'Not loaded' }
+      })
+    }
+    together().catch(() => oneByOne()).then(list => { if (!cancelled) { setByMonth(list); setLoading(false) } })
     return () => { cancelled = true }
   }, [months])
 
@@ -771,7 +807,7 @@ const PayrollYearly = ({ isMobile }) => {
       const e = map.get(r.staffId) || { ...people.find(p => p.staffId === r.staffId), ...blank() }
       add(e, r); map.set(r.staffId, e)
     }))
-    return [...map.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)))
+    return prSortRows([...map.values()], { key: 'employeeId', dir: 'asc' }) // Emp ID order, like the staff list
   }, [byMonth, people])
   const perMonth = useMemo(() => byMonth.map(mo => {
     const r = mo.rows.find(x => x.staffId === who)
@@ -906,17 +942,18 @@ const PayrollYearly = ({ isMobile }) => {
               </table>
             ) : (
               <table className="stf-table">
-                <thead><tr><th className="num">#</th><th>Employee</th><th>Months</th><th className="right">Bonus</th><th className="right">Deductions</th><th className="right">Net payable</th><th className="right">Paid</th><th className="right">Pending</th></tr></thead>
+                <thead><tr><th className="num">#</th><th>Emp Code</th><th>Employee</th><th>Months</th><th className="right">Bonus</th><th className="right">Deductions</th><th className="right">Net payable</th><th className="right">Paid</th><th className="right">Pending</th></tr></thead>
                 <tbody>
                   {perPerson.map((e, i) => (
                     <tr key={e.staffId} className="stf-row" onClick={() => setWho(e.staffId)} title="See this person month by month">
                       <td className="num">{i + 1}</td>
+                      <td><span className="stf-id">{e.employeeId || '—'}</span></td>
                       <td>
                         <div className="stf-person">
                           <Avatar r={{ firstName: e.name }} />
                           <div style={{ minWidth: 0 }}>
                             <div className="stf-name">{e.name}</div>
-                            <div className="stf-sub">{[e.employeeId, e.designation].filter(Boolean).join(' · ') || '—'}</div>
+                            <div className="stf-sub">{e.designation || '—'}</div>
                           </div>
                         </div>
                       </td>
@@ -932,6 +969,7 @@ const PayrollYearly = ({ isMobile }) => {
                 <tfoot>
                   <tr className="stf-pr-total">
                     <td className="num" />
+                    <td />
                     <td>Total · {perPerson.length} staff</td>
                     <td />
                     <td className="right stf-pr-num">{prMoney(totals.bonus)}</td>
@@ -972,6 +1010,15 @@ const PayrollMonthly = ({ isMobile }) => {
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('all')
+  const [sortBy, setSortBy] = useState({ key: 'employeeId', dir: 'asc' }) // 'employeeId' | 'name' | 'joining'
+  const [empStatus, setEmpStatus] = useState('all')   // 'all' | 'Active' | 'Inactive' (from the staff details)
+  const [perPage, setPerPage] = useState('all')        // 'all' | '10' | '5'
+  const [prPage, setPrPage] = useState(1)
+  const sortValue = `${sortBy.key}:${sortBy.dir}`
+  const setSortValue = (v) => { const [key, dir] = v.split(':'); setSortBy({ key, dir }) }
+  // Click a column header: same column flips the order, another column starts ascending
+  const sortOn = (key) => setSortBy(cur => (cur.key === key ? { key, dir: cur.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }))
+  const sortArrow = (key) => (sortBy.key === key ? (sortBy.dir === 'asc' ? ' ▲' : ' ▼') : '')
   const [busy, setBusy] = useState('')
   const [edit, setEdit] = useState(null) // { row, form }
   const [editErr, setEditErr] = useState('')
@@ -1028,9 +1075,19 @@ const PayrollMonthly = ({ isMobile }) => {
 
   const shown = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return rows.filter(r => (status === 'all' || r.status === status) &&
-      (!q || [r.name, r.employeeId, r.designation, r.department].filter(Boolean).join(' ').toLowerCase().includes(q)))
-  }, [rows, search, status])
+    // No status saved on a person counts as Active
+    const empOf = (r) => (String(r.employeeStatus || '').trim() || 'Active').toLowerCase()
+    return prSortRows(rows.filter(r => (status === 'all' || r.status === status) &&
+      (empStatus === 'all' || empOf(r) === empStatus.toLowerCase()) &&
+      (!q || [r.name, r.employeeId, r.designation, r.department].filter(Boolean).join(' ').toLowerCase().includes(q))), sortBy)
+  }, [rows, search, status, empStatus, sortBy])
+  // Pages: everyone on one page, or 10 / 5 per page
+  const pageSize = perPage === 'all' ? Infinity : Number(perPage)
+  const prPageCount = Number.isFinite(pageSize) ? Math.max(1, Math.ceil(shown.length / pageSize)) : 1
+  const curPage = Math.min(prPage, prPageCount)
+  const firstIdx = Number.isFinite(pageSize) ? (curPage - 1) * pageSize : 0
+  const pageRows = Number.isFinite(pageSize) ? shown.slice(firstIdx, firstIdx + pageSize) : shown
+  useEffect(() => { setPrPage(1) }, [search, status, empStatus, sortBy, perPage, ym.y, ym.m])
 
   const totals = useMemo(() => {
     const t = { count: rows.length, net: 0, paid: 0, paidCount: 0, pending: 0, pendingCount: 0, deductions: 0, bonus: 0 }
@@ -1181,10 +1238,32 @@ const PayrollMonthly = ({ isMobile }) => {
         </div>
         <div className="stf-controls-right">
           <div className="stf-select-wrap">
+            <select className="stf-select" value={sortValue} onChange={e => setSortValue(e.target.value)} aria-label="Sort payroll">
+              {PR_SORT_OPTIONS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+            </select>
+            <span className="caret">{Icon.down}</span>
+          </div>
+          <div className="stf-select-wrap">
+            <select className="stf-select" value={empStatus} onChange={e => setEmpStatus(e.target.value)} aria-label="Filter by employee status">
+              <option value="all">Employees: All</option>
+              <option value="Active">Employees: Active</option>
+              <option value="Inactive">Employees: Inactive</option>
+            </select>
+            <span className="caret">{Icon.down}</span>
+          </div>
+          <div className="stf-select-wrap">
             <select className="stf-select" value={status} onChange={e => setStatus(e.target.value)} aria-label="Filter by payment status">
-              <option value="all">Status: All</option>
-              <option value="pending">Status: Pending</option>
-              <option value="paid">Status: Paid</option>
+              <option value="all">Payment: All</option>
+              <option value="pending">Payment: Pending</option>
+              <option value="paid">Payment: Paid</option>
+            </select>
+            <span className="caret">{Icon.down}</span>
+          </div>
+          <div className="stf-select-wrap">
+            <select className="stf-select" value={perPage} onChange={e => setPerPage(e.target.value)} aria-label="Employees per page">
+              <option value="all">Show: All on one page</option>
+              <option value="10">Show: 10 per page</option>
+              <option value="5">Show: 5 per page</option>
             </select>
             <span className="caret">{Icon.down}</span>
           </div>
@@ -1208,10 +1287,10 @@ const PayrollMonthly = ({ isMobile }) => {
         {loading ? <div className={`stf-state${isMobile ? ' stf-m-state' : ''}`}><span className="stf-spin" /> Loading payroll…</div>
           : error ? <div className={`stf-state stf-err${isMobile ? ' stf-m-state' : ''}`}>{error} <button className="stf-btn ghost small" onClick={load}>Try again</button></div>
           : rows.length === 0 ? <div className={`stf-state${isMobile ? ' stf-m-state' : ''}`}>No staff on the payroll in {monthName}. Staff show here from their date of joining, with the salary from their staff details.</div>
-          : shown.length === 0 ? <div className={`stf-state${isMobile ? ' stf-m-state' : ''}`}>No one matches. <button className="stf-link" onClick={() => { setSearch(''); setStatus('all') }}>Clear filters</button></div>
+          : shown.length === 0 ? <div className={`stf-state${isMobile ? ' stf-m-state' : ''}`}>No one matches. <button className="stf-link" onClick={() => { setSearch(''); setStatus('all'); setEmpStatus('all') }}>Clear filters</button></div>
           : isMobile ? (
             <div className="stf-m-list">
-              {shown.map(r => (
+              {pageRows.map(r => (
                 <article key={r.staffId} className="stf-m-card">
                   <div className="stf-m-top">
                     <div className="stf-m-who">
@@ -1245,23 +1324,29 @@ const PayrollMonthly = ({ isMobile }) => {
               <table className="stf-table">
                 <thead>
                   <tr>
-                    <th className="num">#</th><th>Employee</th><th className="right">Salary</th><th>Paid days</th>
+                    <th className="num">#</th>
+                    <th><button type="button" className="stf-sort" onClick={() => sortOn('employeeId')} aria-label="Sort by employee code">Emp Code{sortArrow('employeeId')}</button></th>
+                    <th><button type="button" className="stf-sort" onClick={() => sortOn('name')} aria-label="Sort by name">Employee{sortArrow('name')}</button></th>
+                    <th><button type="button" className="stf-sort" onClick={() => sortOn('joining')} aria-label="Sort by date of joining">Joined{sortArrow('joining')}</button></th>
+                    <th className="right">Salary</th><th>Paid days</th>
                     <th className="right">Bonus</th><th className="right">Deductions</th><th className="right">Net pay</th><th>Status</th><th className="right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {shown.map((r, i) => (
+                  {pageRows.map((r, i) => (
                     <tr key={r.staffId}>
-                      <td className="num">{i + 1}</td>
+                      <td className="num">{firstIdx + i + 1}</td>
+                      <td><span className="stf-id">{r.employeeId || '—'}</span></td>
                       <td>
                         <div className="stf-person">
                           <Avatar r={{ firstName: r.name }} />
                           <div style={{ minWidth: 0 }}>
                             <div className="stf-name">{r.name}</div>
-                            <div className="stf-sub">{[r.employeeId, r.designation].filter(Boolean).join(' · ') || '—'}</div>
+                            <div className="stf-sub">{r.designation || '—'}</div>
                           </div>
                         </div>
                       </td>
+                      <td className="stf-pr-num">{r.dateOfJoining ? prDate(r.dateOfJoining) : <span className="stf-muted">—</span>}</td>
                       <td className="right stf-pr-num">
                         {prMoney(r.salary)}
                         {r.contractor && (r.projectPay || []).length > 0 && (
@@ -1299,7 +1384,9 @@ const PayrollMonthly = ({ isMobile }) => {
                 <tfoot>
                   <tr className="stf-pr-total">
                     <td className="num" />
-                    <td>Total · {shown.length} staff</td>
+                    <td />
+                    <td>Total · {shown.length} staff{pageRows.length < shown.length ? ' (all pages)' : ''}</td>
+                    <td />
                     <td className="right stf-pr-num">{prMoney(shown.reduce((s, r) => s + (r.salary || 0), 0))}</td>
                     <td />
                     <td className="right stf-pr-num">{prMoney(shown.reduce((s, r) => s + (r.bonus || 0), 0))}</td>
@@ -1311,6 +1398,25 @@ const PayrollMonthly = ({ isMobile }) => {
               </table>
             </div>
           )}
+        {!loading && !error && prPageCount > 1 && (
+          <div className="stf-pager">
+            <div className="stf-pager-text">
+              Showing <b>{firstIdx + 1}</b> to <b>{firstIdx + pageRows.length}</b> of <b>{shown.length}</b> staff
+            </div>
+            <div className="stf-pager-btns">
+              <button className="stf-page-btn" disabled={curPage <= 1} onClick={() => setPrPage(curPage - 1)}>Previous</button>
+              {Array.from({ length: prPageCount }, (_, i) => i + 1)
+                .filter(n => n === 1 || n === prPageCount || Math.abs(n - curPage) <= 1)
+                .map((n, i, arr) => (
+                  <React.Fragment key={n}>
+                    {i > 0 && n - arr[i - 1] > 1 && <span className="stf-muted">…</span>}
+                    <button className={`stf-page-btn num${n === curPage ? ' on' : ''}`} onClick={() => setPrPage(n)}>{n}</button>
+                  </React.Fragment>
+                ))}
+              <button className="stf-page-btn" disabled={curPage >= prPageCount} onClick={() => setPrPage(curPage + 1)}>Next</button>
+            </div>
+          </div>
+        )}
       </div>
 
       {edit && (

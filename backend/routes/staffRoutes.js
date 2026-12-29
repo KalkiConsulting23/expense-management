@@ -9,6 +9,13 @@ const { getAuth } = require('@clerk/express');
 
 const isValidId = (id) => /^[0-9a-fA-F]{24}$/.test(id);
 
+// Every route here needs a signed-in user: without one, stop before touching the database
+router.use((req, res, next) => {
+  const { userId } = getAuth(req);
+  if (!userId) return res.status(401).json({ message: 'Please sign in again', error: 'Unauthorized' });
+  next();
+});
+
 // NOTE: employeeId is intentionally NOT in this list — it is set on the backend
 // (1001, 1002, … by date of joining) and must not be overwritten by client input.
 const STAFF_FIELDS = [
@@ -125,6 +132,7 @@ const byName = (a, b) => fullName(a).localeCompare(fullName(b), 'en', { sensitiv
 // Renumbering runs one at a time per admin: two at once (e.g. adding someone while the list loads) could each
 // write from a different snapshot and leave two people with the same ID. Each run waits for the one before it.
 const renumberQueue = new Map(); // userId → promise of the last run
+const idsChecked = new Set();     // admins whose IDs were checked since the server started
 const renumberEmployeeIds = (userId) => {
   const prev = renumberQueue.get(userId) || Promise.resolve();
   const run = prev.catch(() => {}).then(() => renumberOnce(userId));
@@ -205,9 +213,10 @@ router.post('/add', async (req, res) => {
 router.get('/all', async (req, res) => {
   try {
     const { userId } = getAuth(req);
-    // Older records (e.g. "DEEP1033") switch to the joining-date numbers the first time the list loads
-    await renumberEmployeeIds(userId);
-    const staff = await Staff.find({ userId });
+    // Older records (e.g. "DEEP1033") switch to the joining-date numbers the first time the list loads.
+    // Only checked once per server start: adding, editing and deleting staff renumber on their own.
+    if (!idsChecked.has(userId)) { await renumberEmployeeIds(userId); idsChecked.add(userId); }
+    const staff = await Staff.find({ userId }).lean(); // plain objects: same JSON, much faster
     // A revision that has started since → its amount becomes the current salary
     const today = todayIST();
     const fixes = [];
@@ -314,6 +323,21 @@ const payContext = (userId) => {
       }
       return months.get(k);
     },
+    // Load many months at once (one query each for attendance and holidays) instead of one month at a time
+    prefetch: (list) => {
+      const need = list.filter(({ y, m }) => !months.has(`${y}-${m}`));
+      if (!need.length) return Promise.resolve();
+      const or = need.map(({ y, m }) => ({ year: y, month: m }));
+      const all = Promise.all([
+        ProjectAttendance.find({ userId, $or: or }).lean(),
+        Holiday ? Holiday.find({ userId, $or: or }).select('day year month').lean().catch(() => []) : Promise.resolve([]),
+      ]);
+      need.forEach(({ y, m }) => months.set(`${y}-${m}`, all.then(([sheets, holidays]) => ({
+        sheets: sheets.filter(a => Number(a.year) === y && Number(a.month) === m),
+        holidays: new Set((holidays || []).filter(h => Number(h.year) === y && Number(h.month) === m).map(h => Number(h.day))),
+      }))));
+      return all.then(() => {});
+    },
   };
 };
 
@@ -375,6 +399,7 @@ const payrollRow = (s, y, m, contract = null) => {
   const base = {
     staffId: String(s._id), employeeId: s.employeeId || '', name: staffName(s),
     designation: s.designation || '', department: s.department || '',
+    dateOfJoining: s.dateOfJoining || null, // lets payroll sort by joining date
     employeeStatus: s.employeeStatus || '', bankName: s.bankName || '', accountNumber: s.accountNumber || '', ifscCode: s.ifscCode || '',
     defaultPaymentMode: s.paymentMode || '',
   };
@@ -405,6 +430,39 @@ const readMonth = (q) => {
   return { y, m };
 };
 
+// Everyone on the payroll in one month (joined by then, not left before it, not Inactive) + anyone with a saved row
+const onPayroll = (s, y, m) => {
+  if ((s.payroll || []).some(p => p.year === y && p.month === m)) return true;
+  if (String(s.employeeStatus || '').trim().toLowerCase() === 'inactive' && !s.dateOfExit) return false;
+  return eligibleDaysFor(s, y, m).eligibleDays > 0;
+};
+const monthRows = async (ctx, staff, y, m) =>
+  (await Promise.all(staff.filter(s => onPayroll(s, y, m)).map(s => rowFor(ctx, s, y, m))))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+// ─── GET /api/staff/payroll/months?list=2026-3,2026-4,… (month 0–11, up to 24 months) ───
+// The Yearly payroll in ONE request: staff, projects, attendance and holidays are each read once
+// for all the months, instead of 12 separate requests that each read everything again.
+router.get('/payroll/months', async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    const list = String(req.query.list || '').split(',').filter(Boolean).slice(0, 24)
+      .map(x => { const [y, m] = x.split('-').map(Number); return readMonth({ year: y, month: m }); });
+    if (!list.length || list.some(x => !x)) return res.status(400).json({ message: 'list of year-month (month 0–11) is required.' });
+    const staff = await Staff.find({ userId }).lean();
+    const ctx = payContext(userId);
+    if (staff.some(isContractor)) await Promise.all([ctx.projects(), ctx.prefetch(list)]);
+    const months = await Promise.all(list.map(async ({ y, m }) => {
+      try { return { year: y, month: m, rows: await monthRows(ctx, staff, y, m) }; }
+      catch (err) { return { year: y, month: m, rows: [], error: err.message }; }
+    }));
+    res.status(200).json({ months });
+  } catch (err) {
+    console.error('Could not load payroll months:', err);
+    res.status(500).json({ message: `Could not load payroll: ${err.message}`, error: err.message });
+  }
+});
+
 // ─── GET /api/staff/payroll/month?year=2026&month=11 ───
 // Everyone on the payroll that month (joined by then, not left before it, not Inactive),
 // plus anyone who already has a saved row for the month.
@@ -414,17 +472,9 @@ router.get('/payroll/month', async (req, res) => {
     const when = readMonth(req.query);
     if (!when) return res.status(400).json({ message: 'year and month (0–11) are required.' });
     const { y, m } = when;
-    const staff = await Staff.find({ userId });
+    const staff = await Staff.find({ userId }).lean(); // plain objects: much faster than full documents
     const ctx = payContext(userId);
-    const rows = (await Promise.all(staff
-      .filter(s => {
-        const hasRow = (s.payroll || []).some(p => p.year === y && p.month === m);
-        if (hasRow) return true;
-        if (String(s.employeeStatus || '').trim().toLowerCase() === 'inactive' && !s.dateOfExit) return false;
-        return eligibleDaysFor(s, y, m).eligibleDays > 0;
-      })
-      .map(s => rowFor(ctx, s, y, m))))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    const rows = await monthRows(ctx, staff, y, m);
     res.status(200).json({ year: y, month: m, rows });
   } catch (err) {
     console.error('Could not load payroll:', err);
@@ -442,26 +492,20 @@ router.get('/payroll/carried', async (req, res) => {
     const when = readMonth(req.query);
     if (!when) return res.status(400).json({ message: 'year and month (0–11) are required.' });
     const { y, m } = when;
-    const staff = await Staff.find({ userId });
+    const staff = await Staff.find({ userId }).lean();
     let first = null;
     staff.forEach(s => (s.payroll || []).forEach(p => { const k = p.year * 12 + p.month; if (first === null || k < first) first = k; }));
     const here = y * 12 + m;
     if (first === null || first >= here) return res.status(200).json({ year: y, month: m, rows: [] });
     const from = Math.max(first, here - 12);
-    const rows = [];
     const ctx = payContext(userId);
-    for (let k = from; k < here; k++) {
-      const yy = Math.floor(k / 12), mm = k % 12;
-      for (const s of staff) {
-        const hasRow = (s.payroll || []).some(p => p.year === yy && p.month === mm);
-        if (!hasRow) {
-          if (String(s.employeeStatus || '').trim().toLowerCase() === 'inactive' && !s.dateOfExit) continue;
-          if (eligibleDaysFor(s, yy, mm).eligibleDays <= 0) continue;
-        }
-        const row = await rowFor(ctx, s, yy, mm);
-        if (row.status !== 'paid' && Number(row.netPay) > 0) rows.push(row);
-      }
-    }
+    const span = [];
+    for (let k = from; k < here; k++) span.push({ y: Math.floor(k / 12), m: k % 12 });
+    // Everything the months need is read in one go, then all rows are worked out together (not one by one)
+    if (staff.some(isContractor)) await Promise.all([ctx.projects(), ctx.prefetch(span)]);
+    const jobs = [];
+    span.forEach(({ y: yy, m: mm }) => staff.forEach(s => { if (onPayroll(s, yy, mm)) jobs.push(rowFor(ctx, s, yy, mm)); }));
+    const rows = (await Promise.all(jobs)).filter(row => row.status !== 'paid' && Number(row.netPay) > 0);
     rows.sort((a, b) => (a.year * 12 + a.month) - (b.year * 12 + b.month) || a.name.localeCompare(b.name));
     res.status(200).json({ year: y, month: m, rows });
   } catch (err) {
@@ -565,7 +609,7 @@ router.get('/:id', async (req, res) => {
     const { id } = req.params;
     if (!isValidId(id)) return res.status(400).json({ message: 'Invalid staff ID.' });
 
-    const staff = await Staff.findOne({ _id: id, userId });
+    const staff = await Staff.findOne({ _id: id, userId }).lean();
     if (!staff) return res.status(404).json({ message: 'Staff not found.' });
 
     res.status(200).json(staff);

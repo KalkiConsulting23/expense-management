@@ -9,6 +9,13 @@ const { getAuth } = require('@clerk/express');
 
 const isValidId = (id) => /^[0-9a-fA-F]{24}$/.test(String(id));
 
+// Every route here needs a signed-in user: without one, stop before touching the database
+router.use((req, res, next) => {
+  const { userId } = getAuth(req);
+  if (!userId) return res.status(401).json({ message: 'Please sign in again', error: 'Unauthorized' });
+  next();
+});
+
 // Keep only staff IDs that are valid, unique and belong to this admin.
 const cleanStaffIds = async (userId, ids) => {
   if (!Array.isArray(ids)) return [];
@@ -447,7 +454,8 @@ router.post('/add', async (req, res) => {
 router.get('/all', async (req, res) => {
   try {
     const { userId } = getAuth(req);
-    const projects = await Project.find({ userId });
+    // .lean() = plain objects (no Mongoose documents to build) — same JSON, much faster
+    const projects = await Project.find({ userId }).lean();
     res.status(200).json(projects);
   } catch (err) {
     res.status(500).json({ message: "Server error", error: err.message });
@@ -784,16 +792,32 @@ router.patch('/remove-staff/:id', async (req, res) => {
 });
 
 // ─── SYNC MONTH ───
+const SYNC_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const METRIC_KEY = /^[A-Za-z][A-Za-z0-9]{0,40}$/;
 router.patch('/sync-month/:id', async (req, res) => {
   try {
     const { userId } = getAuth(req);
     const { id } = req.params;
-    const { month, year, amt, paid, metrics } = req.body;
+    const { month, amt, paid, metrics } = req.body || {};
+    const year = Number(req.body && req.body.year);
+    if (!isValidId(id)) return res.status(400).json({ message: "Invalid project ID." });
+    if (!SYNC_MONTHS.includes(month) || !Number.isInteger(year) || year < 2000 || year > 2100) {
+      return res.status(400).json({ message: "A valid month (Jan–Dec) and year are required." });
+    }
+    for (const [k, v] of [['amt', amt], ['paid', paid]]) {
+      if (v !== undefined && v !== null && !Number.isFinite(Number(v))) return res.status(400).json({ message: `${k} must be a number.` });
+    }
+    // metrics: only plain field names (no "$…", dots or _id), so a request can't write outside this month's entry
+    if (metrics !== undefined && (metrics === null || typeof metrics !== 'object' || Array.isArray(metrics))) {
+      return res.status(400).json({ message: "metrics must be an object." });
+    }
+    const badKey = Object.keys(metrics || {}).find(k => !METRIC_KEY.test(k) || ['_id', 'month', 'year'].includes(k));
+    if (badKey) return res.status(400).json({ message: `Invalid field: ${badKey}` });
 
-    const project = await Project.findOne({ _id: id, userId });
+    const project = await Project.findOne({ _id: id, userId }).select('monthlyBreakdowns.month monthlyBreakdowns.year').lean();
     if (!project) return res.status(404).json({ message: "Project not found" });
 
-    const existingIndex = project.monthlyBreakdowns.findIndex(
+    const existingIndex = (project.monthlyBreakdowns || []).findIndex(
       b => b.month === month && b.year === Number(year)
     );
 

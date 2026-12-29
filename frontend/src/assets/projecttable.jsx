@@ -361,6 +361,16 @@ const PT_STYLES = `
   .pt-nav-btn:hover:not(:disabled) { background: #f1f5f9; }
   .pt-nav-btn:disabled { opacity: 0.35; cursor: default; }
   .pt-select-wrap { position: relative; display: inline-flex; }
+  .pt-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pt-search { position: relative; display: inline-flex; align-items: center; }
+  .pt-search input {
+    height: 32px; width: 210px; border-radius: 9px; border: 1px solid #e2e8f0; background: #fff; color: #1e293b;
+    font: inherit; font-size: 13px; padding: 0 28px 0 30px;
+  }
+  .pt-search input:focus { outline: none; border-color: #4338ca; box-shadow: 0 0 0 3px rgba(67,56,202,0.12); }
+  .pt-search .ico { position: absolute; left: 10px; color: #94a3b8; pointer-events: none; font-size: 13px; }
+  .pt-search .clr { position: absolute; right: 6px; border: 0; background: none; color: #94a3b8; cursor: pointer; font-size: 16px; line-height: 1; padding: 2px 4px; }
+  .pt-search .clr:hover { color: #334155; }
   .pt-select {
     appearance: none; -webkit-appearance: none; height: 34px; border-radius: 9px; border: 1px solid #e2e8f0;
     background: #f8fafc; color: #1e293b; font: inherit; font-size: 13.5px; font-weight: 600;
@@ -758,6 +768,21 @@ const ProjectTable = () => {
   const [section, setSection] = useState('billing');
   // Project type filter for the tables: 'all' | 'monthly' | 'daily' | 'hourly'
   const [typeFilter, setTypeFilter] = useState('all');
+  // Find projects by name (also matches the client's name); shared by the monthly, revenue and yearly tables
+  const [nameQuery, setNameQuery] = useState('');
+  const nameQ = nameQuery.trim().toLowerCase();
+  const nameMatch = (p) => !nameQ || [p.projectName, p.clientName, p.companyName].filter(Boolean).join(' ').toLowerCase().includes(nameQ);
+  // Pick one project, and/or see only projects by payment: fully received, still to receive, or nothing billed
+  const [pickProject, setPickProject] = useState('all');
+  const [payFilter, setPayFilter] = useState('all'); // 'all' | 'received' | 'pending' | 'none'
+  const projectMatch = (p) => pickProject === 'all' || String(p._id) === pickProject;
+  const payMatch = (r) => {
+    if (payFilter === 'all') return true;
+    const due = Number(r.toReceive) || 0, got = Number(r.received) || 0;
+    if (payFilter === 'none') return due <= 0;
+    if (payFilter === 'received') return due > 0 && got >= due - 1;   // ₹1 leeway for rounding
+    return due > 0 && got < due - 1;                                   // pending
+  };
   // Yearly view: 'fy' (Apr → Mar) or 'cal' (Jan → Dec), the year, and the project ('all' or an id)
   const [yearMode, setYearMode] = useState('fy');
   const [yearlyYear, setYearlyYear] = useState(fyStartYearForDate(now.getFullYear(), now.getMonth()));
@@ -1260,15 +1285,32 @@ const ProjectTable = () => {
 
   // Load attendance (days worked + holidays) for every month on screen
   useEffect(() => {
-    monthsToLoad.forEach(({ year, month }) => {
-      const key = `${year}-${month}`;
-      if (attByMonth[key]) return;
-      setAttByMonth(a => ({ ...a, [key]: { status: 'loading' } }));
-      fetch(`${API_BASE}/attendance/month?year=${year}&month=${month}`)
-        .then(r => { if (!r.ok) throw new Error('bad status'); return r.json(); })
-        .then(data => setAttByMonth(a => ({ ...a, [key]: { status: 'ok', summary: summariseAttendance(data, year, month) } })))
-        .catch(() => setAttByMonth(a => ({ ...a, [key]: { status: 'error' } })));
-    });
+    const todo = monthsToLoad.filter(({ year, month }) => !attByMonth[`${year}-${month}`]);
+    if (!todo.length) return;
+    setAttByMonth(a => { const out = { ...a }; todo.forEach(({ year, month }) => { out[`${year}-${month}`] = { status: 'loading' }; }); return out; });
+    const put = (year, month, value) => setAttByMonth(a => ({ ...a, [`${year}-${month}`]: value }));
+    const oneMonth = ({ year, month }) => fetch(`${API_BASE}/attendance/month?year=${year}&month=${month}`)
+      .then(r => { if (!r.ok) throw new Error('bad status'); return r.json(); })
+      .then(data => put(year, month, { status: 'ok', summary: summariseAttendance(data, year, month) }))
+      .catch(() => put(year, month, { status: 'error' }));
+    if (todo.length === 1) { oneMonth(todo[0]); return; }
+    // Several months (financial year / yearly view) → one request for all of them;
+    // a server without /attendance/months yet → one request per month, as before
+    fetch(`${API_BASE}/attendance/months?list=${todo.map(({ year, month }) => `${year}-${month}`).join(',')}`)
+      .then(async r => {
+        if (r.status === 404) { todo.forEach(oneMonth); return; }
+        const data = await r.json().catch(() => null);
+        if (!r.ok || !data || !Array.isArray(data.months)) throw new Error('bad status');
+        setAttByMonth(a => {
+          const out = { ...a };
+          todo.forEach(({ year, month }) => {
+            const got = data.months.find(x => x.year === year && x.month === month);
+            out[`${year}-${month}`] = got ? { status: 'ok', summary: summariseAttendance(got, year, month) } : { status: 'error' };
+          });
+          return out;
+        });
+      })
+      .catch(() => todo.forEach(({ year, month }) => put(year, month, { status: 'error' })));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monthsToLoad]);
 
@@ -1436,7 +1478,7 @@ const ProjectTable = () => {
     const rows = projects
       .filter(p => isMonthActive(p, month, year))
       .map(p => ({ p, r: computeRow(p, month, year, att, overridesFor(p, month, year)) }))
-      .filter(({ r }) => typeFilter === 'all' || r.type === typeFilter);
+      .filter(({ p, r }) => (typeFilter === 'all' || r.type === typeFilter) && nameMatch(p) && projectMatch(p) && payMatch(r));
     const sum = (k) => rows.reduce((s, x) => s + (x.r[k] || 0), 0);
     return {
       year, month, rows, attState, workingDays: att ? att.workingDays : null,
@@ -1542,7 +1584,7 @@ const ProjectTable = () => {
   const yearlyActiveProjects = projects.filter(p => yearlyMonths.some(({ year, month }) => isMonthActive(p, month, year)));
   const yearlySelected = yearlyProject === 'all' ? null : (projects.find(p => String(p._id) === yearlyProject) || null);
   const yearlyList = yearlySelected ? [yearlySelected]
-    : yearlyActiveProjects.filter(p => typeFilter === 'all' || (p.projectType || 'monthly').toLowerCase() === typeFilter);
+    : yearlyActiveProjects.filter(p => (typeFilter === 'all' || (p.projectType || 'monthly').toLowerCase() === typeFilter) && nameMatch(p));
 
   const buildYearly = (list) => {
     const single = list.length === 1 ? list[0] : null;
@@ -1820,20 +1862,45 @@ const ProjectTable = () => {
                 </span>
               )}
             </div>
-            <div className="pt-select-wrap">
-              <select className="pt-select small" value={typeFilter} onChange={e => setTypeFilter(e.target.value)} aria-label="Filter by project type">
-                <option value="all">All Projects</option>
-                <option value="monthly">Monthly only</option>
-                <option value="milestone">Milestone only</option>
-                <option value="daily">Daily only</option>
-                <option value="hourly">Hourly only</option>
-              </select>
-              <span className="pt-select-caret">{Ico.down}</span>
+            <div className="pt-filters">
+              <div className="pt-search">
+                <span className="ico">⌕</span>
+                <input value={nameQuery} onChange={e => setNameQuery(e.target.value)} placeholder="Search project name…" aria-label="Search projects by name" />
+                {nameQuery && <button type="button" className="clr" onClick={() => setNameQuery('')} aria-label="Clear search">×</button>}
+              </div>
+              <div className="pt-select-wrap">
+                <select className="pt-select small" value={pickProject} onChange={e => setPickProject(e.target.value)} aria-label="Filter by project">
+                  <option value="all">Project: All</option>
+                  {[...projects].sort((a, b) => String(a.projectName || '').localeCompare(String(b.projectName || ''))).map(p => (
+                    <option key={p._id} value={String(p._id)}>{p.projectName || 'Untitled'}</option>
+                  ))}
+                </select>
+                <span className="pt-select-caret">{Ico.down}</span>
+              </div>
+              <div className="pt-select-wrap">
+                <select className="pt-select small" value={payFilter} onChange={e => setPayFilter(e.target.value)} aria-label="Filter by payment">
+                  <option value="all">Payment: All</option>
+                  <option value="received">Payment: Received</option>
+                  <option value="pending">Payment: Pending</option>
+                  <option value="none">Payment: Nothing billed</option>
+                </select>
+                <span className="pt-select-caret">{Ico.down}</span>
+              </div>
+              <div className="pt-select-wrap">
+                <select className="pt-select small" value={typeFilter} onChange={e => setTypeFilter(e.target.value)} aria-label="Filter by project type">
+                  <option value="all">All Projects</option>
+                  <option value="monthly">Monthly only</option>
+                  <option value="milestone">Milestone only</option>
+                  <option value="daily">Daily only</option>
+                  <option value="hourly">Hourly only</option>
+                </select>
+                <span className="pt-select-caret">{Ico.down}</span>
+              </div>
             </div>
           </div>
 
           {t.rows.length === 0 ? (
-            <div className="pt-empty">No {typeFilter === 'all' ? '' : `${typeFilter} `}projects running in {MONTH_FULL[t.month]} {t.year}.</div>
+            <div className="pt-empty">No {typeFilter === 'all' ? '' : `${typeFilter} `}projects {nameQ ? <>matching “{nameQuery.trim()}” </> : ''}running in {MONTH_FULL[t.month]} {t.year}{pickProject !== 'all' || payFilter !== 'all' ? ' with these filters' : ''}.{(nameQ || pickProject !== 'all' || payFilter !== 'all' || typeFilter !== 'all') && <> <button type="button" className="pt-link" style={{ background: 'none', border: 0, color: '#4338ca', cursor: 'pointer', font: 'inherit', padding: 0 }} onClick={() => { setNameQuery(''); setPickProject('all'); setPayFilter('all'); setTypeFilter('all') }}>Clear filters</button></>}</div>
           ) : (
             <div className="pt-scroll">
               <table className="pt-table">
@@ -2074,21 +2141,46 @@ const ProjectTable = () => {
                 {view.startsWith('m-') ? ' · click an amount to change it' : ' · pick a single month to change amounts'}
               </span>
             </div>
-            <div className="pt-select-wrap">
-              <select className="pt-select small" value={typeFilter} onChange={e => setTypeFilter(e.target.value)} aria-label="Filter by project type">
-                <option value="all">All Projects</option>
-                <option value="monthly">Monthly only</option>
-                <option value="milestone">Milestone only</option>
-                <option value="daily">Daily only</option>
-                <option value="hourly">Hourly only</option>
-              </select>
-              <span className="pt-select-caret">{Ico.down}</span>
+            <div className="pt-filters">
+              <div className="pt-search">
+                <span className="ico">⌕</span>
+                <input value={nameQuery} onChange={e => setNameQuery(e.target.value)} placeholder="Search project name…" aria-label="Search projects by name" />
+                {nameQuery && <button type="button" className="clr" onClick={() => setNameQuery('')} aria-label="Clear search">×</button>}
+              </div>
+              <div className="pt-select-wrap">
+                <select className="pt-select small" value={pickProject} onChange={e => setPickProject(e.target.value)} aria-label="Filter by project">
+                  <option value="all">Project: All</option>
+                  {[...projects].sort((a, b) => String(a.projectName || '').localeCompare(String(b.projectName || ''))).map(p => (
+                    <option key={p._id} value={String(p._id)}>{p.projectName || 'Untitled'}</option>
+                  ))}
+                </select>
+                <span className="pt-select-caret">{Ico.down}</span>
+              </div>
+              <div className="pt-select-wrap">
+                <select className="pt-select small" value={payFilter} onChange={e => setPayFilter(e.target.value)} aria-label="Filter by payment">
+                  <option value="all">Payment: All</option>
+                  <option value="received">Payment: Received</option>
+                  <option value="pending">Payment: Pending</option>
+                  <option value="none">Payment: Nothing billed</option>
+                </select>
+                <span className="pt-select-caret">{Ico.down}</span>
+              </div>
+              <div className="pt-select-wrap">
+                <select className="pt-select small" value={typeFilter} onChange={e => setTypeFilter(e.target.value)} aria-label="Filter by project type">
+                  <option value="all">All Projects</option>
+                  <option value="monthly">Monthly only</option>
+                  <option value="milestone">Milestone only</option>
+                  <option value="daily">Daily only</option>
+                  <option value="hourly">Hourly only</option>
+                </select>
+                <span className="pt-select-caret">{Ico.down}</span>
+              </div>
             </div>
           </div>
           {revenue.rows.length === 0 ? (
             <div className="pt-empty">
               {projects.length === 0 ? 'No projects yet. Add your first project to see it here.'
-                : `No ${typeFilter === 'all' ? '' : `${typeFilter} `}projects running in ${viewTitle}.`}
+                : `No ${typeFilter === 'all' ? '' : `${typeFilter} `}projects ${nameQ ? `matching “${nameQuery.trim()}” ` : ''}running in ${viewTitle}.`}
             </div>
           ) : (
           <div className="pt-scroll">
@@ -2291,6 +2383,12 @@ const ProjectTable = () => {
               </span>
             </div>
             {!yearlySelected && (
+              <div className="pt-filters">
+              <div className="pt-search">
+                <span className="ico">⌕</span>
+                <input value={nameQuery} onChange={e => setNameQuery(e.target.value)} placeholder="Search project name…" aria-label="Search projects by name" />
+                {nameQuery && <button type="button" className="clr" onClick={() => setNameQuery('')} aria-label="Clear search">×</button>}
+              </div>
               <div className="pt-select-wrap">
                 <select className="pt-select small" value={typeFilter} onChange={e => setTypeFilter(e.target.value)} aria-label="Filter by project type">
                   <option value="all">All Projects</option>
@@ -2301,12 +2399,13 @@ const ProjectTable = () => {
                 </select>
                 <span className="pt-select-caret">{Ico.down}</span>
               </div>
+              </div>
             )}
           </div>
           {yearlyList.length === 0 ? (
             <div className="pt-empty">
               {projects.length === 0 ? 'No projects yet. Add your first project to see it here.'
-                : `No ${typeFilter === 'all' ? '' : `${typeFilter} `}projects running in ${yearlyTitle}.`}
+                : `No ${typeFilter === 'all' ? '' : `${typeFilter} `}projects ${nameQ ? `matching “${nameQuery.trim()}” ` : ''}running in ${yearlyTitle}.`}
             </div>
           ) : (
           <div className="pt-scroll">
