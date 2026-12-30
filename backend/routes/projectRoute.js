@@ -150,6 +150,8 @@ const readStaffRates = async (userId, list) => {
       else return { error: 'Enter a valid "billed from" date for each staff member.' };
       entry.fromSent = true;
     }
+    // Name on this project's invoices ('' = their name — designation from the staff details)
+    if (item.billName !== undefined) entry.billName = String(item.billName || '').replace(/\s+/g, ' ').trim().slice(0, 120);
     if (item.cost !== undefined) {
       const cost = item.cost === '' || item.cost === null ? 0 : Number(item.cost);
       if (!Number.isFinite(cost) || cost < 0) return { error: 'Staff pay must be 0 or more.' };
@@ -207,6 +209,8 @@ const mergeStaffRates = (existing, incoming, opts = {}) => {
     return {
       staffId: r.staffId, rate: rr.rate, rates: rr.rates,
       cost: r.cost !== undefined ? r.cost : (old ? Number(old.cost) || 0 : 0),
+      // Not sent (e.g. the Project Tracker's team popup) → the saved name stays
+      billName: r.billName !== undefined ? r.billName : (old ? old.billName || '' : ''),
       active: true,
       from: fromStart(dayStart(from)),
       to: null,
@@ -216,7 +220,7 @@ const mergeStaffRates = (existing, incoming, opts = {}) => {
     const id = String(r.staffId);
     if (sent.has(id)) return;
     const to = r.to ? dayStart(r.to) : r.active !== false ? new Date(today.getTime() - DAY) : null;
-    merged.push({ staffId: id, rate: Number(r.rate) || 0, rates: sortRates(r.rates), cost: Number(r.cost) || 0, active: false, from: r.from ? dayStart(r.from) : null, to });
+    merged.push({ staffId: id, rate: Number(r.rate) || 0, rates: sortRates(r.rates), cost: Number(r.cost) || 0, billName: r.billName || '', active: false, from: r.from ? dayStart(r.from) : null, to });
   });
   return merged;
 };
@@ -238,8 +242,20 @@ const teamTotals = (rates, projectType) => {
 // Plain copy of a project's saved rates
 const savedRates = (project) => (project.staffRates || []).map(r => ({
   staffId: String(r.staffId), rate: Number(r.rate) || 0, cost: Number(r.cost) || 0, active: r.active !== false,
-  from: r.from || null, to: r.to || null, rates: sortRates(r.rates),
+  from: r.from || null, to: r.to || null, rates: sortRates(r.rates), billName: r.billName || '',
 }));
+
+// ─── Names on invoices ───
+// Every save of the team puts each person's "Name on invoice" on this project's invoices (earlier ones too);
+// someone whose name was taken off goes back to "Name — Designation". See applyInvoiceNames in invoiceRoutes.js.
+const renameOnInvoices = async (userId, projectId, beforeRates, afterRates) => {
+  const after = new Map((afterRates || []).map(r => [String(r.staffId), String(r.billName || '').trim()]));
+  const cleared = (beforeRates || [])
+    .filter(r => String(r.billName || '').trim() && !after.get(String(r.staffId)))
+    .map(r => ({ projectId: String(projectId), staffId: String(r.staffId), was: String(r.billName).trim() }));
+  const { applyInvoiceNames } = require('./invoiceRoutes');
+  return applyInvoiceNames(userId, { projectId, cleared });
+};
 
 // Work out the new team from a request body (staffRates, or the older assignedStaff list).
 // Returns { error }, or { rates, assignedStaff } when the team was sent, or {} when it wasn't.
@@ -616,7 +632,13 @@ const updateProject = async (req, res) => {
     );
     if (!updated) return res.status(404).json({ message: "Project not found." });
 
-    res.status(200).json(updated);
+    // A changed "name on invoice" → this project's invoices show the new name (earlier ones too)
+    let invoicesRenamed = 0;
+    if (teamSent.rates) {
+      try { invoicesRenamed = await renameOnInvoices(userId, id, savedRates(current), teamSent.rates); }
+      catch (e) { console.error('Could not rename staff on invoices:', e.message); }
+    }
+    res.status(200).json(invoicesRenamed ? { ...updated.toObject(), invoicesRenamed } : updated);
   } catch (err) {
     if (err && (err.name === 'ValidationError' || err.name === 'CastError')) {
       return res.status(400).json({ message: err.message });
@@ -682,7 +704,12 @@ router.patch('/team/:id', async (req, res) => {
     );
     if (!updated) return res.status(404).json({ message: "Project not found." });
 
-    res.status(200).json(updated);
+    let invoicesRenamed = 0;
+    if (teamSent.rates) {
+      try { invoicesRenamed = await renameOnInvoices(userId, id, savedRates(current), teamSent.rates); }
+      catch (e) { console.error('Could not rename staff on invoices:', e.message); }
+    }
+    res.status(200).json(invoicesRenamed ? { ...updated.toObject(), invoicesRenamed } : updated);
   } catch (err) {
     res.status(500).json({ message: "Failed updating project team.", error: err.message });
   }

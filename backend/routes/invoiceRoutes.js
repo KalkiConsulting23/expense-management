@@ -375,6 +375,7 @@ const linesForMonth = async (userId, project, year, month, sac, cache = makeRunC
   if (fx && Number(fx.workingDaysOverride) > 0) working = Number(fx.workingDaysOverride)
   const rates = (project.staffRates || []).map(r => ({
     staffId: String(r.staffId), rate: rateFor(r, year, month), active: r.active !== false, // rate for this month
+    billName: String(r.billName || '').trim(),
     span: { from: isoOf(r.from), to: isoOf(r.to) },
   }))
   const spanById = new Map(rates.map(r => [r.staffId, r.span]))
@@ -387,7 +388,8 @@ const linesForMonth = async (userId, project, year, month, sac, cache = makeRunC
     // The team on the project this month (not someone who joins later or already left) + anyone with billable days
     const people = rates.filter(p => (p.active && spanTouchesMonth(p.span, year, month)) || (daysOf.get(p.staffId) || 0) > 0)
     const staffById = await cache.staff()
-    const labelOf = new Map(people.filter(p => staffById.has(p.staffId)).map(p => [p.staffId, staffLabel(staffById.get(p.staffId))]))
+    // The name set for the person on this project (Project Master) wins; else name — designation
+    const labelOf = new Map(people.map(p => [p.staffId, p.billName || (staffById.has(p.staffId) ? staffLabel(staffById.get(p.staffId)) : '')]))
     // Rates left at 0 → share the project's monthly amount (or the tracker's amount for the month) equally
     const fallback = Number(project.expectedAmount) || Number(fx && fx.amt) || 0
     const fullPayDays = type === 'monthly' && Number(project.fullPayDays) > 0 ? Number(project.fullPayDays) : 0
@@ -396,16 +398,17 @@ const linesForMonth = async (userId, project, year, month, sac, cache = makeRunC
     people.forEach(p => {
       const days = daysOf.get(p.staffId) || 0
       const description = labelOf.get(p.staffId) || 'Staff'
+      const staffId = p.staffId
       // Billed only for the days marked in attendance: nothing marked → 0 Days (₹0)
-      if (type === 'daily') lines.push({ description, sac, qty: days, unit: 'Days', rate: round2(p.rate) })
-      else if (type === 'hourly') lines.push({ description, sac, qty: round2(days * 8), unit: 'Hours', rate: round2(p.rate) })
+      if (type === 'daily') lines.push({ description, staffId, sac, qty: days, unit: 'Days', rate: round2(p.rate) })
+      else if (type === 'hourly') lines.push({ description, staffId, sac, qty: round2(days * 8), unit: 'Hours', rate: round2(p.rate) })
       else if (fullPayDays) {
         // Exceptional: fullPayDays or more → full month; fewer → days × rate ÷ fullPayDays
-        if (days >= fullPayDays) lines.push({ description, sac, qty: 1, unit: 'Month', rate: round2(p.rate) })
-        else lines.push({ description, sac, qty: days, unit: 'Days', rate: round2(p.rate / fullPayDays) })
+        if (days >= fullPayDays) lines.push({ description, staffId, sac, qty: 1, unit: 'Month', rate: round2(p.rate) })
+        else lines.push({ description, staffId, sac, qty: days, unit: 'Days', rate: round2(p.rate / fullPayDays) })
       }
-      else if (working > 0 && days >= working) lines.push({ description, sac, qty: 1, unit: 'Month', rate: round2(p.rate) })
-      else lines.push({ description, sac, qty: days, unit: 'Days', rate: round2(working > 0 ? p.rate / working : 0) })
+      else if (working > 0 && days >= working) lines.push({ description, staffId, sac, qty: 1, unit: 'Month', rate: round2(p.rate) })
+      else lines.push({ description, staffId, sac, qty: days, unit: 'Days', rate: round2(working > 0 ? p.rate / working : 0) })
     })
   } else {
     // Older projects: one line for the project
@@ -530,7 +533,7 @@ const runAutoRaise = async (userId) => {
           const taxFix = intlDraft && (Number(d.gstRate) > 0 || Number(d.tdsPercent) > 0)
           const gstRate = intlDraft ? 0 : d.gstRate, tdsPercent = intlDraft ? 0 : d.tdsPercent
           const totals = computeTotals({ items, gstRate, supplyType: d.supplyType, exportUnderLut: d.exportUnderLut, tdsPercent })
-          const same = !taxFix && JSON.stringify(totals.items) === JSON.stringify((d.items || []).map(it => ({ description: it.description, sac: it.sac, qty: it.qty, unit: it.unit, rate: it.rate, amount: it.amount })))
+          const same = !taxFix && JSON.stringify(totals.items) === JSON.stringify((d.items || []).map(it => ({ description: it.description, ...(it.staffId ? { staffId: String(it.staffId) } : {}), sac: it.sac, qty: it.qty, unit: it.unit, rate: it.rate, amount: it.amount })))
           // Dated the first working day of the next month (older drafts were dated the month's last day)
           const invoiceDate = await firstWorkingDayAfter(userId, Number(d.year), Number(d.month), cache)
           const co = companies.find(c => String(c._id) === String(d.companyId))
@@ -624,6 +627,75 @@ if (process.env.NODE_ENV !== 'test') {
   setInterval(runMonthEndForAll, 30 * 60 * 1000).unref() // every 30 minutes
 }
 
+// ═════════════════════════════════════════════════════════════
+//  NAMES ON INVOICES (Project Master → team → "Name on invoice")
+//  Every invoice of a project shows each person by the name set for them on that project.
+//  A line is that person's when it carries their staffId, or — older lines without one — its text is
+//  one of the names it could have had: their previous name on the project, or "Name — Designation" /
+//  "Name" from the staff details (any designation). Lines that already say the right name aren't written.
+//  cleared: [{ projectId, staffId, was }] — names taken off (those lines go back to "Name — Designation").
+// ═════════════════════════════════════════════════════════════
+const normText = (t) => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase()
+const personNameOf = (s) => titleCase([s.firstName, s.middleName, s.lastName].map(x => String(x || '').trim()).filter(Boolean).join(' ') || s.fullName || s.name || '')
+const applyInvoiceNames = async (userId, { projectId = null, cleared = [] } = {}) => {
+  const projects = await Project.find(projectId ? { _id: projectId, userId } : { userId }).select('staffRates').lean()
+  const clearedFor = (pid, sid) => cleared.find(c => String(c.projectId) === pid && String(c.staffId) === sid)
+  const plan = new Map() // projectId → [{ staffId, label: name to show, was }]
+  const staffIds = new Set()
+  projects.forEach(p => {
+    const pid = String(p._id)
+    const list = []
+    ;(p.staffRates || []).forEach(r => {
+      const sid = String(r.staffId)
+      const name = String(r.billName || '').replace(/\s+/g, ' ').trim()
+      const c = clearedFor(pid, sid)
+      if (name || c) { list.push({ staffId: sid, label: name, was: c ? String(c.was || '') : '' }); staffIds.add(sid) }
+    })
+    if (list.length) plan.set(pid, list)
+  })
+  if (!plan.size) return 0
+  const staff = await Staff.find({ _id: { $in: [...staffIds] }, userId }).lean()
+  const byId = new Map(staff.map(s => [String(s._id), s]))
+  const people = new Map()
+  plan.forEach((list, pid) => people.set(pid, list.filter(x => byId.has(x.staffId)).map(x => {
+    const s = byId.get(x.staffId)
+    const nm = normText(personNameOf(s))
+    return {
+      staffId: x.staffId,
+      label: x.label || staffLabel(s), // name taken off → back to "Name — Designation"
+      owns: (it) => {
+        if (it.staffId) return String(it.staffId) === x.staffId
+        const d = normText(it.description)
+        return (x.label && d === normText(x.label)) || (x.was && d === normText(x.was))
+          || (nm && (d === nm || d.startsWith(`${nm} — `) || d.startsWith(`${nm} - `) || d.startsWith(`${nm} – `)))
+      },
+    }
+  })))
+  const invoices = await Invoice.find({ userId, projectId: { $in: [...plan.keys()] } }).select('projectId items').lean()
+  const ops = []
+  invoices.forEach(inv => {
+    const list = people.get(String(inv.projectId)) || []
+    if (!list.length) return
+    let touched = false
+    const items = (inv.items || []).map(it => {
+      const who = list.find(p => p.owns(it))
+      if (!who || (it.description === who.label && String(it.staffId || '') === who.staffId)) return it
+      touched = true
+      return { ...it, description: who.label, staffId: who.staffId }
+    })
+    if (touched) ops.push({ updateOne: { filter: { _id: inv._id, userId }, update: { $set: { items } } } })
+  })
+  if (ops.length) await Invoice.bulkWrite(ops, { ordered: false })
+  return ops.length
+}
+// On loading the list: at most once a minute per user (catches names saved before this existed)
+const namesChecked = new Map()
+const applyNamesSoon = async (userId) => {
+  if (Date.now() - (namesChecked.get(userId) || 0) < 60 * 1000) return
+  namesChecked.set(userId, Date.now())
+  try { await applyInvoiceNames(userId) } catch (err) { namesChecked.delete(userId); console.error('Could not apply names on invoices:', err.message) }
+}
+
 // ─── GET /api/invoices/all  (?projectId=…) ───
 router.get('/all', async (req, res) => {
   try {
@@ -631,6 +703,8 @@ router.get('/all', async (req, res) => {
     await fixSameStateIgst(userId)
     // Previous invoices still on the old numbers → INV-000001, INV-000002, … by invoice date (once)
     await renumberOldInvoices(userId)
+    // Each person shows by the name set for them on the project (Project Master)
+    await applyNamesSoon(userId)
     // Drafts are brought up to date in the background (the Invoices page also calls /auto-raise),
     // so the list comes back straight away instead of waiting for every month to be recalculated
     refreshDrafts(userId).catch(() => {})
@@ -1085,3 +1159,4 @@ router.delete('/delete/:id', async (req, res) => {
 module.exports = router
 module.exports.autoRaiseForUser = autoRaiseForUser
 module.exports.dueMonths = dueMonths
+module.exports.applyInvoiceNames = applyInvoiceNames

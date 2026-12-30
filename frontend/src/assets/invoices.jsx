@@ -1523,21 +1523,23 @@ const staffLinesFromProject = async (project, month, year, row, sac, workingOver
     const partOfMonth = workingIn(span) < calWorking
     const rate = round2(rateFor(p, year, month)) // the rate for this month
     const days = round2(daysOf.get(id) || 0)
-    const description = nameOf.get(id) || 'Staff'
+    // The name set for this person on the project (Project Master) wins; else "Name — Designation"
+    const description = String(p.billName || '').trim() || nameOf.get(id) || 'Staff'
+    const staffId = id // kept on the line, so renaming the person on the project renames this line too
     if (type === 'daily') {
       if (anyMarked && days <= 0) return
-      lines.push({ description, sac, qty: days, unit: 'Days', rate })
+      lines.push({ description, staffId, sac, qty: days, unit: 'Days', rate })
     } else if (type === 'hourly') {
       if (anyMarked && days <= 0) return
-      lines.push({ description, sac, qty: round2(days * hoursPerDay), unit: 'Hours', rate })
+      lines.push({ description, staffId, sac, qty: round2(days * hoursPerDay), unit: 'Hours', rate })
     } else if (fullPayDays) {
       // Exceptional monthly project: fullPayDays days or more (or nothing marked yet) → 1 Month at the full rate;
       // fewer → the days worked as the quantity at the rate ÷ fullPayDays (₹20,000, 18 of 20 days → ₹18,000)
       if (!anyMarked || r.fullMonth || days >= fullPayDays) {
         if (p.active === false && days <= 0) return
-        lines.push({ description, sac, qty: 1, unit: 'Month', rate })
+        lines.push({ description, staffId, sac, qty: 1, unit: 'Month', rate })
       } else if (days > 0) {
-        lines.push({ description, sac, qty: days, unit: 'Days', rate: round2(rate / fullPayDays) })
+        lines.push({ description, staffId, sac, qty: days, unit: 'Days', rate: round2(rate / fullPayDays) })
       }
     } else {
       // Monthly: worked every working day (or nothing marked yet) → 1 Month at the full rate.
@@ -1545,12 +1547,12 @@ const staffLinesFromProject = async (project, month, year, row, sac, workingOver
       if (!anyMarked && partOfMonth && working > 0) {
         // Nothing marked yet and they joined / left during the month → only their working days
         const share = workingIn(span)
-        if (share > 0) lines.push({ description, sac, qty: share, unit: 'Days', rate: round2(rate / working) })
+        if (share > 0) lines.push({ description, staffId, sac, qty: share, unit: 'Days', rate: round2(rate / working) })
       } else if (r.fullMonth || !anyMarked || !(working > 0) || days >= working) {
         if (p.active === false && days <= 0) return
-        lines.push({ description, sac, qty: 1, unit: 'Month', rate })
+        lines.push({ description, staffId, sac, qty: 1, unit: 'Month', rate })
       } else if (days > 0) {
-        lines.push({ description, sac, qty: days, unit: 'Days', rate: round2(rate / working) })
+        lines.push({ description, staffId, sac, qty: days, unit: 'Days', rate: round2(rate / working) })
       }
     }
   })
@@ -2226,8 +2228,9 @@ const Invoices = () => {
     // Project names: the Project Tracker's saved copy if there is one, else the server
     let cachedProjects = null
     try { cachedProjects = JSON.parse(sessionStorage.getItem(PROJECT_CACHE_KEY) || 'null') } catch { cachedProjects = null }
-    if (Array.isArray(cachedProjects)) setProjects(cachedProjects)
-    else fetch(`${API_BASE}/project/all`).then(r => r.json()).then(d => { if (!cancelled && Array.isArray(d)) setProjects(d) }).catch(() => {})
+    if (Array.isArray(cachedProjects)) setProjects(cachedProjects) // shown straight away…
+    // …then always the server's copy: new invoice lines use the team's current names and rates from it
+    fetch(`${API_BASE}/project/all`).then(r => r.json()).then(d => { if (!cancelled && Array.isArray(d)) setProjects(d) }).catch(() => {})
     return () => { cancelled = true }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 

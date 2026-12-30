@@ -62,6 +62,8 @@ const BLANK_FORM = {
   assignedStaff: [],
   // Each assigned person's rate (per month / day / hour) → { staffId: "100" }
   staffRates: {},
+  // Name on this project's invoices per person → { staffId: "Deepak – Consultant" } ('' = name — designation)
+  staffBillName: {},
   // Customer to invoice for this project (optional)
   customerId: "",
   // Milestone projects: the whole project amount (expectedAmount) and its milestones
@@ -322,6 +324,7 @@ const AddProject = () => {
     const staffRatesList = isMilestone ? [] : formData.assignedStaff.map((id) => ({
       staffId: id,
       rate: inrMode ? inrShare : Number(formData.staffRates[id]) || 0,
+      billName: String((formData.staffBillName || {})[id] || "").replace(/\s+/g, " ").trim(),
     }));
     const finalAmount = formData.projectType === "monthly" ? teamTotal : isMilestone ? Number(formData.projectAmount) || 0 : 0;
     const hourlyRateVal = formData.projectType === "hourly" ? teamTotal : 0;
@@ -525,6 +528,18 @@ const AddProject = () => {
                   <span className="ap-suffix">{unit.replace(" / ", "/")}</span>
                 </div>}
                 <button type="button" className="ap-rate-remove" aria-label={`Remove ${staffName(s)}`} onClick={() => toggleStaff(id)}>×</button>
+                <label className="ap-billname">
+                  <span>Name on invoice</span>
+                  <input
+                    className="ap-input"
+                    type="text"
+                    maxLength={120}
+                    value={(formData.staffBillName || {})[id] ?? ""}
+                    onChange={(e) => { const v = e.target.value; setFormData((p) => ({ ...p, staffBillName: { ...(p.staffBillName || {}), [id]: v } })); }}
+                    placeholder={[staffName(s), s.designation].filter(Boolean).join(" — ")}
+                    aria-label={`Name on invoice for ${staffName(s)} on this project`}
+                  />
+                </label>
               </div>
             );
           })}
@@ -753,6 +768,10 @@ const AddProject = () => {
         .ap-rate-input .ap-input { padding-top: 8px; padding-bottom: 8px; font-size: 13.5px; }
         .ap-rate-remove { border: none; background: transparent; color: #9ca3af; font-size: 18px; line-height: 1; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
         .ap-rate-remove:hover { color: #dc2626; background: #fef2f2; }
+        .ap-rate-list .ap-rate-row { flex-wrap: wrap; }
+        .ap-billname { flex-basis: 100%; display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: #71717a; }
+        .ap-billname span { white-space: nowrap; }
+        .ap-billname .ap-input { flex: 1; min-width: 160px; padding: 7px 10px; font-size: 13px; }
         .ap-ms-row { flex-wrap: wrap; }
         .ap-ms-no { width: 22px; height: 22px; border-radius: 50%; background: #f3f4f6; color: #52525b; font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
         .ap-ms-name { flex: 1 1 180px; min-width: 140px; padding: 8px 11px; font-size: 13px; }

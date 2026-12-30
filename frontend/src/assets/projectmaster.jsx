@@ -166,6 +166,8 @@ const projectToForm = (p) => ({
   staffFrom: Object.fromEntries((p.staffRates || []).filter(r => r.active !== false).map(r => [String(r.staffId), toInputDate(r.from)])),
   // Month a changed rate starts from, per person ("YYYY-MM"; empty = this month). Earlier months keep the old rate.
   staffRateFrom: {},
+  // Name on this project's invoices, per person ('' = their name — designation from the staff details)
+  staffBillName: Object.fromEntries((p.staffRates || []).map(r => [String(r.staffId), r.billName || ''])),
   // Milestone projects: % of the project amount + due date (the saved _id keeps its invoice linked)
   milestones: (p.milestones || []).map(m => ({ _id: String(m._id), name: m.name || '', percent: numStr(m.percent), dueDate: String(m.dueDate || '').slice(0, 10) })),
 })
@@ -175,7 +177,7 @@ const NUMBER_FIELDS = ['daysCycle', 'expectedAmount', 'defaultHourlyRate', 'defa
 const OPTIONAL_NUMBER_FIELDS = ['defaultFxRate']
 const sameValue = (a, b) => (a !== null && typeof a === 'object' ? JSON.stringify(a) === JSON.stringify(b) : (a ?? '') === (b ?? ''))
 // Changing any of these sends the whole team with its rates
-const TEAM_KEYS = ['assignedStaff', 'staffRates', 'staffFrom', 'staffRateFrom', 'projectType']
+const TEAM_KEYS = ['assignedStaff', 'staffRates', 'staffFrom', 'staffRateFrom', 'staffBillName', 'projectType']
 const thisMonthKey = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 7)
 // The rate saved for someone now (null = not on the project yet)
 const savedRateOf = (p, id) => {
@@ -285,9 +287,9 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
   const teamTotal = Math.round(form.assignedStaff.reduce((t, id) => t + (Number(form.staffRates[id]) || 0), 0) * 100) / 100
 
   const changedKeys = Object.keys(form).filter(k => {
-    if (k === 'staffRates' || k === 'staffFrom') {
+    if (k === 'staffRates' || k === 'staffFrom' || k === 'staffBillName') {
       // only the rates / dates of people on the team count
-      const pick = (o) => form.assignedStaff.map(id => o[id] ?? '')
+      const pick = (o) => form.assignedStaff.map(id => String(o[id] ?? '').trim())
       return JSON.stringify(pick(form[k])) !== JSON.stringify(pick(initial[k]))
     }
     return !sameValue(form[k], initial[k])
@@ -400,7 +402,7 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
     // Send only what changed
     const payload = {}
     changedKeys.forEach(k => {
-      if (k === 'staffRates' || k === 'assignedStaff' || k === 'staffFrom' || k === 'staffRateFrom') return // sent together below
+      if (k === 'staffRates' || k === 'assignedStaff' || k === 'staffFrom' || k === 'staffRateFrom' || k === 'staffBillName') return // sent together below
       const v = form[k]
       if (k === 'customerId') { payload.customerId = v || null; return }
       if (k === 'milestones') return // sent below
@@ -425,6 +427,8 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
         const changed = !inrMode && saved !== null && Math.round(saved * 100) !== Math.round(rate * 100)
         return {
           staffId: id, rate, from: form.staffFrom[id] || null,
+          // Name on this project's invoices ('' = name — designation); changing it renames earlier invoices too
+          billName: String(form.staffBillName[id] || '').replace(/\s+/g, ' ').trim(),
           // A changed rate applies from the month picked (this month if none) — earlier months keep the old rate
           ...(changed ? { rateFrom: form.staffRateFrom[id] || thisMonthKey() } : {}),
         }
@@ -536,6 +540,12 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
         .epm-rate-input .unit { font-size: 11px; }
         .epm-rate-input.from input { width: 118px; text-align: left; }
         .epm-rate-row { flex-wrap: wrap; }
+        .epm-billname { flex-basis: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 11.5px; color: #71717a; }
+        .epm-billname span { white-space: nowrap; }
+        .epm-billname input { flex: 1; min-width: 180px; height: 30px; border: 1px solid #e4e4e7; border-radius: 8px; background: #fff; font: inherit; font-size: 12.5px; padding: 0 9px; color: #18181b; }
+        .epm-billname input:focus { outline: none; border-color: #6366f1; box-shadow: 0 0 0 3px rgba(99,102,241,.12); }
+        .epm-billname.changed input { border-color: #f59e0b; background: #fffbeb; }
+        .epm-billname em { flex-basis: 100%; font-style: normal; color: #b45309; }
         .epm-rate-change { flex-basis: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 9px; border-radius: 8px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 12px; }
         .epm-rate-change input { height: 28px; border: 1px solid #fcd34d; border-radius: 7px; background: #fff; font: inherit; font-size: 12px; padding: 0 6px; color: #18181b; }
         @media (max-width: 560px) { .epm-rate-row { flex-wrap: wrap; } .epm-rate-name { flex-basis: 100%; } }
@@ -903,6 +913,19 @@ const EditProjectForm = ({ project, staffList: staffFromParent, onClose, onSaved
                         />
                       </span>
                       <button type="button" className="epm-rate-x" aria-label={`Remove ${staffName(s)}`} onClick={() => toggleStaff(id)} disabled={saving}>×</button>
+                      <label className={`epm-billname${String(form.staffBillName[id] || '').trim() !== String(initial.staffBillName[id] || '').trim() ? ' changed' : ''}`}>
+                        <span>Name on invoice</span>
+                        <input
+                          type="text" maxLength={120}
+                          placeholder={[staffName(s), s.designation].filter(Boolean).join(' — ')}
+                          value={form.staffBillName[id] ?? ''}
+                          onChange={e => { const v = e.target.value; setForm(f => ({ ...f, staffBillName: { ...f.staffBillName, [id]: v } })) }}
+                          disabled={saving}
+                          aria-label={`Name on invoice for ${staffName(s)} on this project`}
+                        />
+                        {String(form.staffBillName[id] || '').trim() !== String(initial.staffBillName[id] || '').trim() && (initial.staffBillName[id] !== undefined || String(form.staffBillName[id] || '').trim()) &&
+                          <em>Saving updates this project's earlier invoices too</em>}
+                      </label>
                       {rateChanged && (
                         <div className="epm-rate-change">
                           New rate {amtSym}{Number(form.staffRates[id]) || 0} from

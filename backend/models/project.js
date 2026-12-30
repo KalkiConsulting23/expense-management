@@ -93,6 +93,9 @@ const projectSchema = new mongoose.Schema({
     staffId: { type: mongoose.Schema.Types.ObjectId, ref: 'Staff', required: true },
     rate:    { type: Number, default: 0, min: 0 },
     cost:    { type: Number, default: 0, min: 0 },
+    // Name printed on this project's invoices for this person, e.g. "Deepak – Consultant"
+    // ('' = their name and designation from the staff details)
+    billName: { type: String, trim: true, default: '', maxlength: 120 },
     active:  { type: Boolean, default: true },
     // Billed from / to (UTC midnight). from = null → since the project started; to = null → still on it.
     // Someone added on 1 July is billed only from July (days before `from` are never billed).

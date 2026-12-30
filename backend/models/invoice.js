@@ -19,6 +19,8 @@ const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100
 const itemSchema = new mongoose.Schema(
   {
     description: { type: String, trim: true, default: '' },
+    // The staff member a line bills (lines made from the project team) — lets a renamed person's lines follow
+    staffId: { type: mongoose.Schema.Types.ObjectId, default: null },
     sac: { type: String, trim: true, default: '' },
     qty: { type: Number, default: 1 },
     unit: { type: String, trim: true, default: '' },
@@ -134,6 +136,7 @@ const computeTotals = ({ items = [], gstRate = 0, supplyType = 'intra', exportUn
       const rate = Number(it.rate) || 0
       return {
         description: String(it.description || '').trim(),
+        ...(/^[0-9a-fA-F]{24}$/.test(String(it.staffId || '')) ? { staffId: String(it.staffId) } : {}),
         sac: String(it.sac || '').trim(),
         qty: round2(qty),
         unit: String(it.unit || '').trim(),
